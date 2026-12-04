@@ -14,6 +14,8 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
+from peace.exceptions import SafetyViolationError
+
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
 # stack requires different pacing.
@@ -263,6 +265,13 @@ class RobotTools(ABC):
         hold_x = x if x is not None else ego.position_x
         hold_y = y if y is not None else ego.position_y
         hold_z = z if z is not None else ego.position_z
+        if x is not None or y is not None or z is not None:
+            # A given position moves the robot, so it gets the same checks as waypoint.
+            hold_z = self._constraint_svc.clamp_altitude(hold_z)
+            try:
+                self._constraint_svc.validate_position(hold_x, hold_y, hold_z)
+            except SafetyViolationError as e:
+                return f"ERROR: Safety violation — {e}"
         start_yaw_deg = ego.orientation_yaw
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
