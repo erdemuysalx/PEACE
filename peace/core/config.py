@@ -5,6 +5,7 @@ Configuration settings for PEACE using pydantic-settings.
 import requests
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -70,11 +71,13 @@ class PeaceSettings(BaseSettings):
         description="Timeout for vision model API calls (seconds)",
     )
 
-    # YOLO Configuration
-    use_yolo: bool = Field(
-        default=False,
-        description="Use YOLO object detection instead of VLM (faster, more accurate bboxes)",
+    # Detector backend
+    vision_backend: Literal["yolo", "vlm"] = Field(
+        default="vlm",
+        description="Detector backend: 'yolo' (Ultralytics) or 'vlm' (Ollama vision model)",
     )
+
+    # YOLO Configuration
     yolo_model: str = Field(
         default="yolov8n.pt",
         description="YOLO model name or path to a .pt file. Auto-downloaded if just a model name (e.g. yolov8n.pt, yolov8s.pt, yolov8m.pt).",
@@ -82,10 +85,6 @@ class PeaceSettings(BaseSettings):
     yolo_device: str = Field(
         default="cpu",
         description="Inference device: 'cpu', 'cuda', or 'mps' (Apple Silicon)",
-    )
-    yolo_confidence_threshold: float = Field(
-        default=0.5,
-        description="Minimum confidence threshold for YOLO detections (0.0-1.0)",
     )
 
     # Language Node Configuration
@@ -163,8 +162,8 @@ class PeaceSettings(BaseSettings):
         description="Vision inference rate in Hz (how often to run detection)",
     )
     vision_confidence_threshold: float = Field(
-        default=0.6,
-        description="Confidence threshold for vision detections (0.0-1.0)",
+        default=0.5,
+        description="Confidence threshold in [0, 1]; detections below it are dropped (all backends)",
     )
     max_depth: float = Field(
         default=100.0,

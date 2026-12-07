@@ -221,7 +221,7 @@ class AgentNode(Node):
                     {
                         "id": obj.get("id", -1),
                         "label": obj.get("label", "unknown"),
-                        "confidence": obj.get("confidence", 0) / 100.0,
+                        "confidence": obj.get("confidence", 0.0),
                         "world_x": world_pos[0] if len(world_pos) > 0 else 0.0,
                         "world_y": world_pos[1] if len(world_pos) > 1 else 0.0,
                         "world_z": world_pos[2] if len(world_pos) > 2 else 0.0,

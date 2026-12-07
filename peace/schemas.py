@@ -17,7 +17,7 @@ class Object(BaseModel):
     id: int = Field(..., description="Unique object ID")
     label: str = Field(..., description="Object class label")
     bbox: list[int] = Field(..., description="Bounding box [x1, y1, x2, y2] in pixels")
-    confidence: float = Field(..., description="Detection confidence 0-100")
+    confidence: float = Field(..., description="Detection confidence in [0, 1]")
 
 
 class ObjectWithDepth(Object):

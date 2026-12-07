@@ -7,12 +7,15 @@ import sys
 import pytest
 
 from peace.exceptions import InferenceError
+from peace.schemas import Object
 from peace.services.depth_service import DepthProjectionService
 from peace.services.perception_pipeline import PerceptionPipeline
 from tests.synthetic_scene import DEPTH_M, DETECTIONS, FOCAL, HEIGHT, POSE, WIDTH, frames
 
+DEFAULT_THRESHOLD = 0.5
 
-def _pipeline(detector, threshold: float = 0.5) -> PerceptionPipeline:
+
+def _pipeline(detector, threshold: float = DEFAULT_THRESHOLD) -> PerceptionPipeline:
     depth_service = DepthProjectionService(
         fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
     )
@@ -25,8 +28,7 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
 
     by_label = {o.label: o for o in scene.objects}
-    assert [o.label for o in scene.objects] == ["person", "car", "bench", "dog"]
-    assert [o.id for o in scene.objects] == [0, 1, 2, 3]
+    assert [o.label for o in scene.objects] == ["person", "car", "bench"]
 
     # Person at the optical axis: 10 m straight ahead, heading north (+y).
     person = by_label["person"]
@@ -40,15 +42,34 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     assert car.depth_valid
     assert car.world_pos == pytest.approx([1.0 - offset, 2.0 + offset, 5.0])
 
-    for label in ("bench", "dog"):  # no depth return / below confidence threshold
-        obj = by_label[label]
-        assert not obj.depth_valid
-        assert obj.depth_meters is None
-        assert obj.world_pos == [0.0, 0.0, 0.0]
+    # Bench: no depth return behind it.
+    bench = by_label["bench"]
+    assert not bench.depth_valid
+    assert bench.depth_meters is None
+    assert bench.world_pos == [0.0, 0.0, 0.0]
 
     assert scene.summary == "2 object(s) with valid depth"
     assert scene.camera_pos == [1.0, 2.0, 5.0]
     assert scene.img_res == [WIDTH, HEIGHT]
+
+
+def test_sub_threshold_detections_are_dropped_and_ids_renumbered(fake_detector):
+    color, depth = frames()
+
+    scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
+
+    assert "dog" not in [o.label for o in scene.objects]
+    assert [o.id for o in scene.objects] == [0, 1, 2]
+    assert all(0.0 <= o.confidence <= 1.0 for o in scene.objects)
+
+
+def test_detection_at_threshold_is_kept(fake_detector):
+    color, depth = frames()
+    at_threshold = Object(id=5, label="person", bbox=[300, 220, 340, 260], confidence=0.5)
+
+    scene = _pipeline(fake_detector([at_threshold])).describe_scene(color, depth, **POSE)
+
+    assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [(0, "person", True)]
 
 
 def test_detections_keep_detector_fields(fake_detector):
@@ -56,8 +77,8 @@ def test_detections_keep_detector_fields(fake_detector):
 
     scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
 
-    assert [(o.id, o.label, o.bbox, o.confidence) for o in scene.objects] == [
-        (o.id, o.label, o.bbox, o.confidence) for o in DETECTIONS
+    assert [(o.label, o.bbox, o.confidence) for o in scene.objects] == [
+        (o.label, o.bbox, o.confidence) for o in DETECTIONS if o.confidence >= DEFAULT_THRESHOLD
     ]
 
 
@@ -78,7 +99,20 @@ def test_threshold_is_configurable(fake_detector):
         color, depth, **POSE
     )
 
-    assert [o.label for o in scene.objects if o.depth_valid] == ["person"]
+    assert [o.label for o in scene.objects] == ["person"]
+
+
+def test_depth_service_projects_regardless_of_confidence():
+    _, depth = frames()
+    service = DepthProjectionService(
+        fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
+    )
+    faint = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.01)
+
+    (projected,) = service.project_detections([faint], depth, **POSE)
+
+    assert projected.depth_valid
+    assert projected.confidence == 0.01
 
 
 def test_inference_error_propagates(fake_detector):

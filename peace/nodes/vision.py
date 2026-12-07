@@ -49,7 +49,7 @@ class VisionNode(Node):
     A periodic timer fires at vision_inference_rate Hz and submits one inference
     job at a time to a single-worker thread pool, so slow backends (VLM) never
     block ROS callbacks. Each job runs the PerceptionPipeline; the detection
-    backend (YOLO or VLM) is chosen by settings.use_yolo and must satisfy the
+    backend is chosen by settings.vision_backend ("yolo" or "vlm") and must satisfy the
     ObjectDetector protocol.
     """
 
@@ -153,7 +153,7 @@ class VisionNode(Node):
         inference_period = 1.0 / self.settings.vision_inference_rate
         self.create_timer(inference_period, self._inference_cb, callback_group=mutex_cb)
 
-        backend = "YOLO" if self.settings.use_yolo else "VLM"
+        backend = self.settings.vision_backend
         self.get_logger().info(
             f"Vision Node ready | backend={backend} | "
             f"rate={self.settings.vision_inference_rate}Hz | "
@@ -163,11 +163,11 @@ class VisionNode(Node):
     # ── Detector factory ─────────────────────────────────────────────────────
 
     def _build_detector(self) -> ObjectDetector:
-        """Instantiate and return the detector selected by settings (YOLO or VLM)."""
-        if self.settings.use_yolo:
+        """Instantiate and return the detector selected by settings.vision_backend."""
+        if self.settings.vision_backend == "yolo":
             det = YoloDetector(
                 model_path=self.settings.yolo_model,
-                confidence_threshold=self.settings.yolo_confidence_threshold,
+                confidence_threshold=self.settings.vision_confidence_threshold,
                 device=self.settings.yolo_device,
             )
             if not det.is_ready:
@@ -183,7 +183,6 @@ class VisionNode(Node):
                 system_prompt=get_perception_prompt(),
                 temperature=self.settings.vision_model_temperature,
                 num_predict=self.settings.vision_model_num_predict,
-                confidence_threshold=self.settings.vision_confidence_threshold,
             )
             if not det.is_ready:
                 self.get_logger().error(
@@ -317,7 +316,7 @@ class VisionNode(Node):
                 obj = valid[0]
                 self.get_logger().info(
                     f"{obj.label} @ ({obj.world_pos[0]:.1f}, {obj.world_pos[1]:.1f})m "
-                    f"conf={obj.confidence / 100:.0%} ({elapsed:.2f}s)"
+                    f"conf={obj.confidence:.0%} ({elapsed:.2f}s)"
                 )
             else:
                 summary = ", ".join(
@@ -338,7 +337,7 @@ class VisionNode(Node):
         """Draw bounding boxes and depth labels onto a copy of the image."""
         out = img.copy()
         for obj in objects:
-            conf = obj.confidence / 100.0
+            conf = obj.confidence
             color = (0, 255, 0) if conf > 0.7 else (0, 255, 255) if conf > 0.5 else (0, 165, 255)
             x1, y1, x2, y2 = obj.bbox
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)

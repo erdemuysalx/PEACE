@@ -84,7 +84,7 @@ class YoloDetector:
                     id=i,
                     label=results.names[int(box.cls[0])],
                     bbox=[x1, y1, x2, y2],
-                    confidence=round(float(box.conf[0]) * 100, 1),
+                    confidence=float(box.conf[0]),
                 )
             )
 
@@ -101,7 +101,6 @@ class VlmDetector:
         system_prompt: str,
         temperature: float = 0.1,
         num_predict: int = 800,
-        confidence_threshold: float = 0.6,
     ) -> None:
         """Store Ollama client, model config, and probe availability."""
         self._client = client
@@ -109,7 +108,6 @@ class VlmDetector:
         self._system_prompt = system_prompt
         self._temperature = temperature
         self._num_predict = num_predict
-        self._confidence_threshold = confidence_threshold
         self._available = self._check_availability()
 
     def _check_availability(self) -> bool:

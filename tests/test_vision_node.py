@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from peace.core.config import PeaceSettings
 from peace.schemas import SceneDescription
@@ -31,11 +32,10 @@ def test_publishes_pipeline_scene_and_annotated_image(ros_stubs, monkeypatch, fa
 
     published = node.publishers["/agent/vision/detections"].publish.call_args.args[0]
     scene = SceneDescription.model_validate_json(published.data)
-    assert [(o.label, o.depth_valid) for o in scene.objects] == [
-        ("person", True),
-        ("car", True),
-        ("bench", False),
-        ("dog", False),
+    assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [
+        (0, "person", True),
+        (1, "car", True),
+        (2, "bench", False),
     ]
     assert scene.summary == "2 object(s) with valid depth"
 
@@ -53,3 +53,45 @@ def test_detector_failure_publishes_nothing(ros_stubs, monkeypatch, fake_detecto
 
     node.publishers["/agent/vision/detections"].publish.assert_not_called()
     node.publishers["/agent/vision/annotated_img"].publish.assert_not_called()
+
+
+class _RecordingBackend:
+    """Stand-in for YoloDetector / VlmDetector that records its constructor arguments."""
+
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+
+    is_ready = True
+    error_message = None
+
+
+@pytest.mark.parametrize(
+    ("backend", "detector_attr"), [("yolo", "YoloDetector"), ("vlm", "VlmDetector")]
+)
+def test_builds_and_logs_the_configured_backend(ros_stubs, monkeypatch, backend, detector_attr):
+    from peace.nodes import vision
+
+    built: dict[str, type] = {}
+    for attr in ("YoloDetector", "VlmDetector"):
+        built[attr] = type(attr, (_RecordingBackend,), {})
+        monkeypatch.setattr(vision, attr, built[attr])
+    settings = PeaceSettings(_env_file=None, vision_backend=backend)
+    monkeypatch.setattr(vision, "get_settings", lambda: settings)
+
+    node = vision.VisionNode()
+
+    assert type(node._detector) is built[detector_attr]
+    ready_log = node.get_logger().info.call_args.args[0]
+    assert f"backend={backend}" in ready_log
+
+
+def test_yolo_native_cutoff_is_the_shared_threshold(ros_stubs, monkeypatch):
+    from peace.nodes import vision
+
+    monkeypatch.setattr(vision, "YoloDetector", type("YoloDetector", (_RecordingBackend,), {}))
+    settings = PeaceSettings(_env_file=None, vision_backend="yolo", vision_confidence_threshold=0.3)
+    monkeypatch.setattr(vision, "get_settings", lambda: settings)
+
+    node = vision.VisionNode()
+
+    assert node._detector.kwargs["confidence_threshold"] == 0.3

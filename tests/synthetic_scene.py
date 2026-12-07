@@ -11,12 +11,12 @@ FOCAL = 200.0
 DEPTH_M = 10.0
 POSE = {"pos_x": 1.0, "pos_y": 2.0, "pos_z": 5.0, "heading": math.pi / 2}
 
-# Confidence is on the current 0-100 scale; the threshold is 0-1.
+# The dog is below the default 0.5 threshold and sits mid-list so dropping it renumbers ids.
 DETECTIONS = [
-    Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=90.0),
-    Object(id=1, label="car", bbox=[500, 220, 540, 260], confidence=80.0),
-    Object(id=2, label="bench", bbox=[50, 300, 150, 400], confidence=75.0),
-    Object(id=3, label="dog", bbox=[300, 100, 340, 140], confidence=40.0),
+    Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.9),
+    Object(id=1, label="dog", bbox=[300, 100, 340, 140], confidence=0.4),
+    Object(id=2, label="car", bbox=[500, 220, 540, 260], confidence=0.8),
+    Object(id=3, label="bench", bbox=[50, 300, 150, 400], confidence=0.75),
 ]
 
 

@@ -68,7 +68,8 @@ LANGUAGE_MODEL=llama3.2
 VISION_MODEL=llava:13b
 
 # Object detection backend
-USE_YOLO=true
+VISION_BACKEND=yolo                      # yolo | vlm
+VISION_CONFIDENCE_THRESHOLD=0.5          # 0.0–1.0, applied to every backend
 YOLO_MODEL=yolov8n.pt                    # name (auto-download) or path to .pt file
 YOLO_DEVICE=cpu                          # cpu | cuda | mps
 
