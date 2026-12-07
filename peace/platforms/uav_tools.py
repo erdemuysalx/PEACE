@@ -28,6 +28,7 @@ from peace.platforms.robot_tools import RobotTools, tool
 # Setpoint streaming constants (PX4-specific)
 _STREAM_RATE: float = 10.0               # Hz
 _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode switch)
+_ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
 
 
 class UAVTools(RobotTools):
@@ -289,7 +290,12 @@ class UAVTools(RobotTools):
     def _wait_for_arrival(
         self, x: float, y: float, z: float, tolerance: float, timeout: float
     ) -> bool:
-        """Poll ego_state_svc until within tolerance or timeout. Returns True on arrival."""
+        """Poll ego_state_svc until within tolerance and slowed down, or timeout.
+
+        Returns True on arrival. The speed check keeps the next step from starting
+        while the drone is still flying through the target: otherwise a following
+        land() touches down past it. An unknown velocity counts as zero.
+        """
         deadline = time.time() + timeout
         while time.time() < deadline:
             ego = self._ego_state_svc.get_ego_state()
@@ -298,7 +304,12 @@ class UAVTools(RobotTools):
                 + (ego.position_y - y) ** 2
                 + (ego.position_z - z) ** 2
             )
-            if dist <= tolerance:
+            speed = math.sqrt(
+                (ego.velocity_x or 0.0) ** 2
+                + (ego.velocity_y or 0.0) ** 2
+                + (ego.velocity_z or 0.0) ** 2
+            )
+            if dist <= tolerance and speed <= _ARRIVAL_MAX_SPEED:
                 return True
             time.sleep(0.2)
         return False
