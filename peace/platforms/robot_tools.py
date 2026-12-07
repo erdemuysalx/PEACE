@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
 from peace.exceptions import SafetyViolationError
+from peace.vocabulary import LABEL_VOCABULARY, normalize_label
 
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
@@ -34,6 +35,11 @@ def tool(fn: Callable) -> Callable:
     """
     fn._is_tool = True  # type: ignore[attr-defined]
     return fn
+
+
+def _not_in_vocabulary(label: str) -> str:
+    """Tool result for an object label the detectors can never emit."""
+    return f"ERROR: '{label}' is not in the label vocabulary"
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -212,6 +218,9 @@ class RobotTools(ABC):
         tolerance: float = 0.5,
     ) -> str:
         """Move toward a detected object and stop stop_distance metres short."""
+        label = normalize_label(label)
+        if label not in LABEL_VOCABULARY:
+            return _not_in_vocabulary(label)
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
         ego = self._ego_state_svc.get_ego_state()
@@ -261,6 +270,9 @@ class RobotTools(ABC):
         z: Optional[float] = None,
     ) -> str:
         """Rotate in fine yaw steps until target_label appears in detections."""
+        label = normalize_label(label)
+        if label not in LABEL_VOCABULARY:
+            return _not_in_vocabulary(label)
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
         ego = self._ego_state_svc.get_ego_state()

@@ -9,6 +9,7 @@ context strings.
 from pathlib import Path
 
 from peace.schemas import RobotState, WorldModel
+from peace.vocabulary import LABEL_VOCABULARY
 
 _PROMPTS_DIR = Path(__file__).parent
 
@@ -20,7 +21,10 @@ def _load(name: str) -> str:
 
 VISION_SYSTEM_PROMPT = _load("vision.txt")
 
-LANGUAGE_SYSTEM_PROMPT = _load("language.txt")
+# str.replace, not str.format: the prompt's JSON examples contain literal braces.
+LANGUAGE_SYSTEM_PROMPT = _load("language.txt").replace(
+    "{label_vocabulary}", ", ".join(LABEL_VOCABULARY)
+)
 
 
 # HELPER FUNCTIONS
@@ -113,8 +117,7 @@ def _format_world_block(world_model: WorldModel) -> str:
     detections_summary = _format_detections(world_model.detections)
     lidar_summary = _format_lidar(world_model.lidar_ranges or {})
     return (
-        f"Detected Objects:\n{detections_summary}\n\n"
-        f"Obstacle Distances (LiDAR):\n{lidar_summary}"
+        f"Detected Objects:\n{detections_summary}\n\nObstacle Distances (LiDAR):\n{lidar_summary}"
     )
 
 
