@@ -11,6 +11,9 @@ from pydantic import ValidationError
 
 from peace.exceptions import InferenceError
 from peace.schemas import Object
+from peace.vocabulary import LABEL_VOCABULARY
+
+MAX_BOX_AREA_FRACTION = 0.95
 
 
 @runtime_checkable
@@ -18,7 +21,7 @@ class ObjectDetector(Protocol):
     """Interface for all object detection backends."""
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Run detection on a RGB image and return detected objects."""
+        """Run detection on a BGR image and return detected objects."""
         ...
 
     @property
@@ -32,11 +35,37 @@ class ObjectDetector(Protocol):
         ...
 
 
+def normalize_boxes(objects: list[Object], width: int, height: int) -> list[Object]:
+    """Clip boxes to the frame and drop degenerate or implausibly large ones.
+
+    Args:
+        objects: Detections with pixel `[x1, y1, x2, y2]` boxes in the frame.
+        width: Width of the frame the boxes refer to, in pixels.
+        height: Height of the frame the boxes refer to, in pixels.
+
+    Returns:
+        The detections, in order, whose box clipped to `[0, width - 1] x [0, height - 1]`
+        has x2 > x1, y2 > y1 and covers at most MAX_BOX_AREA_FRACTION of the frame area.
+    """
+    kept: list[Object] = []
+    for obj in objects:
+        x1, y1, x2, y2 = obj.bbox
+        x1, x2 = (min(max(x, 0), width - 1) for x in (x1, x2))
+        y1, y2 = (min(max(y, 0), height - 1) for y in (y1, y2))
+        if x2 <= x1 or y2 <= y1:
+            continue
+        if (x2 - x1) * (y2 - y1) > MAX_BOX_AREA_FRACTION * width * height:
+            continue
+        kept.append(obj.model_copy(update={"bbox": [x1, y1, x2, y2]}))
+    return kept
+
+
 class YoloDetector:
     """YOLO detector backed by the Ultralytics library.
 
     Model weights are auto-downloaded on first use when given a model name
-    such as 'yolov8n.pt'. Alternatively pass a local path to a .pt file.
+    such as 'yolov8n.pt'. Alternatively pass a local path to a .pt file. The model is
+    not ready unless every one of its class names is in the label vocabulary.
     """
 
     def __init__(
@@ -45,7 +74,14 @@ class YoloDetector:
         confidence_threshold: float = 0.5,
         device: str = "cpu",
     ) -> None:
-        """Load the YOLO model weights; sets _error if loading fails."""
+        """Load the YOLO model weights and check its class names against the vocabulary.
+
+        Args:
+            model_path: Model name or path to a .pt file.
+            confidence_threshold: Minimum score YOLO keeps during NMS; set it to the shared
+                confidence threshold. Detections at or above it are still filtered downstream.
+            device: Torch device for inference.
+        """
         self._conf = confidence_threshold
         self._device = device
         self._model: Any = None
@@ -53,9 +89,17 @@ class YoloDetector:
 
         try:
             from ultralytics import YOLO
-            self._model = YOLO(model_path)
+
+            model = YOLO(model_path)
         except Exception as e:
             self._error = str(e)
+            return
+
+        unknown = sorted(set(model.names.values()) - set(LABEL_VOCABULARY))
+        if unknown:
+            self._error = f"YOLO model class names not in the label vocabulary: {unknown}"
+            return
+        self._model = model
 
     @property
     def is_ready(self) -> bool:
@@ -68,13 +112,27 @@ class YoloDetector:
         return self._error
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Run YOLO inference on a RGB image and return detected objects."""
+        """Run YOLO inference on a BGR image and return contract-compliant detections.
+
+        Args:
+            image: BGR frame (H x W x 3, uint8).
+
+        Returns:
+            Detections with vocabulary labels, confidence in [0, 1] and integer pixel boxes
+            normalised to the frame by `normalize_boxes`; empty if the model is not ready.
+
+        Raises:
+            InferenceError: If prediction fails.
+        """
         if not self.is_ready:
             return []
 
-        results = self._model.predict(
-            image, conf=self._conf, device=self._device, verbose=False
-        )[0]
+        try:
+            results = self._model.predict(
+                image, conf=self._conf, device=self._device, verbose=False
+            )[0]
+        except Exception as e:
+            raise InferenceError(f"YOLO prediction failed: {e}") from e
 
         objects: list[Object] = []
         for i, box in enumerate(results.boxes):
@@ -88,7 +146,7 @@ class YoloDetector:
                 )
             )
 
-        return objects
+        return normalize_boxes(objects, width=image.shape[1], height=image.shape[0])
 
 
 class VlmDetector:
@@ -129,7 +187,7 @@ class VlmDetector:
         return None
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Send a RGB image to the VLM and return validated, filtered detections."""
+        """Send a BGR image to the VLM and return validated, filtered detections."""
         if not self.is_ready:
             return []
 

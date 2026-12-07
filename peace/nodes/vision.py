@@ -37,7 +37,7 @@ class VisionNode(Node):
     Perception node that converts camera frames into 3D object detections.
 
     Subscribes to:
-      - /camera/color/image        — RGB frames for detection
+      - /camera/color/image        — color frames, converted to BGR for detection
       - /camera/depth/image        — depth frames for range estimation
       - /camera/color/camera_info  — intrinsics for the pinhole projection model
       - /mavros/local_position/odom — drone pose for ENU world-frame projection
