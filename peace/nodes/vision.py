@@ -1,10 +1,9 @@
-"""Vision node — thin ROS 2 wrapper around ObjectDetector and DepthProjectionService."""
+"""Vision node — thin ROS 2 wrapper around PerceptionPipeline."""
 
 import concurrent.futures
 import math
 import threading
 import time
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -19,9 +18,10 @@ from std_msgs.msg import String
 
 from peace.backends.detector import ObjectDetector, VlmDetector, YoloDetector
 from peace.core.config import get_settings
-from peace.system_prompts import get_perception_prompt
-from peace.schemas import SceneDescription, ObjectWithDepth
+from peace.schemas import ObjectWithDepth
 from peace.services.depth_service import DepthProjectionService
+from peace.services.perception_pipeline import PerceptionPipeline
+from peace.system_prompts import get_perception_prompt
 
 # Default camera intrinsics — overridden from /camera/color/camera_info
 _DEFAULT_FX = 1397.2236
@@ -48,18 +48,19 @@ class VisionNode(Node):
 
     A periodic timer fires at vision_inference_rate Hz and submits one inference
     job at a time to a single-worker thread pool, so slow backends (VLM) never
-    block ROS callbacks. The detection backend (YOLO or VLM) is chosen by
-    settings.use_yolo and must satisfy the ObjectDetector protocol.
+    block ROS callbacks. Each job runs the PerceptionPipeline; the detection
+    backend (YOLO or VLM) is chosen by settings.use_yolo and must satisfy the
+    ObjectDetector protocol.
     """
 
-    def __init__(self, detector: Optional[ObjectDetector] = None) -> None:
-        """Set up detector, depth service, camera/odometry subscribers, and publishers."""
+    def __init__(self, detector: ObjectDetector | None = None) -> None:
+        """Set up the perception pipeline, camera/odometry subscribers, and publishers."""
         super().__init__("vision_node")
         self.settings = get_settings()
 
         # ── Image states ─────────────────────────────────────────────────────
-        self._color_img: Optional[np.ndarray] = None
-        self._depth_img: Optional[np.ndarray] = None
+        self._color_img: np.ndarray | None = None
+        self._depth_img: np.ndarray | None = None
         self._img_lock = threading.Lock()
 
         # ── Position state ───────────────────────────────────────────────────
@@ -69,7 +70,7 @@ class VisionNode(Node):
         # ── Single-slot thread pool (one inference running at a time) ────────
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self._inference_running = False
-        
+
         # ── Vision backend ───────────────────────────────────────────────────
         if detector is None:
             detector = self._build_detector()
@@ -85,7 +86,9 @@ class VisionNode(Node):
             height=_DEFAULT_HEIGHT,
             min_depth=self.settings.min_depth,
             max_depth=self.settings.max_depth,
-            confidence_threshold=self.settings.vision_confidence_threshold,
+        )
+        self._pipeline = PerceptionPipeline(
+            self._detector, self._depth_svc, self.settings.vision_confidence_threshold
         )
 
         self._bridge = CvBridge()
@@ -148,9 +151,7 @@ class VisionNode(Node):
 
         # Periodic inference timer
         inference_period = 1.0 / self.settings.vision_inference_rate
-        self.create_timer(
-            inference_period, self._inference_cb, callback_group=mutex_cb
-        )
+        self.create_timer(inference_period, self._inference_cb, callback_group=mutex_cb)
 
         backend = "YOLO" if self.settings.use_yolo else "VLM"
         self.get_logger().info(
@@ -198,8 +199,12 @@ class VisionNode(Node):
         """Update depth service with camera intrinsics from CameraInfo."""
         K = msg.k
         self._depth_svc.update_intrinsics(
-            fx=K[0], fy=K[4], cx=K[2], cy=K[5],
-            width=msg.width, height=msg.height,
+            fx=K[0],
+            fy=K[4],
+            cx=K[2],
+            cy=K[5],
+            width=msg.width,
+            height=msg.height,
         )
 
     def _color_img_cb(self, msg: Image) -> None:
@@ -266,9 +271,7 @@ class VisionNode(Node):
             color_img, depth_img = self._color_img.copy(), self._depth_img.copy()
 
         with self._pos_lock:
-            pos_x, pos_y, pos_z, heading = (
-                self._pos_x, self._pos_y, self._pos_z, self._heading
-            )
+            pos_x, pos_y, pos_z, heading = (self._pos_x, self._pos_y, self._pos_z, self._heading)
 
         self._inference_running = True
         self._executor.submit(
@@ -286,36 +289,25 @@ class VisionNode(Node):
         pos_z: float,
         heading: float,
     ) -> None:
-        """Run detection, project to 3D, and publish annotated results."""
+        """Run the perception pipeline and publish the scene and annotated image."""
         try:
             start = time.time()
-            objects = self._depth_svc.project_detections(
-                self._detector.detect(color_img), depth_img, pos_x, pos_y, pos_z, heading
+            image_desc = self._pipeline.describe_scene(
+                color_img, depth_img, pos_x, pos_y, pos_z, heading
             )
-
+            objects = image_desc.objects
             valid = [o for o in objects if o.depth_valid]
-
-            image_desc = SceneDescription(
-                summary=f"{len(valid)} object(s) with valid depth",
-                objects=objects,
-                camera_pos=[pos_x, pos_y, pos_z],
-                img_res=[color_img.shape[1], color_img.shape[0]],
-            )
 
             det_msg = String()
             det_msg.data = image_desc.model_dump_json()
             self._detections_pub.publish(det_msg)
 
             if not valid:
-                self.get_logger().debug(
-                    f"No objects with valid depth ({time.time() - start:.2f}s)"
-                )
+                self.get_logger().debug(f"No objects with valid depth ({time.time() - start:.2f}s)")
                 return
 
             annotated = self._annotate(color_img, objects)
-            self._annotated_pub.publish(
-                self._bridge.cv2_to_imgmsg(annotated, encoding="bgr8")
-            )
+            self._annotated_pub.publish(self._bridge.cv2_to_imgmsg(annotated, encoding="bgr8"))
 
             if self.settings.debug_save_images:
                 self._save_debug_image(annotated)
@@ -329,8 +321,7 @@ class VisionNode(Node):
                 )
             else:
                 summary = ", ".join(
-                    f"{o.label}@({o.world_pos[0]:.1f},{o.world_pos[1]:.1f})"
-                    for o in valid
+                    f"{o.label}@({o.world_pos[0]:.1f},{o.world_pos[1]:.1f})" for o in valid
                 )
                 self.get_logger().info(
                     f"{len(valid)}/{len(objects)} objects: {summary} ({elapsed:.2f}s)"
@@ -348,9 +339,7 @@ class VisionNode(Node):
         out = img.copy()
         for obj in objects:
             conf = obj.confidence / 100.0
-            color = (
-                (0, 255, 0) if conf > 0.7 else (0, 255, 255) if conf > 0.5 else (0, 165, 255)
-            )
+            color = (0, 255, 0) if conf > 0.7 else (0, 255, 255) if conf > 0.5 else (0, 165, 255)
             x1, y1, x2, y2 = obj.bbox
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
 
@@ -367,7 +356,8 @@ class VisionNode(Node):
     def _save_debug_image(self, img: np.ndarray) -> None:
         """Write the annotated image to the debug output directory with a timestamp filename."""
         import os
-        self.get_logger().debug(f"Saving debug image")        
+
+        self.get_logger().debug("Saving debug image")
         out_dir = self.settings.debug_output_dir
         os.makedirs(out_dir, exist_ok=True)
         filename = os.path.join(out_dir, f"{time.time():.3f}.jpg")

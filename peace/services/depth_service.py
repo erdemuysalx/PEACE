@@ -1,6 +1,7 @@
 """Depth projection service — projects 2D detections to 3D world coordinates."""
 
 import math
+
 import numpy as np
 
 from peace.schemas import Object, ObjectWithDepth
@@ -25,7 +26,6 @@ class DepthProjectionService:
         height: int,
         min_depth: float = 0.1,
         max_depth: float = 100.0,
-        confidence_threshold: float = 0.6,
     ) -> None:
         """Store camera intrinsics and depth filtering parameters."""
         self.fx = fx
@@ -36,7 +36,6 @@ class DepthProjectionService:
         self.height = height
         self.min_depth = min_depth
         self.max_depth = max_depth
-        self.confidence_threshold = confidence_threshold
 
     def update_intrinsics(
         self, fx: float, fy: float, cx: float, cy: float, width: int, height: int
@@ -75,14 +74,13 @@ class DepthProjectionService:
         for obj in objects:
             base = obj.model_dump()
 
-            conf = obj.confidence / 100.0
-            if conf < self.confidence_threshold:
-                result.append(ObjectWithDepth(**base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False))
-                continue
-
             bbox = obj.bbox
             if len(bbox) != 4:
-                result.append(ObjectWithDepth(**base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False))
+                result.append(
+                    ObjectWithDepth(
+                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
+                    )
+                )
                 continue
 
             x1, y1, x2, y2 = bbox
@@ -92,7 +90,11 @@ class DepthProjectionService:
             y2 = max(0, min(y2, self.height - 1))
 
             if x2 <= x1 or y2 <= y1:
-                result.append(ObjectWithDepth(**base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False))
+                result.append(
+                    ObjectWithDepth(
+                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
+                    )
+                )
                 continue
 
             cx_px = (x1 + x2) // 2
@@ -106,7 +108,11 @@ class DepthProjectionService:
             valid = patch[(patch > self.min_depth) & (patch < self.max_depth)]
 
             if len(valid) == 0:
-                result.append(ObjectWithDepth(**base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False))
+                result.append(
+                    ObjectWithDepth(
+                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
+                    )
+                )
                 continue
 
             obj_depth = float(np.median(valid))
