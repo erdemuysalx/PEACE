@@ -17,6 +17,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
 from peace.backends.detector import ObjectDetector, VlmDetector, YoloDetector
+from peace.backends.llm import make_ollama_client
 from peace.core.config import get_settings
 from peace.schemas import ObjectWithDepth
 from peace.services.depth_service import DepthProjectionService
@@ -174,9 +175,11 @@ class VisionNode(Node):
                 self.get_logger().error(f"YOLO init failed: {det.error_message}")
             return det
         else:
-            from ollama import Client
-
-            client = Client(host=self.settings.ollama_endpoint)
+            client = make_ollama_client(
+                self.settings.ollama_endpoint,
+                self.settings.ollama_api_key,
+                self.settings.vision_model_timeout,
+            )
             det = VlmDetector(
                 client=client,
                 model=self.settings.vision_model,

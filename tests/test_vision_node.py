@@ -95,3 +95,26 @@ def test_yolo_native_cutoff_is_the_shared_threshold(ros_stubs, monkeypatch):
     node = vision.VisionNode()
 
     assert node._detector.kwargs["confidence_threshold"] == 0.3
+
+
+@pytest.mark.parametrize(
+    ("api_key", "headers"), [("", {}), ("secret", {"Authorization": "Bearer secret"})]
+)
+def test_vlm_client_uses_configured_timeout_and_auth_only_with_api_key(
+    ros_stubs, monkeypatch, api_key, headers
+):
+    from peace.backends import llm
+    from peace.nodes import vision
+
+    clients: list[dict] = []
+    monkeypatch.setattr(llm, "Client", lambda **kwargs: clients.append(kwargs) or kwargs)
+    monkeypatch.setattr(vision, "VlmDetector", type("VlmDetector", (_RecordingBackend,), {}))
+    settings = PeaceSettings(
+        _env_file=None, vision_backend="vlm", vision_model_timeout=7, ollama_api_key=api_key
+    )
+    monkeypatch.setattr(vision, "get_settings", lambda: settings)
+
+    node = vision.VisionNode()
+
+    assert clients == [{"host": settings.ollama_endpoint, "headers": headers, "timeout": 7}]
+    assert node._detector.kwargs["client"] is clients[0]

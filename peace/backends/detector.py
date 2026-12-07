@@ -1,19 +1,22 @@
 """Object detection backends — Strategy pattern for YOLO and VLM detectors."""
 
 import base64
-import json
-from typing import Any, Protocol, runtime_checkable
+import logging
+from typing import Annotated, Any, Protocol, runtime_checkable
 
 import cv2
 import numpy as np
 from ollama import Client
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from peace.exceptions import InferenceError
 from peace.schemas import Object
-from peace.vocabulary import LABEL_VOCABULARY
+from peace.vocabulary import LABEL_VOCABULARY, normalize_label
+
+logger = logging.getLogger(__name__)
 
 MAX_BOX_AREA_FRACTION = 0.95
+VLM_BOX_SCALE = 1000
 
 
 @runtime_checkable
@@ -149,8 +152,38 @@ class YoloDetector:
         return normalize_boxes(objects, width=image.shape[1], height=image.shape[0])
 
 
+class _VlmDetection(BaseModel):
+    """One VLM detection as the model reports it: box on a 0-1000 normalised scale, no id."""
+
+    label: str = Field(json_schema_extra={"enum": list(LABEL_VOCABULARY)})
+    bbox: list[Annotated[int, Field(ge=0, le=VLM_BOX_SCALE)]] = Field(
+        min_length=4, max_length=4, description="[x1, y1, x2, y2] on a 0-1000 scale"
+    )
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class _VlmResponse(BaseModel):
+    """The VLM's structured-output response."""
+
+    objects: list[_VlmDetection]
+
+
+# Items inlined rather than referenced via $defs, as Ollama's grammar conversion expects.
+VLM_RESPONSE_FORMAT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "objects": {"type": "array", "items": _VlmDetection.model_json_schema()},
+    },
+    "required": ["objects"],
+}
+
+
 class VlmDetector:
-    """Vision-Language Model detector using Ollama structured output."""
+    """Vision-language model detector using Ollama structured output.
+
+    The model reports vocabulary labels and boxes on a 0-1000 normalised scale; detections
+    are converted to the shared contract (pixel boxes in the input frame) before returning.
+    """
 
     def __init__(
         self,
@@ -160,7 +193,15 @@ class VlmDetector:
         temperature: float = 0.1,
         num_predict: int = 800,
     ) -> None:
-        """Store Ollama client, model config, and probe availability."""
+        """Store the Ollama client and model config, and probe model availability.
+
+        Args:
+            client: Ollama client, configured with endpoint, auth and timeout.
+            model: Name of the vision model on the Ollama server.
+            system_prompt: Detection prompt sent with each frame.
+            temperature: Sampling temperature.
+            num_predict: Maximum number of tokens to generate.
+        """
         self._client = client
         self._model = model
         self._system_prompt = system_prompt
@@ -187,56 +228,70 @@ class VlmDetector:
         return None
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Send a BGR image to the VLM and return validated, filtered detections."""
+        """Send a BGR image to the VLM and return contract-compliant detections.
+
+        Args:
+            image: BGR frame (H x W x 3, uint8).
+
+        Returns:
+            Detections with vocabulary labels, confidence in [0, 1] and integer pixel boxes
+            normalised to the frame by `normalize_boxes`; detections whose label is not in the
+            vocabulary are dropped with a warning. Empty if the model is not ready.
+
+        Raises:
+            InferenceError: If the Ollama call fails or the response is not valid JSON
+                matching the response schema.
+        """
         if not self.is_ready:
             return []
 
         _, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
         image_b64 = base64.b64encode(buf.tobytes()).decode("utf-8")
 
-        response = self._client.chat(
-            model=self._model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": self._system_prompt,
-                    "images": [image_b64],
-                }
-            ],
-            # think= True,
-            format={
-                "type": "object",
-                "properties": {
-                    "objects": {
-                        "type": "array",
-                        "items": Object.model_json_schema(),
-                    }
-                },
-                "required": ["objects"],
-            },
-            options={
-                "temperature": self._temperature,
-                "num_predict": self._num_predict,
-            },
-        )
         try:
-            raw = json.loads(response.message.content)
-            objects = [Object(**o) for o in raw.get("objects", [])]
-        except (json.JSONDecodeError, ValidationError) as e:
-            raise InferenceError(f"VLM returned unparseable detection output: {e}") from e
-        return self._filter(objects)
+            response = self._client.chat(
+                model=self._model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": self._system_prompt,
+                        "images": [image_b64],
+                    }
+                ],
+                format=VLM_RESPONSE_FORMAT,
+                options={
+                    "temperature": self._temperature,
+                    "num_predict": self._num_predict,
+                },
+            )
+        except Exception as e:
+            raise InferenceError(f"VLM chat failed: {e}") from e
 
-    def _filter(self, objects: list[Object]) -> list[Object]:
-        """Remove detections with invalid or implausibly large bounding boxes."""
-        valid: list[Object] = []
-        for obj in objects:
-            if len(obj.bbox) != 4:
+        try:
+            parsed = _VlmResponse.model_validate_json(response.message.content)
+        except ValidationError as e:
+            raise InferenceError(f"VLM returned unparseable detection output: {e}") from e
+
+        height, width = image.shape[:2]
+        objects: list[Object] = []
+        for det in parsed.objects:
+            label = normalize_label(det.label)
+            if label not in LABEL_VOCABULARY:
+                logger.warning("Dropping VLM detection with out-of-vocabulary label %r", det.label)
                 continue
-            x1, y1, x2, y2 = obj.bbox
-            if x2 <= x1 or y2 <= y1:
-                continue
-            # Reject bboxes that cover >95% of a full-HD frame (VLM hallucination)
-            if (x2 - x1) * (y2 - y1) > 0.95 * 1920 * 1080:
-                continue
-            valid.append(obj)
-        return valid
+            x1, y1, x2, y2 = det.bbox
+            objects.append(
+                Object(
+                    id=len(objects),
+                    label=label,
+                    bbox=[
+                        round(x1 * width / VLM_BOX_SCALE),
+                        round(y1 * height / VLM_BOX_SCALE),
+                        round(x2 * width / VLM_BOX_SCALE),
+                        round(y2 * height / VLM_BOX_SCALE),
+                    ],
+                    confidence=det.confidence,
+                )
+            )
+
+        return normalize_boxes(objects, width=width, height=height)

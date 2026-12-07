@@ -7,6 +7,21 @@ from ollama import Client
 from peace.exceptions import InferenceError
 
 
+def make_ollama_client(endpoint: str, api_key: str, timeout: float) -> Client:
+    """Build an Ollama client, with a bearer header only when an API key is set.
+
+    Args:
+        endpoint: Ollama server URL.
+        api_key: Ollama API key; empty for a local instance.
+        timeout: Request timeout in seconds.
+
+    Returns:
+        The configured Ollama client.
+    """
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    return Client(host=endpoint, headers=headers, timeout=timeout)
+
+
 @runtime_checkable
 class LlmClient(Protocol):
     """Interface for language model backends."""
@@ -47,8 +62,7 @@ class OllamaClient:
         self._temperature = temperature
         self._num_predict = num_predict
         self._timeout = timeout
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        self._client = Client(host=endpoint, headers=headers, timeout=self._timeout)
+        self._client = make_ollama_client(endpoint, api_key, self._timeout)
         self._available = self._check_availability()
 
     def _check_availability(self) -> bool:

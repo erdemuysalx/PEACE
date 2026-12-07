@@ -5,6 +5,8 @@ external boundary (model library or client) is faked to emit given raw candidate
 coordinates of the frame; adding a backend means adding one factory.
 """
 
+import json
+import logging
 import math
 import sys
 import types
@@ -14,11 +16,12 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from peace.backends.detector import ObjectDetector, YoloDetector
+from peace.backends.detector import ObjectDetector, VlmDetector, YoloDetector
 from peace.exceptions import InferenceError
 from peace.schemas import SceneDescription
 from peace.services.depth_service import DepthProjectionService
 from peace.services.perception_pipeline import PerceptionPipeline
+from peace.system_prompts import get_perception_prompt
 from peace.vocabulary import LABEL_VOCABULARY
 from tests.synthetic_scene import DEPTH_M, FOCAL, HEIGHT, POSE, WIDTH, frames
 
@@ -103,12 +106,59 @@ def _yolo_backend(
     return YoloDetector(model_path="fake.pt", confidence_threshold=THRESHOLD)
 
 
+# ── VLM boundary fake: an Ollama client ──────────────────────────────────────────────────
+
+VLM_MODEL = "gemma4:latest"
+
+
+class FakeOllamaClient:
+    """Stand-in for ollama.Client: `list` reports the model, `chat` returns canned content."""
+
+    def __init__(self, content: str, error: Exception | None = None) -> None:
+        self._content = content
+        self._error = error
+        self.chat_kwargs: list[dict] = []
+
+    def list(self) -> types.SimpleNamespace:
+        return types.SimpleNamespace(models=[types.SimpleNamespace(model=VLM_MODEL)])
+
+    def chat(self, **kwargs) -> types.SimpleNamespace:
+        self.chat_kwargs.append(kwargs)
+        if self._error is not None:
+            raise self._error
+        return types.SimpleNamespace(message=types.SimpleNamespace(content=self._content))
+
+
+def vlm_content(raw: list[RawDetection], width: int = WIDTH, height: int = HEIGHT) -> str:
+    """Return the VLM JSON response for pixel candidates, boxes rescaled to 0-1000."""
+    scale = (1000 / width, 1000 / height, 1000 / width, 1000 / height)
+    objects = [
+        {
+            "label": r.label,
+            "bbox": [round(v * s) for v, s in zip(r.box, scale)],
+            "confidence": r.confidence,
+        }
+        for r in raw
+    ]
+    return json.dumps({"objects": objects})
+
+
+def make_vlm(client: FakeOllamaClient) -> VlmDetector:
+    return VlmDetector(client=client, model="gemma4", system_prompt="detect")
+
+
+def _vlm_backend(
+    monkeypatch: pytest.MonkeyPatch, raw: list[RawDetection], error: Exception | None
+) -> ObjectDetector:
+    return make_vlm(FakeOllamaClient(vlm_content(raw), error))
+
+
 # ── Contract tests, parametrised over backends ───────────────────────────────────────────
 
 # Each factory fakes its backend's boundary (via monkeypatch) to emit the raw candidates.
 BACKENDS: dict[
     str, Callable[[pytest.MonkeyPatch, list[RawDetection], Exception | None], ObjectDetector]
-] = {"yolo": _yolo_backend}
+] = {"yolo": _yolo_backend, "vlm": _vlm_backend}
 
 BackendFactory = Callable[..., ObjectDetector]
 
@@ -224,3 +274,89 @@ def test_oversized_box_rule_uses_the_input_frame_size(stub_ultralytics, width, h
     scene = _describe(YoloDetector(model_path="fake.pt"), color, depth)
 
     assert [o.label for o in scene.objects] == (["car"] if kept else [])
+
+
+# ── VLM-specific cases ───────────────────────────────────────────────────────────────────
+
+_LEGACY_VLM_LABELS = ("human", "vehicle", "building", "tower", "signage", "doorway", "obstacle")
+
+
+def _vlm_scene(objects: list[dict], width: int = WIDTH, height: int = HEIGHT) -> SceneDescription:
+    detector = make_vlm(FakeOllamaClient(json.dumps({"objects": objects})))
+    color = np.zeros((height, width, 3), dtype=np.uint8)
+    depth = np.full((height, width), 10.0, dtype=np.float32)
+    return _describe(detector, color, depth)
+
+
+def test_vlm_format_constrains_labels_and_normalised_integer_boxes():
+    client = FakeOllamaClient(vlm_content([]))
+
+    make_vlm(client).detect(frames()[0])
+
+    items = client.chat_kwargs[0]["format"]["properties"]["objects"]["items"]
+    assert items["properties"]["label"]["enum"] == list(LABEL_VOCABULARY)
+    bbox = items["properties"]["bbox"]
+    assert bbox["minItems"] == bbox["maxItems"] == 4
+    assert bbox["items"] == {"type": "integer", "minimum": 0, "maximum": 1000}
+    assert items["properties"]["confidence"]["minimum"] == 0
+    assert items["properties"]["confidence"]["maximum"] == 1
+    assert "id" not in items["properties"]
+
+
+def test_vlm_out_of_vocabulary_label_drops_only_that_detection(caplog):
+    objects = [
+        {"label": "human", "bbox": [100, 100, 200, 200], "confidence": 0.9},
+        {"label": "car", "bbox": [500, 500, 600, 600], "confidence": 0.9},
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        scene = _vlm_scene(objects)
+
+    assert [o.label for o in scene.objects] == ["car"]
+    assert any(r.levelno == logging.WARNING and "human" in r.getMessage() for r in caplog.records)
+
+
+def test_vlm_normalised_box_maps_to_frame_pixels_then_is_clipped():
+    objects = [{"label": "car", "bbox": [500, 500, 750, 1000], "confidence": 0.9}]
+
+    scene = _vlm_scene(objects, width=1920, height=1080)
+
+    assert [o.bbox for o in scene.objects] == [[960, 540, 1440, 1079]]
+
+
+def test_vlm_padded_mixed_case_label_is_normalised():
+    objects = [{"label": " Person ", "bbox": [100, 100, 200, 200], "confidence": 0.9}]
+
+    scene = _vlm_scene(objects)
+
+    assert [o.label for o in scene.objects] == ["person"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        '{"objects": [{"label": "car", "bbox": [1, 2, 3], "confidence": 0.9}]}',
+        '{"objects": [{"label": "car", "bbox": [1, 2, 3, 4], "confidence": 1.5}]}',
+        '{"objects": [{"label": "car", "bbox": [1, 2, 3, 4]}]}',
+        '{"detections": []}',
+    ],
+)
+def test_vlm_malformed_or_schema_violating_response_raises_inference_error(content):
+    detector = make_vlm(FakeOllamaClient(content))
+
+    with pytest.raises(InferenceError):
+        _describe(detector, *frames())
+
+
+def test_vlm_prompt_lists_the_vocabulary_without_legacy_fields():
+    prompt = get_perception_prompt()
+
+    for label in LABEL_VOCABULARY:
+        assert label in prompt
+    assert "summary" not in prompt
+    assert "{{" not in prompt and "}}" not in prompt
+    assert "{label_vocabulary}" not in prompt
+    words = set(prompt.lower().replace(",", " ").replace(".", " ").split())
+    assert not words & set(_LEGACY_VLM_LABELS)
+    assert "1000" in prompt

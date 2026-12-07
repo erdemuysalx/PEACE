@@ -19,9 +19,10 @@ def _load(name: str) -> str:
     return (_PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
-VISION_SYSTEM_PROMPT = _load("vision.txt")
-
-# str.replace, not str.format: the prompt's JSON examples contain literal braces.
+# str.replace, not str.format: the prompts' JSON examples contain literal braces.
+VISION_SYSTEM_PROMPT = _load("vision.txt").replace(
+    "{label_vocabulary}", ", ".join(LABEL_VOCABULARY)
+)
 LANGUAGE_SYSTEM_PROMPT = _load("language.txt").replace(
     "{label_vocabulary}", ", ".join(LABEL_VOCABULARY)
 )
