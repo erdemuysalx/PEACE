@@ -33,7 +33,6 @@ def test_published_confidence_reaches_planner_context_as_percentage(ros_stubs):
     (obj,) = world_model_svc.get_world_model().objects
     assert obj["confidence"] == 0.82
     context = format_world_context(RobotState(), world_model_svc.get_world_model())
-    # The objects block ends the context: no obstacle-distance section follows it.
     assert context.endswith(
         "Detected Objects:\n1. car at (3.0m, 4.0m) - valid position, confidence=82%"
     )

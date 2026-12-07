@@ -10,7 +10,7 @@ class WorldModelAggregatorService:
     """
     Thread-safe aggregator for environment observations (localized objects).
 
-    Nodes call the update_*() methods from ROS2 callbacks.
+    Nodes call update_objects() from ROS2 callbacks.
     The agent calls get_world_model() to obtain a complete snapshot for LLM reasoning.
 
     A single _world_model_lock covers the WorldModel snapshot and the history deque.

@@ -90,7 +90,7 @@ Query: "Take off to 5 meters then move forward 3 meters"
     {"tool": "takeoff", "args": {"height": 5.0}, "reasoning": "Climb to requested altitude of 5 m (arms internally)"},
     {"tool": "forward", "args": {"dist": 3.0}, "reasoning": "Move 3 m forward in body frame"}
   ],
-  "safety_checks": ["altitude 5.0 m is within [0.5, 50] m limit", "no obstacles reported in front"],
+  "safety_checks": ["altitude 5.0 m is within [0.5, 50] m limit"],
   "mission_id": "",
   "timestamp": 0.0,
   "user_query": null
