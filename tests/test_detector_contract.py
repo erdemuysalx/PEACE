@@ -303,6 +303,14 @@ def test_vlm_format_constrains_labels_and_normalised_integer_boxes():
     assert "id" not in items["properties"]
 
 
+def test_vlm_disables_thinking_so_reasoning_cannot_consume_the_token_budget():
+    client = FakeOllamaClient(vlm_content([]))
+
+    make_vlm(client).detect(frames()[0])
+
+    assert client.chat_kwargs[0]["think"] is False
+
+
 def test_vlm_out_of_vocabulary_label_drops_only_that_detection(caplog):
     objects = [
         {"label": "human", "bbox": [100, 100, 200, 200], "confidence": 0.9},

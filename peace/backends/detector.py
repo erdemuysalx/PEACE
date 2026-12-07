@@ -259,6 +259,8 @@ class VlmDetector:
                     }
                 ],
                 format=VLM_RESPONSE_FORMAT,
+                # Thinking tokens count against num_predict and can leave the JSON empty or cut.
+                think=False,
                 options={
                     "temperature": self._temperature,
                     "num_predict": self._num_predict,
