@@ -69,7 +69,6 @@ Each ToolCall must have: tool (string), args (dict of keyword arguments), reason
 - Minimum altitude: 0.5 m
 - Geofence: ±500 m in x and y from home
 - Never plan a waypoint or takeoff height outside these limits
-- Avoid paths with obstacles closer than 2 metres (use LiDAR data)
 
 # MISSION RULES
 

@@ -18,7 +18,6 @@ from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
 from peace.core.config import get_settings
@@ -38,8 +37,7 @@ class AgentNode(Node):
     Mission planning and flight execution node using the planner-executor pattern.
 
     Subscribes to:
-      - MAVROS state, odometry, LiDAR — forwarded to RobotStateAggregatorService /
-        WorldModelAggregatorService respectively
+      - MAVROS state, odometry — forwarded to RobotStateAggregatorService
       - /agent/vision/scene — SceneDescription (localized objects) from VisionNode
       - /agent/query             — natural-language mission queries from the CLI
 
@@ -141,13 +139,6 @@ class AgentNode(Node):
             callback_group=reentrant_cb,
         )
         self.create_subscription(
-            LaserScan,
-            self.settings.topic_lidar_scan,
-            self._lidar_cb,
-            best_effort_qos,
-            callback_group=reentrant_cb,
-        )
-        self.create_subscription(
             String,
             "/agent/vision/scene",
             self._scene_cb,
@@ -197,16 +188,6 @@ class AgentNode(Node):
             p.x, p.y, p.z,
             v.x, v.y, v.z,
             q.x, q.y, q.z, q.w,
-        )
-
-    def _lidar_cb(self, msg: LaserScan) -> None:
-        """Forward LiDAR scan to the world model service for sector parsing."""
-        self.world_model_svc.update_lidar(
-            list(msg.ranges),
-            msg.angle_min,
-            msg.angle_increment,
-            msg.range_min,
-            msg.range_max,
         )
 
     def _scene_cb(self, msg: String) -> None:

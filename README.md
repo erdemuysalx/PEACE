@@ -13,7 +13,6 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 - Safety validation: altitude limits, horizontal geofence, per-command checks
 - CSV mission logging for post-flight analysis
 - Docker-based SITL environment: ROS 2 Jazzy, Gazebo Harmonic, MAVROS, NoVNC browser UI
-- Keyboard and joystick teleoperation
 
 ## Prerequisites
 

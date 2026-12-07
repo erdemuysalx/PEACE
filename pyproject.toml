@@ -50,7 +50,6 @@ eval = [
 peace-planner-executor = "peace.nodes.planner_executor:main"
 peace-vision = "peace.nodes.vision:main"
 peace-cli = "peace.nodes.cli:main"
-peace-teleop = "peace.nodes.teleop:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

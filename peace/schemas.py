@@ -62,9 +62,6 @@ class WorldModel(BaseModel):
     objects: list[dict] = Field(
         default_factory=list, description="Latest localized objects from the vision node"
     )
-    lidar_ranges: Optional[dict[str, float]] = Field(
-        default=None, description="LiDAR sector distances in metres; None if no LiDAR sensor"
-    )
 
 
 class RobotState(BaseModel):

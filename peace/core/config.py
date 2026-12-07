@@ -148,10 +148,6 @@ class PeaceSettings(BaseSettings):
         default="/camera/depth/points",
         description="Depth camera point cloud topic",
     )
-    topic_lidar_scan: str = Field(
-        default="/lidar/scan",
-        description="LiDAR scan topic",
-    )
 
     # RUNTIME CONFIGURATION
     # These parameters control node behavior and can be overridden via environment variables

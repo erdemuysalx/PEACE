@@ -56,29 +56,6 @@ def _format_objects(objects: list) -> str:
     return "\n".join(lines)
 
 
-def _format_lidar(lidar_ranges: dict) -> str:
-    """Format LiDAR sector distances into a human-readable summary."""
-    if not lidar_ranges:
-        return "No LiDAR data available"
-    min_range = lidar_ranges.get("min_range", float("inf"))
-    lines = [
-        (
-            f"Closest obstacle: {min_range:.1f}m"
-            if min_range != float("inf")
-            else "No obstacles detected"
-        ),
-        f"- Front: {lidar_ranges.get('front', float('inf')):.1f}m",
-        f"- Front-Right: {lidar_ranges.get('front_right', float('inf')):.1f}m",
-        f"- Right: {lidar_ranges.get('right', float('inf')):.1f}m",
-        f"- Back-Right: {lidar_ranges.get('back_right', float('inf')):.1f}m",
-        f"- Back: {lidar_ranges.get('back', float('inf')):.1f}m",
-        f"- Back-Left: {lidar_ranges.get('back_left', float('inf')):.1f}m",
-        f"- Left: {lidar_ranges.get('left', float('inf')):.1f}m",
-        f"- Front-Left: {lidar_ranges.get('front_left', float('inf')):.1f}m",
-    ]
-    return "\n".join(lines)
-
-
 def _format_memory_block(history: list[RobotState]) -> str:
     """
     Format past ego state snapshots into a compact temporal context block.
@@ -111,10 +88,9 @@ def _format_ego_block(ego_state: RobotState) -> str:
 
 
 def _format_world_block(world_model: WorldModel) -> str:
-    """Format world observations (objects, LiDAR) from a WorldModel into a compact block."""
+    """Format world observations (objects) from a WorldModel into a compact block."""
     objects_summary = _format_objects(world_model.objects)
-    lidar_summary = _format_lidar(world_model.lidar_ranges or {})
-    return f"Detected Objects:\n{objects_summary}\n\nObstacle Distances (LiDAR):\n{lidar_summary}"
+    return f"Detected Objects:\n{objects_summary}"
 
 
 def format_world_context(
