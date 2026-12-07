@@ -12,16 +12,18 @@ from pydantic import BaseModel, Field
 
 
 class Object(BaseModel):
-    """Single object properties which the detector can infer from an image."""
+    """One object a detector found in a frame: label, confidence and pixel bounding box."""
 
-    id: int = Field(..., description="Unique object ID")
-    label: str = Field(..., description="Object class label")
-    bbox: list[int] = Field(..., description="Bounding box [x1, y1, x2, y2] in pixels")
-    confidence: float = Field(..., description="Detection confidence 0-100")
+    id: int = Field(..., description="Index of the object within its frame")
+    label: str = Field(..., description="Label from the label vocabulary")
+    bbox: list[int] = Field(
+        ..., min_length=4, max_length=4, description="Bounding box [x1, y1, x2, y2] in pixels"
+    )
+    confidence: float = Field(..., description="Confidence in [0, 1]")
 
 
-class ObjectWithDepth(Object):
-    """Single detected object enriched with depth and 3D world position."""
+class LocalizedObject(Object):
+    """An Object with its depth and position in the local ENU frame."""
 
     depth_meters: Optional[float] = Field(
         default=None, description="Distance to object in metres (None if invalid)"
@@ -33,11 +35,20 @@ class ObjectWithDepth(Object):
     depth_valid: bool = Field(default=False, description="True when depth measurement is reliable")
 
 
+class Pose(BaseModel):
+    """Drone pose used to localize a frame: position in the local ENU frame and heading."""
+
+    x: float = Field(..., description="Position x in the local ENU frame (metres)")
+    y: float = Field(..., description="Position y in the local ENU frame (metres)")
+    z: float = Field(..., description="Position z in the local ENU frame (metres)")
+    heading: float = Field(..., description="Yaw in radians")
+
+
 class SceneDescription(BaseModel):
-    """Complete scene description with all detected objects and 3D positions."""
+    """Vision node output for one frame: localized objects, camera position, resolution."""
 
     summary: str = Field(..., description="Concise scene description")
-    objects: list[ObjectWithDepth] = Field(..., description="Detected objects with 3D positions")
+    objects: list[LocalizedObject] = Field(..., description="Localized objects in the frame")
     camera_pos: Optional[list[float]] = Field(
         default=None, description="Camera position [x, y, z] in local frame"
     )
@@ -48,8 +59,8 @@ class SceneDescription(BaseModel):
 class WorldModel(BaseModel):
     """World model — environment observations."""
 
-    detections: list[dict] = Field(
-        default_factory=list, description="Detected objects with depth and world positions"
+    objects: list[dict] = Field(
+        default_factory=list, description="Latest localized objects from the vision node"
     )
     lidar_ranges: Optional[dict[str, float]] = Field(
         default=None, description="LiDAR sector distances in metres; None if no LiDAR sensor"

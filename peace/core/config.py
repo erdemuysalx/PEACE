@@ -5,6 +5,7 @@ Configuration settings for PEACE using pydantic-settings.
 import requests
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -52,29 +53,31 @@ class PeaceSettings(BaseSettings):
         description="API key for Ollama cloud (leave empty for local instances)",
     )
 
-    # Vision Node Configuration
-    vision_model: str = Field(
-        default="llava:13b",
-        description="Ollama model to use for vision/scene interpretation",
-    )
-    vision_model_temperature: float = Field(
-        default=0.1,
-        description="Temperature for vision model (0.0-2.0, lower = more deterministic)",
-    )
-    vision_model_num_predict: int = Field(
-        default=800,
-        description="Maximum number of tokens to predict for vision model",
-    )
-    vision_model_timeout: int = Field(
-        default=120,
-        description="Timeout for vision model API calls (seconds)",
+    # Detector
+    detector: Literal["yolo", "vlm"] = Field(
+        default="vlm",
+        description="Detector: 'yolo' (Ultralytics) or 'vlm' (vision-language model on Ollama)",
     )
 
-    # YOLO Configuration
-    use_yolo: bool = Field(
-        default=False,
-        description="Use YOLO object detection instead of VLM (faster, more accurate bboxes)",
+    # VLM detector Configuration
+    vlm_model: str = Field(
+        default="llava:13b",
+        description="Ollama vision-language model used by the VLM detector",
     )
+    vlm_temperature: float = Field(
+        default=0.1,
+        description="Temperature for the VLM (0.0-2.0, lower = more deterministic)",
+    )
+    vlm_num_predict: int = Field(
+        default=800,
+        description="Maximum number of tokens to predict for the VLM",
+    )
+    vlm_timeout: int = Field(
+        default=120,
+        description="Timeout for VLM API calls (seconds)",
+    )
+
+    # YOLO detector Configuration
     yolo_model: str = Field(
         default="yolov8n.pt",
         description="YOLO model name or path to a .pt file. Auto-downloaded if just a model name (e.g. yolov8n.pt, yolov8s.pt, yolov8m.pt).",
@@ -82,10 +85,6 @@ class PeaceSettings(BaseSettings):
     yolo_device: str = Field(
         default="cpu",
         description="Inference device: 'cpu', 'cuda', or 'mps' (Apple Silicon)",
-    )
-    yolo_confidence_threshold: float = Field(
-        default=0.5,
-        description="Minimum confidence threshold for YOLO detections (0.0-1.0)",
     )
 
     # Language Node Configuration
@@ -160,11 +159,11 @@ class PeaceSettings(BaseSettings):
     # Vision Node Runtime Parameters
     vision_inference_rate: float = Field(
         default=0.2,
-        description="Vision inference rate in Hz (how often to run detection)",
+        description="Vision inference rate in Hz (how often to run the detector)",
     )
-    vision_confidence_threshold: float = Field(
-        default=0.6,
-        description="Confidence threshold for vision detections (0.0-1.0)",
+    detector_confidence_threshold: float = Field(
+        default=0.5,
+        description="Confidence threshold in [0, 1]; objects below it are dropped (every detector)",
     )
     max_depth: float = Field(
         default=100.0,
@@ -188,7 +187,7 @@ class PeaceSettings(BaseSettings):
     # Debug
     debug_save_images: bool = Field(
         default=False,
-        description="Save annotated detection images to disk for debugging",
+        description="Save annotated images to disk for debugging",
     )
     debug_output_dir: str = Field(
         default="./debug_images",
@@ -200,9 +199,9 @@ class PeaceSettings(BaseSettings):
         default=10,
         description="Number of world model snapshots to maintain in context window",
     )
-    language_max_detections: int = Field(
+    language_max_objects: int = Field(
         default=10,
-        description="Maximum number of object detections to include in context",
+        description="Maximum number of localized objects to include in context",
     )
 
     # Action Node Runtime Parameters

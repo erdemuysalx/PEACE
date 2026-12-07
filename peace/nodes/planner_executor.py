@@ -21,9 +21,9 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 
-from peace.backends.llm import OllamaClient
 from peace.core.config import get_settings
 from peace.exceptions import InferenceError
+from peace.llm import OllamaClient
 from peace.platforms import UAVTools
 from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, format_world_context
 from peace.schemas import RobotState, ExecutionStatus, MissionPlan, ToolCall, WorldModel
@@ -40,7 +40,7 @@ class AgentNode(Node):
     Subscribes to:
       - MAVROS state, odometry, LiDAR — forwarded to RobotStateAggregatorService /
         WorldModelAggregatorService respectively
-      - /agent/vision/detections — object detections from VisionNode
+      - /agent/vision/scene — SceneDescription (localized objects) from VisionNode
       - /agent/query             — natural-language mission queries from the CLI
 
     Publishes:
@@ -56,7 +56,7 @@ class AgentNode(Node):
     """
 
     def __init__(self) -> None:
-        """Set up LLM backend, services, subscribers, publishers, and tools."""
+        """Set up the LLM client, services, subscribers, publishers, and tools."""
         super().__init__("agent_node")
         self.settings = get_settings()
 
@@ -74,7 +74,7 @@ class AgentNode(Node):
         self._worker_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
         self._inference_running = False
 
-        # ── LLM backend ──────────────────────────────────────────────────────
+        # ── LLM client ───────────────────────────────────────────────────────
         self.llm = OllamaClient(
             endpoint=self.settings.ollama_endpoint,
             model=self.settings.language_model,
@@ -96,7 +96,7 @@ class AgentNode(Node):
         )
         self.world_model_svc = WorldModelAggregatorService(
             context_window=self.settings.language_context_window,
-            max_detections=self.settings.language_max_detections,
+            max_objects=self.settings.language_max_objects,
         )
         self.constraint_svc = ConstraintEnforcementService(
             min_altitude=self.settings.action_min_altitude,
@@ -149,8 +149,8 @@ class AgentNode(Node):
         )
         self.create_subscription(
             String,
-            "/agent/vision/detections",
-            self._detections_cb,
+            "/agent/vision/scene",
+            self._scene_cb,
             reliable_qos,
             callback_group=reentrant_cb,
         )
@@ -209,19 +209,18 @@ class AgentNode(Node):
             msg.range_max,
         )
 
-    def _detections_cb(self, msg: String) -> None:
-        """Parse JSON detections from the vision node and update the world model."""
+    def _scene_cb(self, msg: String) -> None:
+        """Parse a SceneDescription from the vision node and update the world model's objects."""
         try:
             data = json.loads(msg.data)
-            objects = data.get("objects", [])
-            detections = []
-            for obj in objects:
+            objects = []
+            for obj in data.get("objects", []):
                 world_pos = obj.get("world_pos", [0.0, 0.0, 0.0])
-                detections.append(
+                objects.append(
                     {
                         "id": obj.get("id", -1),
                         "label": obj.get("label", "unknown"),
-                        "confidence": obj.get("confidence", 0) / 100.0,
+                        "confidence": obj.get("confidence", 0.0),
                         "world_x": world_pos[0] if len(world_pos) > 0 else 0.0,
                         "world_y": world_pos[1] if len(world_pos) > 1 else 0.0,
                         "world_z": world_pos[2] if len(world_pos) > 2 else 0.0,
@@ -229,17 +228,17 @@ class AgentNode(Node):
                         "depth_valid": obj.get("depth_valid", False),
                     }
                 )
-            self.world_model_svc.update_detections(detections)
+            self.world_model_svc.update_objects(objects)
             self.get_logger().debug(
-                f"Detections updated: {len(detections)} objects — "
+                f"Objects updated: {len(objects)} objects — "
                 + ", ".join(
                     f"{d['label']}(depth_valid={d['depth_valid']}, "
                     f"pos=({d['world_x']:.1f},{d['world_y']:.1f}))"
-                    for d in detections
+                    for d in objects
                 )
             )
         except Exception as e:
-            self.get_logger().error(f"Failed to parse detections: {e}")
+            self.get_logger().error(f"Failed to parse scene description: {e}")
 
     # ── Periodic status timer ─────────────────────────────────────────────────
 

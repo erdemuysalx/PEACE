@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
 from peace.exceptions import SafetyViolationError
+from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
@@ -34,6 +35,13 @@ def tool(fn: Callable) -> Callable:
     """
     fn._is_tool = True  # type: ignore[attr-defined]
     return fn
+
+
+def _vocabulary_error(label: str) -> str | None:
+    """Return the tool error for a normalised label outside the label vocabulary, else None."""
+    if label in LABEL_VOCABULARY:
+        return None
+    return f"ERROR: '{label}' is not in the label vocabulary"
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -212,11 +220,14 @@ class RobotTools(ABC):
         tolerance: float = 0.5,
     ) -> str:
         """Move toward a detected object and stop stop_distance metres short."""
+        label = normalize_label(label)
+        if error := _vocabulary_error(label):
+            return error
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
         ego = self._ego_state_svc.get_ego_state()
-        detections = self._world_model_svc.get_world_model().detections
-        target = next((d for d in detections if d["label"] == label and d["depth_valid"]), None)
+        objects = self._world_model_svc.get_world_model().objects
+        target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
         if target is None:
             return f"ERROR: Object '{label}' not found or depth invalid"
 
@@ -244,8 +255,8 @@ class RobotTools(ABC):
             label=f"Approached '{label}' to {stop_distance}m"
         )
 
-        detections_after = self._world_model_svc.get_world_model().detections
-        still_visible = any(d["label"] == label for d in detections_after)
+        objects_after = self._world_model_svc.get_world_model().objects
+        still_visible = any(o["label"] == label for o in objects_after)
         if still_visible:
             self._node.get_logger().info(f"'{label}' confirmed visible at approach position")
         else:
@@ -260,7 +271,10 @@ class RobotTools(ABC):
         y: Optional[float] = None,
         z: Optional[float] = None,
     ) -> str:
-        """Rotate in fine yaw steps until target_label appears in detections."""
+        """Rotate in fine yaw steps until an object with this label appears in the world model."""
+        label = normalize_label(label)
+        if error := _vocabulary_error(label):
+            return error
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
         ego = self._ego_state_svc.get_ego_state()
@@ -291,12 +305,12 @@ class RobotTools(ABC):
             self._hold_position(hold_x, hold_y, hold_z, yaw_rad)
             time.sleep(self.SCAN_SETTLE_TIME)
 
-            detections = self._world_model_svc.get_world_model().detections
+            objects = self._world_model_svc.get_world_model().objects
             self._node.get_logger().info(
                 f"Localise step {i}/{self.LOCALIZE_STEPS}: yaw={yaw_deg:.1f}°, "
-                f"detections: {[d['label'] for d in detections]}"
+                f"objects: {[o['label'] for o in objects]}"
             )
-            found = next((d for d in detections if d["label"] == label), None)
+            found = next((o for o in objects if o["label"] == label), None)
             if found:
                 bearing_rad = math.atan2(
                     found["world_y"] - hold_y, found["world_x"] - hold_x

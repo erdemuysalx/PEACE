@@ -11,7 +11,7 @@ from peace.schemas import WorldModel
 
 class WorldModelAggregatorService:
     """
-    Thread-safe aggregator for environment observations (detections, obstacles).
+    Thread-safe aggregator for environment observations (localized objects, obstacles).
 
     Nodes call the update_*() methods from ROS2 callbacks.
     The agent calls get_world_model() to obtain a complete snapshot for LLM reasoning.
@@ -32,9 +32,9 @@ class WorldModelAggregatorService:
         "front_left":  (22.5,   67.5),
     }
 
-    def __init__(self, context_window: int = 10, max_detections: int = 10) -> None:
+    def __init__(self, context_window: int = 10, max_objects: int = 10) -> None:
         """Initialise the world model snapshot, bounded history deque, and thread lock."""
-        self._max_detections = max_detections
+        self._max_objects = max_objects
         self._world_model = WorldModel()
         self._history: deque[WorldModel] = deque(maxlen=context_window)
         self._world_model_lock = threading.Lock()
@@ -73,21 +73,21 @@ class WorldModelAggregatorService:
         with self._world_model_lock:
             self._world_model.lidar_ranges = new_ranges
 
-    def update_detections(self, detections: list[dict]) -> None:
-        """Store the latest object detections (capped at max_detections) and append a snapshot to history."""
+    def update_objects(self, objects: list[dict]) -> None:
+        """Store the latest localized objects (capped at max_objects) and snapshot to history."""
         with self._world_model_lock:
-            self._world_model.detections = detections[: self._max_detections]
+            self._world_model.objects = objects[: self._max_objects]
             self._history.append(self._world_model.model_copy())
 
     # ── Query methods (called from agent / LLM thread) ───────────────────────
 
     def get_world_model(self) -> WorldModel:
-        """Return a complete snapshot of the world model including detections and lidar."""
+        """Return a complete snapshot of the world model including objects and lidar."""
         with self._world_model_lock:
             return self._world_model.model_copy()
 
     def get_world_model_history(self, n: int) -> list[WorldModel]:
-        """Return the last n detection-stamped world model snapshots, oldest first."""
+        """Return the last n world model snapshots taken on object updates, oldest first."""
         with self._world_model_lock:
             history = list(self._history)
         return history[-n:] if n < len(history) else history

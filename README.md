@@ -6,7 +6,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 
 - Natural language mission planning via Ollama (local or cloud)
 - Deterministic planner-executor pattern: LLM plans once, `UAVTools` executes without re-inference
-- Pluggable object detection: YOLO (ultralytics) or VLM (Ollama vision model)
+- Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model on Ollama)
 - 3D depth projection of detected objects from 2D bounding boxes
 - Automatic replanning on step failure (configurable max depth)
 - Thread-safe world model aggregation across all telemetry sources
@@ -19,7 +19,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 
 1. **Docker** and **Docker Compose**
 2. **Ollama** — accessible from inside the container (local or cloud endpoint)
-3. **YOLO model** — `yolov8n.pt` (auto-downloaded by ultralytics) or a custom `.pt` file placed in `models/`
+3. **YOLO model** — a COCO-pretrained Ultralytics model such as `yolov8n.pt` (auto-downloaded), or a local `.pt` file whose class names are all COCO-80 names (other models are rejected at startup)
 
 For native (non-Docker) usage:
 - Python 3.10–3.12
@@ -65,10 +65,11 @@ OLLAMA_API_KEY=                          # leave empty for local Ollama
 
 # Models
 LANGUAGE_MODEL=llama3.2
-VISION_MODEL=llava:13b
+VLM_MODEL=llava:13b                      # used by the VLM detector
 
-# Object detection backend
-USE_YOLO=true
+# Detector
+DETECTOR=yolo                            # yolo | vlm
+DETECTOR_CONFIDENCE_THRESHOLD=0.5        # 0.0–1.0, applied to every detector
 YOLO_MODEL=yolov8n.pt                    # name (auto-download) or path to .pt file
 YOLO_DEVICE=cpu                          # cpu | cuda | mps
 

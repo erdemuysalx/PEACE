@@ -8,6 +8,7 @@ context strings.
 
 from pathlib import Path
 
+from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import RobotState, WorldModel
 
 _PROMPTS_DIR = Path(__file__).parent
@@ -18,38 +19,39 @@ def _load(name: str) -> str:
     return (_PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
-VISION_SYSTEM_PROMPT = _load("vision.txt")
+def _load_with_vocabulary(name: str) -> str:
+    """Read a prompt file and fill its `{label_vocabulary}` placeholder."""
+    # str.replace, not str.format: the prompts' JSON examples contain literal braces.
+    return _load(name).replace("{label_vocabulary}", ", ".join(LABEL_VOCABULARY))
 
-LANGUAGE_SYSTEM_PROMPT = _load("language.txt")
+
+VLM_DETECTOR_PROMPT = _load_with_vocabulary("vlm_detector.txt")
+LANGUAGE_SYSTEM_PROMPT = _load_with_vocabulary("language.txt")
 
 
 # HELPER FUNCTIONS
 
 
-def get_perception_prompt() -> str:
-    """Get the vision/perception system prompt for VLM inference.
-
-    Returns:
-        Vision system prompt string
-    """
-    return VISION_SYSTEM_PROMPT
+def get_vlm_detector_prompt() -> str:
+    """Return the VLM detector's prompt, with the label vocabulary filled in."""
+    return VLM_DETECTOR_PROMPT
 
 
-def _format_detections(detections: list) -> str:
-    """Format a list of detection dicts into a human-readable summary."""
-    if not detections:
+def _format_objects(objects: list) -> str:
+    """Format a list of localized-object dicts into a human-readable summary."""
+    if not objects:
         return "No objects detected"
     lines = []
-    for i, det in enumerate(detections[:10], 1):
+    for i, obj in enumerate(objects[:10], 1):
         depth_status = (
             "valid position"
-            if det.get("depth_valid", False)
+            if obj.get("depth_valid", False)
             else "position UNCERTAIN (depth sensor failure)"
         )
         lines.append(
-            f"{i}. {det.get('label', 'unknown')} at "
-            f"({det.get('world_x', 0):.1f}m, {det.get('world_y', 0):.1f}m) - "
-            f"{depth_status}, confidence={det.get('confidence', 0):.0%}"
+            f"{i}. {obj.get('label', 'unknown')} at "
+            f"({obj.get('world_x', 0):.1f}m, {obj.get('world_y', 0):.1f}m) - "
+            f"{depth_status}, confidence={obj.get('confidence', 0):.0%}"
         )
     return "\n".join(lines)
 
@@ -109,13 +111,10 @@ def _format_ego_block(ego_state: RobotState) -> str:
 
 
 def _format_world_block(world_model: WorldModel) -> str:
-    """Format world observations (detections, LiDAR) from a WorldModel into a compact block."""
-    detections_summary = _format_detections(world_model.detections)
+    """Format world observations (objects, LiDAR) from a WorldModel into a compact block."""
+    objects_summary = _format_objects(world_model.objects)
     lidar_summary = _format_lidar(world_model.lidar_ranges or {})
-    return (
-        f"Detected Objects:\n{detections_summary}\n\n"
-        f"Obstacle Distances (LiDAR):\n{lidar_summary}"
-    )
+    return f"Detected Objects:\n{objects_summary}\n\nObstacle Distances (LiDAR):\n{lidar_summary}"
 
 
 def format_world_context(
