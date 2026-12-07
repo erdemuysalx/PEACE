@@ -1,8 +1,8 @@
-"""Detection contract: every detector backend yields the same kind of Detections via the pipeline.
+"""Detector contract: every detector yields the same kind of Objects via the pipeline.
 
-The contract tests are parametrised over BACKENDS. Each entry builds a real backend whose
+The contract tests are parametrised over DETECTORS. Each entry builds a real detector whose
 external boundary (model library or client) is faked to emit given raw candidates in pixel
-coordinates of the frame; adding a backend means adding one factory.
+coordinates of the frame; adding a detector means adding one factory.
 """
 
 import json
@@ -16,20 +16,20 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from peace.backends.detector import ObjectDetector, VlmDetector, YoloDetector
 from peace.exceptions import InferenceError
+from peace.perception.depth_projection import DepthProjectionService
+from peace.perception.detectors import Detector, VlmDetector, YoloDetector
+from peace.perception.pipeline import PerceptionPipeline
+from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import SceneDescription
-from peace.services.depth_service import DepthProjectionService
-from peace.services.perception_pipeline import PerceptionPipeline
-from peace.system_prompts import get_perception_prompt
-from peace.vocabulary import LABEL_VOCABULARY
+from peace.system_prompts import get_vlm_detector_prompt
 from tests.synthetic_scene import DEPTH_M, FOCAL, HEIGHT, POSE, WIDTH, frames
 
 THRESHOLD = 0.5
 
 
-class RawDetection(BaseModel):
-    """One candidate as a backend's model would emit it, with the box in frame pixels."""
+class RawObject(BaseModel):
+    """One candidate as a detector's model would emit it, with the box in frame pixels."""
 
     label: str
     box: tuple[float, float, float, float]
@@ -38,13 +38,13 @@ class RawDetection(BaseModel):
 
 # Raw candidates on the 640x480 synthetic frame. Only person, car, bench and bus survive.
 CONTRACT_SCENE = [
-    RawDetection(label="person", box=(300, 220, 340, 260), confidence=0.9),
-    RawDetection(label="dog", box=(300, 100, 340, 140), confidence=0.4),
-    RawDetection(label="car", box=(500, 220, 540, 260), confidence=0.8),
-    RawDetection(label="bench", box=(50, 300, 150, 400), confidence=0.75),
-    RawDetection(label="bus", box=(560, 50, 640, 120), confidence=0.7),
-    RawDetection(label="bicycle", box=(200, 200, 200, 240), confidence=0.9),
-    RawDetection(label="truck", box=(0, 0, 640, 480), confidence=0.95),
+    RawObject(label="person", box=(300, 220, 340, 260), confidence=0.9),
+    RawObject(label="dog", box=(300, 100, 340, 140), confidence=0.4),
+    RawObject(label="car", box=(500, 220, 540, 260), confidence=0.8),
+    RawObject(label="bench", box=(50, 300, 150, 400), confidence=0.75),
+    RawObject(label="bus", box=(560, 50, 640, 120), confidence=0.7),
+    RawObject(label="bicycle", box=(200, 200, 200, 240), confidence=0.9),
+    RawObject(label="truck", box=(0, 0, 640, 480), confidence=0.95),
 ]
 
 
@@ -54,7 +54,7 @@ CONTRACT_SCENE = [
 class _FakeBox:
     """One Ultralytics box: tensors of shape (1, 4) and (1,), here numpy arrays."""
 
-    def __init__(self, raw: RawDetection, cls: int) -> None:
+    def __init__(self, raw: RawObject, cls: int) -> None:
         self.xyxy = np.array([raw.box], dtype=np.float32)
         self.cls = np.array([cls], dtype=np.float32)
         self.conf = np.array([raw.confidence], dtype=np.float32)
@@ -68,7 +68,7 @@ class FakeYoloModel:
 
     def __init__(
         self,
-        raw: list[RawDetection],
+        raw: list[RawObject],
         error: Exception | None = None,
         names: dict[int, str] | None = None,
     ) -> None:
@@ -99,9 +99,9 @@ def stub_ultralytics(monkeypatch: pytest.MonkeyPatch) -> Callable[[FakeYoloModel
     return lambda model: install_ultralytics(monkeypatch, model)
 
 
-def _yolo_backend(
-    monkeypatch: pytest.MonkeyPatch, raw: list[RawDetection], error: Exception | None
-) -> ObjectDetector:
+def _yolo_detector(
+    monkeypatch: pytest.MonkeyPatch, raw: list[RawObject], error: Exception | None
+) -> Detector:
     install_ultralytics(monkeypatch, FakeYoloModel(raw, error))
     return YoloDetector(model_path="fake.pt", confidence_threshold=THRESHOLD)
 
@@ -129,7 +129,7 @@ class FakeOllamaClient:
         return types.SimpleNamespace(message=types.SimpleNamespace(content=self._content))
 
 
-def vlm_content(raw: list[RawDetection], width: int = WIDTH, height: int = HEIGHT) -> str:
+def vlm_content(raw: list[RawObject], width: int = WIDTH, height: int = HEIGHT) -> str:
     """Return the VLM JSON response for pixel candidates, boxes rescaled to 0-1000."""
     scale = (1000 / width, 1000 / height, 1000 / width, 1000 / height)
     objects = [
@@ -147,41 +147,43 @@ def make_vlm(client: FakeOllamaClient) -> VlmDetector:
     return VlmDetector(client=client, model="gemma4", system_prompt="detect")
 
 
-def _vlm_backend(
-    monkeypatch: pytest.MonkeyPatch, raw: list[RawDetection], error: Exception | None
-) -> ObjectDetector:
+def _vlm_detector(
+    monkeypatch: pytest.MonkeyPatch, raw: list[RawObject], error: Exception | None
+) -> Detector:
     return make_vlm(FakeOllamaClient(vlm_content(raw), error))
 
 
-# ── Contract tests, parametrised over backends ───────────────────────────────────────────
+# ── Contract tests, parametrised over detectors ───────────────────────────────────────────
 
-# Each factory fakes its backend's boundary (via monkeypatch) to emit the raw candidates.
-BACKENDS: dict[
-    str, Callable[[pytest.MonkeyPatch, list[RawDetection], Exception | None], ObjectDetector]
-] = {"yolo": _yolo_backend, "vlm": _vlm_backend}
+# Each factory fakes its detector's boundary (via monkeypatch) to emit the raw candidates.
+DETECTORS: dict[
+    str, Callable[[pytest.MonkeyPatch, list[RawObject], Exception | None], Detector]
+] = {"yolo": _yolo_detector, "vlm": _vlm_detector}
 
-BackendFactory = Callable[..., ObjectDetector]
+DetectorFactory = Callable[..., Detector]
 
 
-@pytest.fixture(params=sorted(BACKENDS))
-def make_backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> BackendFactory:
-    """Factory for the parametrised backend, faked at its boundary to emit raw candidates."""
-    factory = BACKENDS[request.param]
+@pytest.fixture(params=sorted(DETECTORS))
+def make_detector(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> DetectorFactory:
+    """Factory for the parametrised detector, faked at its boundary to emit raw candidates."""
+    factory = DETECTORS[request.param]
     return lambda raw, error=None: factory(monkeypatch, raw, error)
 
 
-def _describe(detector: ObjectDetector, color: np.ndarray, depth: np.ndarray) -> SceneDescription:
+def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> SceneDescription:
     height, width = color.shape[:2]
     depth_service = DepthProjectionService(
         fx=FOCAL, fy=FOCAL, cx=width / 2, cy=height / 2, width=width, height=height
     )
     pipeline = PerceptionPipeline(detector, depth_service, confidence_threshold=THRESHOLD)
-    return pipeline.describe_scene(color, depth, **POSE)
+    return pipeline.describe_scene(color, depth, POSE)
 
 
 @pytest.fixture
-def contract_scene(make_backend: BackendFactory) -> SceneDescription:
-    detector = make_backend(CONTRACT_SCENE)
+def contract_scene(make_detector: DetectorFactory) -> SceneDescription:
+    detector = make_detector(CONTRACT_SCENE)
     assert detector.is_ready, detector.error_message
     return _describe(detector, *frames())
 
@@ -223,8 +225,8 @@ def test_depth_projection_yields_expected_world_positions(contract_scene):
     assert not by_label["bench"].depth_valid
 
 
-def test_failing_backend_raises_inference_error(make_backend):
-    detector = make_backend(CONTRACT_SCENE, RuntimeError("model crashed"))
+def test_failing_detector_raises_inference_error(make_detector):
+    detector = make_detector(CONTRACT_SCENE, RuntimeError("model crashed"))
 
     with pytest.raises(InferenceError):
         _describe(detector, *frames())
@@ -255,7 +257,7 @@ def test_yolo_native_threshold_is_the_configured_confidence_threshold(stub_ultra
 
 
 def test_yolo_float_boxes_beyond_the_frame_are_truncated_and_clipped(stub_ultralytics):
-    raw = [RawDetection(label="car", box=(600.7, 400.2, 700.0, 500.0), confidence=0.9)]
+    raw = [RawObject(label="car", box=(600.7, 400.2, 700.0, 500.0), confidence=0.9)]
     stub_ultralytics(FakeYoloModel(raw))
 
     scene = _describe(YoloDetector(model_path="fake.pt"), *frames())
@@ -266,7 +268,7 @@ def test_yolo_float_boxes_beyond_the_frame_are_truncated_and_clipped(stub_ultral
 @pytest.mark.parametrize(("width", "height", "kept"), [(640, 480, False), (1920, 1080, True)])
 def test_oversized_box_rule_uses_the_input_frame_size(stub_ultralytics, width, height, kept):
     # 630x470 covers 96% of a 640x480 frame but only 14% of a 1920x1080 frame.
-    raw = [RawDetection(label="car", box=(0, 0, 630, 470), confidence=0.9)]
+    raw = [RawObject(label="car", box=(0, 0, 630, 470), confidence=0.9)]
     stub_ultralytics(FakeYoloModel(raw))
     color = np.zeros((height, width, 3), dtype=np.uint8)
     depth = np.full((height, width), 10.0, dtype=np.float32)
@@ -311,7 +313,7 @@ def test_vlm_disables_thinking_so_reasoning_cannot_consume_the_token_budget():
     assert client.chat_kwargs[0]["think"] is False
 
 
-def test_vlm_out_of_vocabulary_label_drops_only_that_detection(caplog):
+def test_vlm_out_of_vocabulary_label_drops_only_that_object(caplog):
     objects = [
         {"label": "human", "bbox": [100, 100, 200, 200], "confidence": 0.9},
         {"label": "car", "bbox": [500, 500, 600, 600], "confidence": 0.9},
@@ -358,7 +360,7 @@ def test_vlm_malformed_or_schema_violating_response_raises_inference_error(conte
 
 
 def test_vlm_prompt_lists_the_vocabulary_without_legacy_fields():
-    prompt = get_perception_prompt()
+    prompt = get_vlm_detector_prompt()
 
     for label in LABEL_VOCABULARY:
         assert label in prompt

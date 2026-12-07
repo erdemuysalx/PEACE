@@ -1,4 +1,4 @@
-"""The label vocabulary: the COCO-80 class names every detector backend labels with.
+"""The label vocabulary: the COCO-80 class names every detector labels with.
 
 Names match Ultralytics' COCO-pretrained models exactly (see ADR-0001).
 """

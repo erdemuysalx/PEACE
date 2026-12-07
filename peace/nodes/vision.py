@@ -16,13 +16,13 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
-from peace.backends.detector import ObjectDetector, VlmDetector, YoloDetector
-from peace.backends.llm import make_ollama_client
 from peace.core.config import get_settings
-from peace.schemas import ObjectWithDepth
-from peace.services.depth_service import DepthProjectionService
-from peace.services.perception_pipeline import PerceptionPipeline
-from peace.system_prompts import get_perception_prompt
+from peace.llm import make_ollama_client
+from peace.perception.depth_projection import DepthProjectionService
+from peace.perception.detectors import Detector, VlmDetector, YoloDetector
+from peace.perception.pipeline import PerceptionPipeline
+from peace.schemas import LocalizedObject, Pose
+from peace.system_prompts import get_vlm_detector_prompt
 
 # Default camera intrinsics — overridden from /camera/color/camera_info
 _DEFAULT_FX = 1397.2236
@@ -35,7 +35,7 @@ _DEFAULT_HEIGHT = 1080
 
 class VisionNode(Node):
     """
-    Perception node that converts camera frames into 3D object detections.
+    Perception node that converts camera frames into localized objects.
 
     Subscribes to:
       - /camera/color/image        — color frames, converted to BGR for detection
@@ -44,17 +44,16 @@ class VisionNode(Node):
       - /mavros/local_position/odom — drone pose for ENU world-frame projection
 
     Publishes:
-      - /agent/vision/detections   — JSON-serialised SceneDescription with world positions
+      - /agent/vision/scene        — JSON-serialised SceneDescription with world positions
       - /agent/vision/annotated_img — BGR image with bounding-box overlays
 
     A periodic timer fires at vision_inference_rate Hz and submits one inference
-    job at a time to a single-worker thread pool, so slow backends (VLM) never
-    block ROS callbacks. Each job runs the PerceptionPipeline; the detection
-    backend is chosen by settings.vision_backend ("yolo" or "vlm") and must satisfy the
-    ObjectDetector protocol.
+    job at a time to a single-worker thread pool, so slow detectors (VLM) never
+    block ROS callbacks. Each job runs the PerceptionPipeline; the detector is
+    chosen by settings.detector ("yolo" or "vlm") and must satisfy the Detector protocol.
     """
 
-    def __init__(self, detector: ObjectDetector | None = None) -> None:
+    def __init__(self, detector: Detector | None = None) -> None:
         """Set up the perception pipeline, camera/odometry subscribers, and publishers."""
         super().__init__("vision_node")
         self.settings = get_settings()
@@ -64,15 +63,15 @@ class VisionNode(Node):
         self._depth_img: np.ndarray | None = None
         self._img_lock = threading.Lock()
 
-        # ── Position state ───────────────────────────────────────────────────
-        self._pos_x = self._pos_y = self._pos_z = self._heading = 0.0
-        self._pos_lock = threading.Lock()
+        # ── Pose state ───────────────────────────────────────────────────────
+        self._pose = Pose(x=0.0, y=0.0, z=0.0, heading=0.0)
+        self._pose_lock = threading.Lock()
 
         # ── Single-slot thread pool (one inference running at a time) ────────
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self._inference_running = False
 
-        # ── Vision backend ───────────────────────────────────────────────────
+        # ── Detector ─────────────────────────────────────────────────────────
         if detector is None:
             detector = self._build_detector()
         self._detector = detector
@@ -89,7 +88,7 @@ class VisionNode(Node):
             max_depth=self.settings.max_depth,
         )
         self._pipeline = PerceptionPipeline(
-            self._detector, self._depth_svc, self.settings.vision_confidence_threshold
+            self._detector, self._depth_svc, self.settings.detector_confidence_threshold
         )
 
         self._bridge = CvBridge()
@@ -143,9 +142,7 @@ class VisionNode(Node):
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
-        self._detections_pub = self.create_publisher(
-            String, "/agent/vision/detections", reliable_qos
-        )
+        self._scene_pub = self.create_publisher(String, "/agent/vision/scene", reliable_qos)
         self._annotated_pub = self.create_publisher(
             Image, "/agent/vision/annotated_img", best_effort_qos
         )
@@ -154,21 +151,20 @@ class VisionNode(Node):
         inference_period = 1.0 / self.settings.vision_inference_rate
         self.create_timer(inference_period, self._inference_cb, callback_group=mutex_cb)
 
-        backend = self.settings.vision_backend
         self.get_logger().info(
-            f"Vision Node ready | backend={backend} | "
+            f"Vision Node ready | detector={self.settings.detector} | "
             f"rate={self.settings.vision_inference_rate}Hz | "
-            f"confidence={self.settings.vision_confidence_threshold}"
+            f"confidence_threshold={self.settings.detector_confidence_threshold}"
         )
 
     # ── Detector factory ─────────────────────────────────────────────────────
 
-    def _build_detector(self) -> ObjectDetector:
-        """Instantiate and return the detector selected by settings.vision_backend."""
-        if self.settings.vision_backend == "yolo":
+    def _build_detector(self) -> Detector:
+        """Instantiate and return the detector selected by settings.detector."""
+        if self.settings.detector == "yolo":
             det = YoloDetector(
                 model_path=self.settings.yolo_model,
-                confidence_threshold=self.settings.vision_confidence_threshold,
+                confidence_threshold=self.settings.detector_confidence_threshold,
                 device=self.settings.yolo_device,
             )
             if not det.is_ready:
@@ -178,20 +174,20 @@ class VisionNode(Node):
             client = make_ollama_client(
                 self.settings.ollama_endpoint,
                 self.settings.ollama_api_key,
-                self.settings.vision_model_timeout,
+                self.settings.vlm_timeout,
             )
             det = VlmDetector(
                 client=client,
-                model=self.settings.vision_model,
-                system_prompt=get_perception_prompt(),
-                temperature=self.settings.vision_model_temperature,
-                num_predict=self.settings.vision_model_num_predict,
+                model=self.settings.vlm_model,
+                system_prompt=get_vlm_detector_prompt(),
+                temperature=self.settings.vlm_temperature,
+                num_predict=self.settings.vlm_num_predict,
             )
             if not det.is_ready:
                 self.get_logger().error(
-                    f"VLM model '{self.settings.vision_model}' not available at "
+                    f"VLM '{self.settings.vlm_model}' not available at "
                     f"{self.settings.ollama_endpoint}. "
-                    f"Run: ollama pull {self.settings.vision_model}"
+                    f"Run: ollama pull {self.settings.vlm_model}"
                 )
             return det
 
@@ -244,17 +240,16 @@ class VisionNode(Node):
             self.get_logger().error(f"Depth image error: {e}")
 
     def _odom_cb(self, msg: Odometry) -> None:
-        """Cache current drone position and heading for depth-to-world projection."""
+        """Cache the current drone pose for localizing objects."""
         quat = msg.pose.pose.orientation
         siny_cosp = 2.0 * (quat.w * quat.z + quat.x * quat.y)
         cosy_cosp = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z)
-        heading = math.atan2(siny_cosp, cosy_cosp)
-
-        with self._pos_lock:
-            self._pos_x = msg.pose.pose.position.x
-            self._pos_y = msg.pose.pose.position.y
-            self._pos_z = msg.pose.pose.position.z
-            self._heading = heading
+        position = msg.pose.pose.position
+        pose = Pose(
+            x=position.x, y=position.y, z=position.z, heading=math.atan2(siny_cosp, cosy_cosp)
+        )
+        with self._pose_lock:
+            self._pose = pose
 
     # ── Periodic inference timer ───────────────────────────────────────────────────────
 
@@ -272,37 +267,25 @@ class VisionNode(Node):
                 return
             color_img, depth_img = self._color_img.copy(), self._depth_img.copy()
 
-        with self._pos_lock:
-            pos_x, pos_y, pos_z, heading = (self._pos_x, self._pos_y, self._pos_z, self._heading)
+        with self._pose_lock:
+            pose = self._pose
 
         self._inference_running = True
-        self._executor.submit(
-            self._run_inference, color_img, depth_img, pos_x, pos_y, pos_z, heading
-        )
+        self._executor.submit(self._run_inference, color_img, depth_img, pose)
 
     # ── Inference handling ────────────────────────────────────────────────────────
 
-    def _run_inference(
-        self,
-        color_img: np.ndarray,
-        depth_img: np.ndarray,
-        pos_x: float,
-        pos_y: float,
-        pos_z: float,
-        heading: float,
-    ) -> None:
+    def _run_inference(self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose) -> None:
         """Run the perception pipeline and publish the scene and annotated image."""
         try:
             start = time.time()
-            image_desc = self._pipeline.describe_scene(
-                color_img, depth_img, pos_x, pos_y, pos_z, heading
-            )
-            objects = image_desc.objects
+            scene = self._pipeline.describe_scene(color_img, depth_img, pose)
+            objects = scene.objects
             valid = [o for o in objects if o.depth_valid]
 
-            det_msg = String()
-            det_msg.data = image_desc.model_dump_json()
-            self._detections_pub.publish(det_msg)
+            scene_msg = String()
+            scene_msg.data = scene.model_dump_json()
+            self._scene_pub.publish(scene_msg)
 
             if not valid:
                 self.get_logger().debug(f"No objects with valid depth ({time.time() - start:.2f}s)")
@@ -336,7 +319,7 @@ class VisionNode(Node):
 
     # ── Image annotation ─────────────────────────────────────────────────────
 
-    def _annotate(self, img: np.ndarray, objects: list[ObjectWithDepth]) -> np.ndarray:
+    def _annotate(self, img: np.ndarray, objects: list[LocalizedObject]) -> np.ndarray:
         """Draw bounding boxes and depth labels onto a copy of the image."""
         out = img.copy()
         for obj in objects:

@@ -5,9 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import RobotState, WorldModel
 from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, _load
-from peace.vocabulary import LABEL_VOCABULARY
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
 
@@ -40,12 +40,12 @@ def tools(ros_stubs):
     class RecordingTools(RobotTools):
         SCAN_SETTLE_TIME = 0.0
 
-        def __init__(self, detections: list[dict]) -> None:
+        def __init__(self, objects: list[dict]) -> None:
             super().__init__(
                 node=MagicMock(name="node"),
                 ego_state_svc=SimpleNamespace(get_ego_state=RobotState),
                 world_model_svc=SimpleNamespace(
-                    get_world_model=lambda: WorldModel(detections=detections)
+                    get_world_model=lambda: WorldModel(objects=objects)
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
                 settings=SimpleNamespace(action_enable_control=True),

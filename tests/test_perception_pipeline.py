@@ -7,10 +7,10 @@ import sys
 import pytest
 
 from peace.exceptions import InferenceError
+from peace.perception.depth_projection import DepthProjectionService
+from peace.perception.pipeline import PerceptionPipeline
 from peace.schemas import Object
-from peace.services.depth_service import DepthProjectionService
-from peace.services.perception_pipeline import PerceptionPipeline
-from tests.synthetic_scene import DEPTH_M, DETECTIONS, FOCAL, HEIGHT, POSE, WIDTH, frames
+from tests.synthetic_scene import DEPTH_M, FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
 
 DEFAULT_THRESHOLD = 0.5
 
@@ -25,7 +25,7 @@ def _pipeline(detector, threshold: float = DEFAULT_THRESHOLD) -> PerceptionPipel
 def test_scene_has_world_positions_and_depth_flags(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
 
     by_label = {o.label: o for o in scene.objects}
     assert [o.label for o in scene.objects] == ["person", "car", "bench"]
@@ -53,40 +53,40 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     assert scene.img_res == [WIDTH, HEIGHT]
 
 
-def test_sub_threshold_detections_are_dropped_and_ids_renumbered(fake_detector):
+def test_sub_threshold_objects_are_dropped_and_ids_renumbered(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
 
     assert "dog" not in [o.label for o in scene.objects]
     assert [o.id for o in scene.objects] == [0, 1, 2]
     assert all(0.0 <= o.confidence <= 1.0 for o in scene.objects)
 
 
-def test_detection_at_threshold_is_kept(fake_detector):
+def test_object_at_threshold_is_kept(fake_detector):
     color, depth = frames()
     at_threshold = Object(id=5, label="person", bbox=[300, 220, 340, 260], confidence=0.5)
 
-    scene = _pipeline(fake_detector([at_threshold])).describe_scene(color, depth, **POSE)
+    scene = _pipeline(fake_detector([at_threshold])).describe_scene(color, depth, POSE)
 
     assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [(0, "person", True)]
 
 
-def test_detections_keep_detector_fields(fake_detector):
+def test_objects_keep_detector_fields(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(DETECTIONS)).describe_scene(color, depth, **POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
 
     assert [(o.label, o.bbox, o.confidence) for o in scene.objects] == [
-        (o.label, o.bbox, o.confidence) for o in DETECTIONS if o.confidence >= DEFAULT_THRESHOLD
+        (o.label, o.bbox, o.confidence) for o in OBJECTS if o.confidence >= DEFAULT_THRESHOLD
     ]
 
 
 def test_detector_receives_color_frame(fake_detector):
     color, depth = frames()
-    detector = fake_detector(DETECTIONS)
+    detector = fake_detector(OBJECTS)
 
-    _pipeline(detector).describe_scene(color, depth, **POSE)
+    _pipeline(detector).describe_scene(color, depth, POSE)
 
     assert len(detector.frames) == 1
     assert detector.frames[0] is color
@@ -95,24 +95,22 @@ def test_detector_receives_color_frame(fake_detector):
 def test_threshold_is_configurable(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(DETECTIONS), threshold=0.85).describe_scene(
-        color, depth, **POSE
-    )
+    scene = _pipeline(fake_detector(OBJECTS), threshold=0.85).describe_scene(color, depth, POSE)
 
     assert [o.label for o in scene.objects] == ["person"]
 
 
-def test_depth_service_projects_regardless_of_confidence():
+def test_depth_service_localizes_regardless_of_confidence():
     _, depth = frames()
     service = DepthProjectionService(
         fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
     )
     faint = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.01)
 
-    (projected,) = service.project_detections([faint], depth, **POSE)
+    (localized,) = service.localize_objects([faint], depth, POSE)
 
-    assert projected.depth_valid
-    assert projected.confidence == 0.01
+    assert localized.depth_valid
+    assert localized.confidence == 0.01
 
 
 def test_inference_error_propagates(fake_detector):
@@ -120,13 +118,13 @@ def test_inference_error_propagates(fake_detector):
     detector = fake_detector([], error=InferenceError("model unavailable"))
 
     with pytest.raises(InferenceError):
-        _pipeline(detector).describe_scene(color, depth, **POSE)
+        _pipeline(detector).describe_scene(color, depth, POSE)
 
 
 def test_pipeline_imports_without_ros():
     probe = (
         "import sys\n"
-        "import peace.services.perception_pipeline\n"
+        "import peace.perception.pipeline\n"
         "roots = {'rclpy', 'cv_bridge', 'geometry_msgs', 'mavros_msgs', 'nav_msgs',"
         " 'sensor_msgs', 'std_msgs'}\n"
         "print(sorted(m for m in sys.modules if m.split('.')[0] in roots))\n"

@@ -1,4 +1,4 @@
-"""Shared test fixtures: a fake detector backend and ROS module stubs."""
+"""Shared test fixtures: a fake detector and ROS module stubs."""
 
 import sys
 import types
@@ -31,7 +31,7 @@ _ROS_MODULES = (
 
 
 class FakeDetector:
-    """Detector backend that returns canned detections, or raises a canned error."""
+    """Detector that returns canned Objects, or raises a canned error."""
 
     def __init__(self, objects: list[Object], error: Exception | None = None) -> None:
         self.objects = objects
@@ -55,7 +55,7 @@ class FakeDetector:
 
 @pytest.fixture
 def fake_detector() -> Callable[..., FakeDetector]:
-    """Factory for a FakeDetector returning the given detections."""
+    """Factory for a FakeDetector returning the given Objects."""
     return FakeDetector
 
 

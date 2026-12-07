@@ -1,4 +1,4 @@
-"""LLM backend — Ollama client with typed interface."""
+"""Language model client: Ollama-backed, with a typed interface."""
 
 from typing import Any, Optional, Protocol, runtime_checkable
 
@@ -24,7 +24,7 @@ def make_ollama_client(endpoint: str, api_key: str, timeout: float) -> Client:
 
 @runtime_checkable
 class LlmClient(Protocol):
-    """Interface for language model backends."""
+    """Interface for language model clients."""
 
     def chat(
         self,

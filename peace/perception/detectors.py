@@ -1,4 +1,4 @@
-"""Object detection backends — Strategy pattern for YOLO and VLM detectors."""
+"""Detectors: models that turn one camera frame into Objects (YOLO and a VLM)."""
 
 import base64
 import logging
@@ -10,8 +10,8 @@ from ollama import Client
 from pydantic import BaseModel, Field, ValidationError
 
 from peace.exceptions import InferenceError
+from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import Object
-from peace.vocabulary import LABEL_VOCABULARY, normalize_label
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +20,11 @@ VLM_BOX_SCALE = 1000
 
 
 @runtime_checkable
-class ObjectDetector(Protocol):
-    """Interface for all object detection backends."""
+class Detector(Protocol):
+    """Interface for every detector."""
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Run detection on a BGR image and return detected objects."""
+        """Run object detection on a BGR frame and return the Objects found."""
         ...
 
     @property
@@ -38,16 +38,16 @@ class ObjectDetector(Protocol):
         ...
 
 
-def normalize_boxes(objects: list[Object], width: int, height: int) -> list[Object]:
+def clip_and_filter_boxes(objects: list[Object], width: int, height: int) -> list[Object]:
     """Clip boxes to the frame and drop degenerate or implausibly large ones.
 
     Args:
-        objects: Detections with pixel `[x1, y1, x2, y2]` boxes in the frame.
+        objects: Objects with pixel `[x1, y1, x2, y2]` boxes in the frame.
         width: Width of the frame the boxes refer to, in pixels.
         height: Height of the frame the boxes refer to, in pixels.
 
     Returns:
-        The detections, in order, whose box clipped to `[0, width - 1] x [0, height - 1]`
+        The objects, in order, whose box clipped to `[0, width - 1] x [0, height - 1]`
         has x2 > x1, y2 > y1 and covers at most MAX_BOX_AREA_FRACTION of the frame area.
     """
     kept: list[Object] = []
@@ -61,6 +61,26 @@ def normalize_boxes(objects: list[Object], width: int, height: int) -> list[Obje
             continue
         kept.append(obj.model_copy(update={"bbox": [x1, y1, x2, y2]}))
     return kept
+
+
+def vlm_box_to_pixels(box: list[int], width: int, height: int) -> list[int]:
+    """Convert a VLM `[x1, y1, x2, y2]` box on the 0-VLM_BOX_SCALE scale to frame pixels.
+
+    Args:
+        box: Box on the 0-VLM_BOX_SCALE normalised scale.
+        width: Frame width in pixels.
+        height: Frame height in pixels.
+
+    Returns:
+        The box in integer pixel coordinates of the frame, not yet clipped.
+    """
+    x1, y1, x2, y2 = box
+    return [
+        round(x1 * width / VLM_BOX_SCALE),
+        round(y1 * height / VLM_BOX_SCALE),
+        round(x2 * width / VLM_BOX_SCALE),
+        round(y2 * height / VLM_BOX_SCALE),
+    ]
 
 
 class YoloDetector:
@@ -81,8 +101,8 @@ class YoloDetector:
 
         Args:
             model_path: Model name or path to a .pt file.
-            confidence_threshold: Minimum score YOLO keeps during NMS; set it to the shared
-                confidence threshold. Detections at or above it are still filtered downstream.
+            confidence_threshold: Minimum confidence YOLO keeps during NMS; set it to the shared
+                confidence threshold. Objects at or above it are still filtered downstream.
             device: Torch device for inference.
         """
         self._conf = confidence_threshold
@@ -115,14 +135,14 @@ class YoloDetector:
         return self._error
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Run YOLO inference on a BGR image and return contract-compliant detections.
+        """Run YOLO inference on a BGR image and return contract-compliant Objects.
 
         Args:
             image: BGR frame (H x W x 3, uint8).
 
         Returns:
-            Detections with vocabulary labels, confidence in [0, 1] and integer pixel boxes
-            normalised to the frame by `normalize_boxes`; empty if the model is not ready.
+            Objects with vocabulary labels, confidence in [0, 1] and integer pixel boxes
+            clipped and filtered by `clip_and_filter_boxes`; empty if the model is not ready.
 
         Raises:
             InferenceError: If prediction fails.
@@ -149,11 +169,11 @@ class YoloDetector:
                 )
             )
 
-        return normalize_boxes(objects, width=image.shape[1], height=image.shape[0])
+        return clip_and_filter_boxes(objects, width=image.shape[1], height=image.shape[0])
 
 
-class _VlmDetection(BaseModel):
-    """One VLM detection as the model reports it: box on a 0-1000 normalised scale, no id."""
+class _VlmObject(BaseModel):
+    """One object as the VLM reports it: box on a 0-1000 normalised scale, no id."""
 
     label: str = Field(json_schema_extra={"enum": list(LABEL_VOCABULARY)})
     bbox: list[Annotated[int, Field(ge=0, le=VLM_BOX_SCALE)]] = Field(
@@ -165,14 +185,14 @@ class _VlmDetection(BaseModel):
 class _VlmResponse(BaseModel):
     """The VLM's structured-output response."""
 
-    objects: list[_VlmDetection]
+    objects: list[_VlmObject]
 
 
 # Items inlined rather than referenced via $defs, as Ollama's grammar conversion expects.
 VLM_RESPONSE_FORMAT: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "objects": {"type": "array", "items": _VlmDetection.model_json_schema()},
+        "objects": {"type": "array", "items": _VlmObject.model_json_schema()},
     },
     "required": ["objects"],
 }
@@ -181,7 +201,7 @@ VLM_RESPONSE_FORMAT: dict[str, Any] = {
 class VlmDetector:
     """Vision-language model detector using Ollama structured output.
 
-    The model reports vocabulary labels and boxes on a 0-1000 normalised scale; detections
+    The model reports vocabulary labels and boxes on a 0-1000 normalised scale; Objects
     are converted to the shared contract (pixel boxes in the input frame) before returning.
     """
 
@@ -198,7 +218,7 @@ class VlmDetector:
         Args:
             client: Ollama client, configured with endpoint, auth and timeout.
             model: Name of the vision model on the Ollama server.
-            system_prompt: Detection prompt sent with each frame.
+            system_prompt: Prompt sent with each frame.
             temperature: Sampling temperature.
             num_predict: Maximum number of tokens to generate.
         """
@@ -228,14 +248,14 @@ class VlmDetector:
         return None
 
     def detect(self, image: np.ndarray) -> list[Object]:
-        """Send a BGR image to the VLM and return contract-compliant detections.
+        """Send a BGR image to the VLM and return contract-compliant Objects.
 
         Args:
             image: BGR frame (H x W x 3, uint8).
 
         Returns:
-            Detections with vocabulary labels, confidence in [0, 1] and integer pixel boxes
-            normalised to the frame by `normalize_boxes`; detections whose label is not in the
+            Objects with vocabulary labels, confidence in [0, 1] and integer pixel boxes
+            clipped and filtered by `clip_and_filter_boxes`; objects whose label is not in the
             vocabulary are dropped with a warning. Empty if the model is not ready.
 
         Raises:
@@ -272,28 +292,22 @@ class VlmDetector:
         try:
             parsed = _VlmResponse.model_validate_json(response.message.content)
         except ValidationError as e:
-            raise InferenceError(f"VLM returned unparseable detection output: {e}") from e
+            raise InferenceError(f"VLM returned unparseable output: {e}") from e
 
         height, width = image.shape[:2]
         objects: list[Object] = []
         for det in parsed.objects:
             label = normalize_label(det.label)
             if label not in LABEL_VOCABULARY:
-                logger.warning("Dropping VLM detection with out-of-vocabulary label %r", det.label)
+                logger.warning("Dropping VLM object with out-of-vocabulary label %r", det.label)
                 continue
-            x1, y1, x2, y2 = det.bbox
             objects.append(
                 Object(
                     id=len(objects),
                     label=label,
-                    bbox=[
-                        round(x1 * width / VLM_BOX_SCALE),
-                        round(y1 * height / VLM_BOX_SCALE),
-                        round(x2 * width / VLM_BOX_SCALE),
-                        round(y2 * height / VLM_BOX_SCALE),
-                    ],
+                    bbox=vlm_box_to_pixels(det.bbox, width, height),
                     confidence=det.confidence,
                 )
             )
 
-        return normalize_boxes(objects, width=width, height=height)
+        return clip_and_filter_boxes(objects, width=width, height=height)

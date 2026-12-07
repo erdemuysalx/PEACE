@@ -1,15 +1,15 @@
-"""Depth projection service — projects 2D detections to 3D world coordinates."""
+"""Depth projection: localizes Objects in the local ENU frame from a depth frame and the Pose."""
 
 import math
 
 import numpy as np
 
-from peace.schemas import Object, ObjectWithDepth
+from peace.schemas import LocalizedObject, Object, Pose
 
 
 class DepthProjectionService:
     """
-    Projects detected objects from image space to 3D world coordinates.
+    Localizes Objects from image space in the local ENU frame.
 
     Uses the pinhole camera model and a depth image to calculate the distance
     to each detected object, then transforms to the world (ENU) frame using
@@ -48,55 +48,26 @@ class DepthProjectionService:
         self.width = width
         self.height = height
 
-    def project_detections(
-        self,
-        objects: list[Object],
-        depth_img: np.ndarray,
-        pos_x: float,
-        pos_y: float,
-        pos_z: float,
-        heading: float,
-    ) -> list[ObjectWithDepth]:
-        """
-        Calculate depth and world position for a list of detected objects.
+    def localize_objects(
+        self, objects: list[Object], depth_img: np.ndarray, pose: Pose
+    ) -> list[LocalizedObject]:
+        """Calculate depth and world position for each Object.
 
         Args:
-            objects: Detected objects with bounding boxes.
+            objects: Objects whose boxes are already clipped to the frame and non-degenerate,
+                as every detector guarantees via `clip_and_filter_boxes`.
             depth_img: Depth image in metres (float32).
-            pos_x, pos_y, pos_z: Drone position in local ENU frame.
-            heading: Drone yaw in radians.
+            pose: Drone pose at which the frame was captured.
 
         Returns:
-            List of ObjectWithDepth (one per input object, in the same order).
+            One LocalizedObject per input Object, in the same order; `depth_valid` is False
+            when no valid depth was found behind the box.
         """
-        result: list[ObjectWithDepth] = []
+        result: list[LocalizedObject] = []
 
         for obj in objects:
             base = obj.model_dump()
-
-            bbox = obj.bbox
-            if len(bbox) != 4:
-                result.append(
-                    ObjectWithDepth(
-                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
-                    )
-                )
-                continue
-
-            x1, y1, x2, y2 = bbox
-            x1 = max(0, min(x1, self.width - 1))
-            x2 = max(0, min(x2, self.width - 1))
-            y1 = max(0, min(y1, self.height - 1))
-            y2 = max(0, min(y2, self.height - 1))
-
-            if x2 <= x1 or y2 <= y1:
-                result.append(
-                    ObjectWithDepth(
-                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
-                    )
-                )
-                continue
-
+            x1, y1, x2, y2 = obj.bbox
             cx_px = (x1 + x2) // 2
             cy_px = (y1 + y2) // 2
 
@@ -109,7 +80,7 @@ class DepthProjectionService:
 
             if len(valid) == 0:
                 result.append(
-                    ObjectWithDepth(
+                    LocalizedObject(
                         **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
                     )
                 )
@@ -117,13 +88,13 @@ class DepthProjectionService:
 
             obj_depth = float(np.median(valid))
             angle = self._pixel_to_angle(cx_px)
-            world_x, world_y = self._to_world(obj_depth, angle, pos_x, pos_y, heading)
+            world_x, world_y = self._to_world(obj_depth, angle, pose)
 
             result.append(
-                ObjectWithDepth(
+                LocalizedObject(
                     **base,
                     depth_meters=obj_depth,
-                    world_pos=[world_x, world_y, pos_z],
+                    world_pos=[world_x, world_y, pose.z],
                     depth_valid=True,
                 )
             )
@@ -136,12 +107,10 @@ class DepthProjectionService:
         """Convert pixel x-coordinate to horizontal angle using pinhole model."""
         return math.atan2(pixel_x - self.cx, self.fx)
 
-    def _to_world(
-        self, depth: float, angle: float, pos_x: float, pos_y: float, heading: float
-    ) -> tuple[float, float]:
+    def _to_world(self, depth: float, angle: float, pose: Pose) -> tuple[float, float]:
         """Transform camera-frame depth + angle to world ENU coordinates."""
         rel_x = depth * math.cos(angle)
         rel_y = depth * math.sin(angle)
-        world_x = pos_x + rel_x * math.cos(heading) - rel_y * math.sin(heading)
-        world_y = pos_y + rel_x * math.sin(heading) + rel_y * math.cos(heading)
+        world_x = pose.x + rel_x * math.cos(pose.heading) - rel_y * math.sin(pose.heading)
+        world_y = pose.y + rel_x * math.sin(pose.heading) + rel_y * math.cos(pose.heading)
         return world_x, world_y

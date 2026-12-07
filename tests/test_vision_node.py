@@ -7,7 +7,7 @@ import pytest
 
 from peace.core.config import PeaceSettings
 from peace.schemas import SceneDescription
-from tests.synthetic_scene import DETECTIONS, FOCAL, HEIGHT, POSE, WIDTH, frames
+from tests.synthetic_scene import FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
 
 
 def _vision_node(monkeypatch, detector):
@@ -25,12 +25,12 @@ def _vision_node(monkeypatch, detector):
 
 
 def test_publishes_pipeline_scene_and_annotated_image(ros_stubs, monkeypatch, fake_detector):
-    node = _vision_node(monkeypatch, fake_detector(DETECTIONS))
+    node = _vision_node(monkeypatch, fake_detector(OBJECTS))
     color, depth = frames()
 
-    node._run_inference(color, depth, *POSE.values())
+    node._run_inference(color, depth, POSE)
 
-    published = node.publishers["/agent/vision/detections"].publish.call_args.args[0]
+    published = node.publishers["/agent/vision/scene"].publish.call_args.args[0]
     scene = SceneDescription.model_validate_json(published.data)
     assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [
         (0, "person", True),
@@ -49,13 +49,13 @@ def test_detector_failure_publishes_nothing(ros_stubs, monkeypatch, fake_detecto
     node = _vision_node(monkeypatch, fake_detector([], error=RuntimeError("boom")))
     color, depth = frames()
 
-    node._run_inference(color, depth, *POSE.values())
+    node._run_inference(color, depth, POSE)
 
-    node.publishers["/agent/vision/detections"].publish.assert_not_called()
+    node.publishers["/agent/vision/scene"].publish.assert_not_called()
     node.publishers["/agent/vision/annotated_img"].publish.assert_not_called()
 
 
-class _RecordingBackend:
+class _RecordingDetector:
     """Stand-in for YoloDetector / VlmDetector that records its constructor arguments."""
 
     def __init__(self, **kwargs) -> None:
@@ -66,30 +66,30 @@ class _RecordingBackend:
 
 
 @pytest.mark.parametrize(
-    ("backend", "detector_attr"), [("yolo", "YoloDetector"), ("vlm", "VlmDetector")]
+    ("detector", "detector_attr"), [("yolo", "YoloDetector"), ("vlm", "VlmDetector")]
 )
-def test_builds_and_logs_the_configured_backend(ros_stubs, monkeypatch, backend, detector_attr):
+def test_builds_and_logs_the_configured_detector(ros_stubs, monkeypatch, detector, detector_attr):
     from peace.nodes import vision
 
     built: dict[str, type] = {}
     for attr in ("YoloDetector", "VlmDetector"):
-        built[attr] = type(attr, (_RecordingBackend,), {})
+        built[attr] = type(attr, (_RecordingDetector,), {})
         monkeypatch.setattr(vision, attr, built[attr])
-    settings = PeaceSettings(_env_file=None, vision_backend=backend)
+    settings = PeaceSettings(_env_file=None, detector=detector)
     monkeypatch.setattr(vision, "get_settings", lambda: settings)
 
     node = vision.VisionNode()
 
     assert type(node._detector) is built[detector_attr]
     ready_log = node.get_logger().info.call_args.args[0]
-    assert f"backend={backend}" in ready_log
+    assert f"detector={detector}" in ready_log
 
 
-def test_yolo_native_cutoff_is_the_shared_threshold(ros_stubs, monkeypatch):
+def test_yolo_native_threshold_is_the_configured_confidence_threshold(ros_stubs, monkeypatch):
     from peace.nodes import vision
 
-    monkeypatch.setattr(vision, "YoloDetector", type("YoloDetector", (_RecordingBackend,), {}))
-    settings = PeaceSettings(_env_file=None, vision_backend="yolo", vision_confidence_threshold=0.3)
+    monkeypatch.setattr(vision, "YoloDetector", type("YoloDetector", (_RecordingDetector,), {}))
+    settings = PeaceSettings(_env_file=None, detector="yolo", detector_confidence_threshold=0.3)
     monkeypatch.setattr(vision, "get_settings", lambda: settings)
 
     node = vision.VisionNode()
@@ -103,15 +103,13 @@ def test_yolo_native_cutoff_is_the_shared_threshold(ros_stubs, monkeypatch):
 def test_vlm_client_uses_configured_timeout_and_auth_only_with_api_key(
     ros_stubs, monkeypatch, api_key, headers
 ):
-    from peace.backends import llm
+    from peace import llm
     from peace.nodes import vision
 
     clients: list[dict] = []
     monkeypatch.setattr(llm, "Client", lambda **kwargs: clients.append(kwargs) or kwargs)
-    monkeypatch.setattr(vision, "VlmDetector", type("VlmDetector", (_RecordingBackend,), {}))
-    settings = PeaceSettings(
-        _env_file=None, vision_backend="vlm", vision_model_timeout=7, ollama_api_key=api_key
-    )
+    monkeypatch.setattr(vision, "VlmDetector", type("VlmDetector", (_RecordingDetector,), {}))
+    settings = PeaceSettings(_env_file=None, detector="vlm", vlm_timeout=7, ollama_api_key=api_key)
     monkeypatch.setattr(vision, "get_settings", lambda: settings)
 
     node = vision.VisionNode()

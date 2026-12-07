@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from peace.schemas import ObjectWithDepth, RobotState, SceneDescription
+from peace.schemas import LocalizedObject, RobotState, SceneDescription
 from peace.services.world_model_service import WorldModelAggregatorService
 from peace.system_prompts import format_world_context
 
@@ -14,7 +14,7 @@ def test_published_confidence_reaches_planner_context_as_percentage(ros_stubs):
     scene = SceneDescription(
         summary="1 object(s) with valid depth",
         objects=[
-            ObjectWithDepth(
+            LocalizedObject(
                 id=0,
                 label="car",
                 bbox=[10, 10, 50, 50],
@@ -28,9 +28,9 @@ def test_published_confidence_reaches_planner_context_as_percentage(ros_stubs):
     world_model_svc = WorldModelAggregatorService()
     node = SimpleNamespace(world_model_svc=world_model_svc, get_logger=MagicMock())
 
-    AgentNode._detections_cb(node, SimpleNamespace(data=scene.model_dump_json()))
+    AgentNode._scene_cb(node, SimpleNamespace(data=scene.model_dump_json()))
 
-    (detection,) = world_model_svc.get_world_model().detections
-    assert detection["confidence"] == 0.82
+    (obj,) = world_model_svc.get_world_model().objects
+    assert obj["confidence"] == 0.82
     context = format_world_context(RobotState(), world_model_svc.get_world_model())
     assert "1. car at (3.0m, 4.0m) - valid position, confidence=82%" in context
