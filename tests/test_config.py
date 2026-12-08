@@ -43,6 +43,13 @@ def test_rejects_unknown_detector(tmp_path):
         "LANGUAGE_MAX_OBJECTS=10",
         "ACTION_STATUS_TIMER_INTERVAL=5.0",
         "LANGUAGE_CONTEXT_WINDOW=10",
+        "AGENT_NAME=PEACE",
+        "NODE_NAMESPACE=peace",
+        "TOPIC_IMU=/mavros/imu/data",
+        "TOPIC_ALTITUDE=/mavros/altitude",
+        "TOPIC_GLOBAL_POSITION=/mavros/global_position/global",
+        "TOPIC_CAMERA_DEPTH_POINTS=/camera/depth/points",
+        "ACTION_WAYPOINT_TOLERANCE=0.5",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):

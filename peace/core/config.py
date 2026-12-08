@@ -26,10 +26,6 @@ class PeaceSettings(BaseSettings):
     # DEPLOYMENT CONFIGURATION
 
     # Agent Configuration
-    agent_name: str = Field(
-        default="PEACE",
-        description="Name of the agent",
-    )
     agent_max_replan_depth: int = Field(
         default=2,
         description="Maximum number of full-replan cycles per mission (prevents infinite replan loops)",
@@ -109,32 +105,14 @@ class PeaceSettings(BaseSettings):
         description="Timeout for language model API calls (seconds)",
     )
 
-    # ROS2 Node Configuration
-    node_namespace: str = Field(
-        default="peace",
-        description="ROS2 namespace for the agent's nodes",
-    )
-
     # Topic Configuration
     topic_namespace: str = Field(
         default="/mavros",
         description="MAVROS topic namespace",
     )
-    topic_imu: str = Field(
-        default="/mavros/imu/data",
-        description="IMU data topic",
-    )
-    topic_altitude: str = Field(
-        default="/mavros/altitude",
-        description="Altitude data topic",
-    )
     topic_odom: str = Field(
         default="/mavros/local_position/odom",
         description="Odometry topic",
-    )
-    topic_global_position: str = Field(
-        default="/mavros/global_position/global",
-        description="GPS global position topic",
     )
     topic_camera_info: str = Field(
         default="/camera/color/camera_info",
@@ -147,10 +125,6 @@ class PeaceSettings(BaseSettings):
     topic_camera_depth_image: str = Field(
         default="/camera/depth/image",
         description="Depth camera image topic",
-    )
-    topic_camera_depth_points: str = Field(
-        default="/camera/depth/points",
-        description="Depth camera point cloud topic",
     )
 
     # RUNTIME CONFIGURATION
@@ -204,10 +178,6 @@ class PeaceSettings(BaseSettings):
     action_enable_control: bool = Field(
         default=False,
         description="Enable flight control commands (safety override, disabled by default)",
-    )
-    action_waypoint_tolerance: float = Field(
-        default=0.5,
-        description="Distance tolerance for waypoint completion in meters",
     )
     action_max_altitude: float = Field(
         default=50.0,
