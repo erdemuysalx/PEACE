@@ -33,7 +33,7 @@ class PerceptionPipeline:
         self._confidence_threshold = confidence_threshold
 
     def describe_scene(
-        self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose
+        self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose, captured_at: float
     ) -> SceneDescription:
         """Detect Objects in a frame and localize them in the local ENU frame.
 
@@ -41,10 +41,12 @@ class PerceptionPipeline:
             color_img: BGR color frame passed to the detector.
             depth_img: Depth frame in metres (float32), aligned with the color frame.
             pose: Drone pose at which the frames were captured.
+            captured_at: Wall-clock time (seconds) at which the frames were captured.
 
         Returns:
             One LocalizedObject per Object at or above the confidence threshold, in
-            detector order with ids 0..n-1, plus camera position and image resolution.
+            detector order with ids 0..n-1, plus capture time, camera position and image
+            resolution.
 
         Raises:
             InferenceError: If the detector fails.
@@ -58,6 +60,7 @@ class PerceptionPipeline:
         localized = self._depth_service.localize_objects(renumbered, depth_img, pose)
         num_valid = sum(obj.depth_valid for obj in localized)
         return SceneDescription(
+            timestamp=captured_at,
             summary=f"{num_valid} object(s) with valid depth",
             objects=localized,
             camera_pos=[pose.x, pose.y, pose.z],

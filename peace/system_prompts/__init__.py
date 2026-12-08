@@ -2,7 +2,7 @@
 Prompt templates for PEACE.
 
 System prompts are stored as .txt files under system_prompts/ and loaded at
-import time. Helper functions format live ego state and world model data into
+import time. Helper functions format live robot state and world model data into
 context strings.
 """
 
@@ -26,7 +26,7 @@ def _load_with_vocabulary(name: str) -> str:
 
 
 VLM_DETECTOR_PROMPT = _load_with_vocabulary("vlm_detector.txt")
-LANGUAGE_SYSTEM_PROMPT = _load_with_vocabulary("language.txt")
+PLANNER_EXECUTOR_SYSTEM_PROMPT = _load_with_vocabulary("planner_executor.txt")
 
 
 # HELPER FUNCTIONS
@@ -56,42 +56,17 @@ def _format_objects(objects: list) -> str:
     return "\n".join(lines)
 
 
-def _format_lidar(lidar_ranges: dict) -> str:
-    """Format LiDAR sector distances into a human-readable summary."""
-    if not lidar_ranges:
-        return "No LiDAR data available"
-    min_range = lidar_ranges.get("min_range", float("inf"))
-    lines = [
-        (
-            f"Closest obstacle: {min_range:.1f}m"
-            if min_range != float("inf")
-            else "No obstacles detected"
-        ),
-        f"- Front: {lidar_ranges.get('front', float('inf')):.1f}m",
-        f"- Front-Right: {lidar_ranges.get('front_right', float('inf')):.1f}m",
-        f"- Right: {lidar_ranges.get('right', float('inf')):.1f}m",
-        f"- Back-Right: {lidar_ranges.get('back_right', float('inf')):.1f}m",
-        f"- Back: {lidar_ranges.get('back', float('inf')):.1f}m",
-        f"- Back-Left: {lidar_ranges.get('back_left', float('inf')):.1f}m",
-        f"- Left: {lidar_ranges.get('left', float('inf')):.1f}m",
-        f"- Front-Left: {lidar_ranges.get('front_left', float('inf')):.1f}m",
-    ]
-    return "\n".join(lines)
+def _relative_time(timestamp: float, now: float) -> str:
+    """Render a snapshot time as whole seconds before now, e.g. `t-25s`."""
+    return f"t-{round(now - timestamp)}s"
 
 
-def _format_memory_block(history: list[RobotState]) -> str:
-    """
-    Format past ego state snapshots into a compact temporal context block.
-
-    Each row shows position, yaw, flight mode, and armed status so the LLM
-    can reason about motion and state changes over time.
-    """
-    if not history:
-        return ""
-    lines = ["--- Ego State History (oldest → newest) ---"]
-    for i, snap in enumerate(history):
+def _format_robot_state_history(history: list[RobotState], now: float) -> str:
+    """Format robot-state snapshots as one row each: position, yaw, flight mode and armed."""
+    lines = ["--- Robot State History (oldest → newest) ---"]
+    for snap in history:
         lines.append(
-            f"t-{len(history) - i}  "
+            f"{_relative_time(snap.timestamp, now)}  "
             f"pos=({snap.position_x:.1f},{snap.position_y:.1f},{snap.position_z:.1f})m  "
             f"yaw={snap.orientation_yaw:.0f}°  "
             f"mode={snap.flight_mode or '?'}  "
@@ -101,42 +76,62 @@ def _format_memory_block(history: list[RobotState]) -> str:
     return "\n".join(lines)
 
 
-def _format_ego_block(ego_state: RobotState) -> str:
-    """Format ego-vehicle state (position, orientation, flight status) into a compact block."""
+def _format_world_model_history(history: list[WorldModel], now: float) -> str:
+    """Format world-model snapshots as one row each: every object's label and position."""
+    lines = ["--- World Model History (oldest → newest) ---"]
+    for snap in history:
+        objects = (
+            ", ".join(
+                f"{obj.get('label', 'unknown')} at "
+                f"({obj.get('world_x', 0):.1f}m, {obj.get('world_y', 0):.1f}m)"
+                for obj in snap.objects
+            )
+            or "No objects detected"
+        )
+        lines.append(f"{_relative_time(snap.timestamp, now)}  {objects}")
+    lines.append("--- End of History ---")
+    return "\n".join(lines)
+
+
+def _format_robot_state_block(robot_state: RobotState) -> str:
+    """Format the robot state (position, orientation, flight status) into a compact block."""
     return (
-        f"Position: ({ego_state.position_x:.2f}m, {ego_state.position_y:.2f}m, {ego_state.position_z:.2f}m), "
-        f"Yaw={ego_state.orientation_yaw:.1f}°\n"
-        f"Flight Mode: {ego_state.flight_mode or 'UNKNOWN'}, Armed: {ego_state.armed}"
+        f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, "
+        f"{robot_state.position_z:.2f}m), "
+        f"Yaw={robot_state.orientation_yaw:.1f}°\n"
+        f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, Armed: {robot_state.armed}"
     )
 
 
 def _format_world_block(world_model: WorldModel) -> str:
-    """Format world observations (objects, LiDAR) from a WorldModel into a compact block."""
+    """Format world observations (objects) from a WorldModel into a compact block."""
     objects_summary = _format_objects(world_model.objects)
-    lidar_summary = _format_lidar(world_model.lidar_ranges or {})
-    return f"Detected Objects:\n{objects_summary}\n\nObstacle Distances (LiDAR):\n{lidar_summary}"
+    return f"Detected Objects:\n{objects_summary}"
 
 
-def format_world_context(
-    ego_state: RobotState,
+def build_context(
+    robot_state: RobotState,
     world_model: WorldModel,
-    history: list[RobotState] | None = None,
+    robot_state_history: list[RobotState],
+    world_model_history: list[WorldModel],
+    now: float,
 ) -> str:
     """
-    Format current ego state and world model into a context string for the LLM.
+    Format the current robot state, world model and their histories into the LLM context.
 
     Args:
-        ego_state: Current ego-vehicle state snapshot.
-        world_model: Current world observation snapshot.
-        history: Optional list of past ego state snapshots for temporal context.
+        robot_state: Current robot state snapshot.
+        world_model: Current world model snapshot.
+        robot_state_history: Past robot-state snapshots, oldest first; may be empty.
+        world_model_history: Past world-model snapshots, oldest first; may be empty.
+        now: Wall-clock time (seconds) the history rows are made relative to.
 
     Returns:
-        Formatted context string combining ego, world, and optional memory blocks.
+        The robot-state and objects blocks, followed by a block per non-empty history.
     """
-    ego_block = _format_ego_block(ego_state)
-    world_block = _format_world_block(world_model)
-    context = f"{ego_block}\n\n{world_block}"
-    if history:
-        memory = _format_memory_block(history)
-        return f"{context}\n\n{memory}"
-    return context
+    blocks = [_format_robot_state_block(robot_state), _format_world_block(world_model)]
+    if robot_state_history:
+        blocks.append(_format_robot_state_history(robot_state_history, now))
+    if world_model_history:
+        blocks.append(_format_world_model_history(world_model_history, now))
+    return "\n\n".join(blocks)

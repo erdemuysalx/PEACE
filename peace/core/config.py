@@ -26,21 +26,24 @@ class PeaceSettings(BaseSettings):
     # DEPLOYMENT CONFIGURATION
 
     # Agent Configuration
-    agent_name: str = Field(
-        default="PEACE",
-        description="Name of the agent",
-    )
     agent_max_replan_depth: int = Field(
         default=2,
         description="Maximum number of full-replan cycles per mission (prevents infinite replan loops)",
     )
-    agent_enable_memory: bool = Field(
+
+    # Memory Configuration
+    memory_enable: bool = Field(
         default=True,
-        description="Include world model history in LLM prompt for temporal context",
+        description="Attach a Memory of past robot states and world models to the agent",
     )
-    agent_memory_window: int = Field(
+    memory_window: int = Field(
         default=6,
-        description="Number of past world model snapshots to include in LLM prompt",
+        ge=1,
+        description="Number of past snapshots kept per history (robot state, world model)",
+    )
+    memory_interval: float = Field(
+        default=5.0,
+        description="Seconds between robot-state snapshots recorded into Memory",
     )
 
     # Ollama Configuration
@@ -105,32 +108,14 @@ class PeaceSettings(BaseSettings):
         description="Timeout for language model API calls (seconds)",
     )
 
-    # ROS2 Node Configuration
-    node_namespace: str = Field(
-        default="peace",
-        description="ROS2 namespace for the agent's nodes",
-    )
-
     # Topic Configuration
     topic_namespace: str = Field(
         default="/mavros",
         description="MAVROS topic namespace",
     )
-    topic_imu: str = Field(
-        default="/mavros/imu/data",
-        description="IMU data topic",
-    )
-    topic_altitude: str = Field(
-        default="/mavros/altitude",
-        description="Altitude data topic",
-    )
     topic_odom: str = Field(
         default="/mavros/local_position/odom",
         description="Odometry topic",
-    )
-    topic_global_position: str = Field(
-        default="/mavros/global_position/global",
-        description="GPS global position topic",
     )
     topic_camera_info: str = Field(
         default="/camera/color/camera_info",
@@ -144,22 +129,30 @@ class PeaceSettings(BaseSettings):
         default="/camera/depth/image",
         description="Depth camera image topic",
     )
-    topic_camera_depth_points: str = Field(
-        default="/camera/depth/points",
-        description="Depth camera point cloud topic",
+    topic_scene_description: str = Field(
+        default="/agent/perception/scene",
+        description="Scene description topic (Perception node -> Observation node)",
     )
-    topic_lidar_scan: str = Field(
-        default="/lidar/scan",
-        description="LiDAR scan topic",
+    topic_annotated_image: str = Field(
+        default="/agent/perception/annotated_img",
+        description="Annotated image topic published by the Perception node",
+    )
+    topic_query: str = Field(
+        default="/agent/query",
+        description="Mission query topic (CLI -> Agent node)",
+    )
+    topic_execution_status: str = Field(
+        default="/agent/execution_status",
+        description="Execution status topic (Agent node -> CLI)",
     )
 
     # RUNTIME CONFIGURATION
     # These parameters control node behavior and can be overridden via environment variables
 
-    # Vision Node Runtime Parameters
-    vision_inference_rate: float = Field(
+    # Perception Node Runtime Parameters
+    perception_inference_rate: float = Field(
         default=0.2,
-        description="Vision inference rate in Hz (how often to run the detector)",
+        description="Perception inference rate in Hz (how often to run the detector)",
     )
     detector_confidence_threshold: float = Field(
         default=0.5,
@@ -194,24 +187,16 @@ class PeaceSettings(BaseSettings):
         description="Directory to write annotated debug images (created automatically)",
     )
 
-    # Language Node Runtime Parameters
-    language_context_window: int = Field(
+    # Observation Node Runtime Parameters
+    world_model_max_objects: int = Field(
         default=10,
-        description="Number of world model snapshots to maintain in context window",
-    )
-    language_max_objects: int = Field(
-        default=10,
-        description="Maximum number of localized objects to include in context",
+        description="Maximum number of localized objects kept in the world model",
     )
 
     # Action Node Runtime Parameters
     action_enable_control: bool = Field(
         default=False,
         description="Enable flight control commands (safety override, disabled by default)",
-    )
-    action_waypoint_tolerance: float = Field(
-        default=0.5,
-        description="Distance tolerance for waypoint completion in meters",
     )
     action_max_altitude: float = Field(
         default=50.0,
@@ -232,10 +217,6 @@ class PeaceSettings(BaseSettings):
     action_setpoint_stream_rate: float = Field(
         default=10.0,
         description="Setpoint streaming rate in Hz (must be >= 2 for OFFBOARD mode)",
-    )
-    action_status_timer_interval: float = Field(
-        default=5.0,
-        description="Interval in seconds for periodic status updates",
     )
 
     # VALIDATORS & UTILITIES

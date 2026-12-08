@@ -10,7 +10,16 @@ from peace.exceptions import InferenceError
 from peace.perception.depth_projection import DepthProjectionService
 from peace.perception.pipeline import PerceptionPipeline
 from peace.schemas import Object
-from tests.synthetic_scene import DEPTH_M, FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
+from tests.synthetic_scene import (
+    CAPTURE_TIME,
+    DEPTH_M,
+    FOCAL,
+    HEIGHT,
+    OBJECTS,
+    POSE,
+    WIDTH,
+    frames,
+)
 
 DEFAULT_THRESHOLD = 0.5
 
@@ -25,7 +34,7 @@ def _pipeline(detector, threshold: float = DEFAULT_THRESHOLD) -> PerceptionPipel
 def test_scene_has_world_positions_and_depth_flags(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE, CAPTURE_TIME)
 
     by_label = {o.label: o for o in scene.objects}
     assert [o.label for o in scene.objects] == ["person", "car", "bench"]
@@ -48,6 +57,7 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     assert bench.depth_meters is None
     assert bench.world_pos == [0.0, 0.0, 0.0]
 
+    assert scene.timestamp == CAPTURE_TIME
     assert scene.summary == "2 object(s) with valid depth"
     assert scene.camera_pos == [1.0, 2.0, 5.0]
     assert scene.img_res == [WIDTH, HEIGHT]
@@ -56,7 +66,7 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
 def test_sub_threshold_objects_are_dropped_and_ids_renumbered(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE, CAPTURE_TIME)
 
     assert "dog" not in [o.label for o in scene.objects]
     assert [o.id for o in scene.objects] == [0, 1, 2]
@@ -67,7 +77,9 @@ def test_object_at_threshold_is_kept(fake_detector):
     color, depth = frames()
     at_threshold = Object(id=5, label="person", bbox=[300, 220, 340, 260], confidence=0.5)
 
-    scene = _pipeline(fake_detector([at_threshold])).describe_scene(color, depth, POSE)
+    scene = _pipeline(fake_detector([at_threshold])).describe_scene(
+        color, depth, POSE, CAPTURE_TIME
+    )
 
     assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [(0, "person", True)]
 
@@ -75,7 +87,7 @@ def test_object_at_threshold_is_kept(fake_detector):
 def test_objects_keep_detector_fields(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE)
+    scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE, CAPTURE_TIME)
 
     assert [(o.label, o.bbox, o.confidence) for o in scene.objects] == [
         (o.label, o.bbox, o.confidence) for o in OBJECTS if o.confidence >= DEFAULT_THRESHOLD
@@ -86,7 +98,7 @@ def test_detector_receives_color_frame(fake_detector):
     color, depth = frames()
     detector = fake_detector(OBJECTS)
 
-    _pipeline(detector).describe_scene(color, depth, POSE)
+    _pipeline(detector).describe_scene(color, depth, POSE, CAPTURE_TIME)
 
     assert len(detector.frames) == 1
     assert detector.frames[0] is color
@@ -95,7 +107,9 @@ def test_detector_receives_color_frame(fake_detector):
 def test_threshold_is_configurable(fake_detector):
     color, depth = frames()
 
-    scene = _pipeline(fake_detector(OBJECTS), threshold=0.85).describe_scene(color, depth, POSE)
+    scene = _pipeline(fake_detector(OBJECTS), threshold=0.85).describe_scene(
+        color, depth, POSE, CAPTURE_TIME
+    )
 
     assert [o.label for o in scene.objects] == ["person"]
 
@@ -118,7 +132,7 @@ def test_inference_error_propagates(fake_detector):
     detector = fake_detector([], error=InferenceError("model unavailable"))
 
     with pytest.raises(InferenceError):
-        _pipeline(detector).describe_scene(color, depth, POSE)
+        _pipeline(detector).describe_scene(color, depth, POSE, CAPTURE_TIME)
 
 
 def test_pipeline_imports_without_ros():

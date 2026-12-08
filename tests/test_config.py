@@ -38,8 +38,78 @@ def test_rejects_unknown_detector(tmp_path):
         "VISION_CONFIDENCE_THRESHOLD=0.5",
         "VISION_MODEL=llava:13b",
         "LANGUAGE_MAX_DETECTIONS=10",
+        "TOPIC_LIDAR_SCAN=/lidar/scan",
+        "VISION_INFERENCE_RATE=0.2",
+        "LANGUAGE_MAX_OBJECTS=10",
+        "ACTION_STATUS_TIMER_INTERVAL=5.0",
+        "LANGUAGE_CONTEXT_WINDOW=10",
+        "AGENT_NAME=PEACE",
+        "NODE_NAMESPACE=peace",
+        "TOPIC_IMU=/mavros/imu/data",
+        "TOPIC_ALTITUDE=/mavros/altitude",
+        "TOPIC_GLOBAL_POSITION=/mavros/global_position/global",
+        "TOPIC_CAMERA_DEPTH_POINTS=/camera/depth/points",
+        "ACTION_WAYPOINT_TOLERANCE=0.5",
+        "MEMORY_MAX_OBJECTS=10",
+        "AGENT_ENABLE_MEMORY=true",
+        "AGENT_MEMORY_WINDOW=6",
+        "AGENT_MEMORY_INTERVAL=5.0",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _settings_from(tmp_path, [line])
+
+
+def test_world_model_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).world_model_max_objects == 10
+    assert _settings_from(tmp_path, ["WORLD_MODEL_MAX_OBJECTS=3"]).world_model_max_objects == 3
+
+
+_AGENT_TOPICS = {
+    "topic_scene_description": "/agent/perception/scene",
+    "topic_annotated_image": "/agent/perception/annotated_img",
+    "topic_query": "/agent/query",
+    "topic_execution_status": "/agent/execution_status",
+}
+
+
+def test_agent_topics_default_to_the_agent_namespace():
+    settings = PeaceSettings(_env_file=None)
+
+    assert {name: getattr(settings, name) for name in _AGENT_TOPICS} == _AGENT_TOPICS
+
+
+def test_agent_topics_are_read_from_the_env_file(tmp_path):
+    settings = _settings_from(tmp_path, [f"{name.upper()}=/x/{name}" for name in _AGENT_TOPICS])
+
+    assert {name: getattr(settings, name) for name in _AGENT_TOPICS} == {
+        name: f"/x/{name}" for name in _AGENT_TOPICS
+    }
+
+
+def test_memory_settings_default_to_enabled_six_snapshots_every_five_seconds():
+    settings = PeaceSettings(_env_file=None)
+
+    assert (settings.memory_enable, settings.memory_window, settings.memory_interval) == (
+        True,
+        6,
+        5.0,
+    )
+
+
+def test_memory_settings_are_read_from_the_env_file(tmp_path):
+    settings = _settings_from(
+        tmp_path, ["MEMORY_ENABLE=false", "MEMORY_WINDOW=2", "MEMORY_INTERVAL=2.5"]
+    )
+
+    assert (settings.memory_enable, settings.memory_window, settings.memory_interval) == (
+        False,
+        2,
+        2.5,
+    )
+
+
+def test_rejects_a_memory_window_below_one(tmp_path):
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        _settings_from(tmp_path, ["MEMORY_WINDOW=0"])

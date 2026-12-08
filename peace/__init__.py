@@ -6,8 +6,12 @@ __version__ = "0.2.0"
 
 __all__ = [
     # Nodes
-    "VisionNode",
+    "PerceptionNode",
     "AgentNode",
+    "ObservationNode",
+    # Agents
+    "Agent",
+    "PlannerExecutorAgent",
     # Schemas
     "Object",
     "LocalizedObject",
@@ -17,10 +21,8 @@ __all__ = [
     "WorldModel",
     "ToolCall",
     "MissionPlan",
+    "Mission",
     "ExecutionStatus",
-    # Services
-    "RobotStateAggregatorService",
-    "WorldModelAggregatorService",
     # Configuration
     "get_settings",
     "PeaceSettings",
@@ -35,24 +37,27 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazily import and return public symbols to avoid heavy top-level imports."""
-    if name == "VisionNode":
-        from peace.nodes.vision import VisionNode
-        return VisionNode
+    if name == "PerceptionNode":
+        from peace.nodes.perception import PerceptionNode
+        return PerceptionNode
     if name == "AgentNode":
-        from peace.nodes.planner_executor import AgentNode
+        from peace.nodes.agent import AgentNode
         return AgentNode
+    if name == "ObservationNode":
+        from peace.nodes.observation import ObservationNode
+        return ObservationNode
+
+    if name == "Agent":
+        from peace.agent import Agent
+        return Agent
+    if name == "PlannerExecutorAgent":
+        from peace.agent import PlannerExecutorAgent
+        return PlannerExecutorAgent
 
     if name in {"Object", "LocalizedObject", "Pose", "SceneDescription", "RobotState", "WorldModel",
-                "ToolCall", "MissionPlan", "ExecutionStatus"}:
+                "ToolCall", "MissionPlan", "Mission", "ExecutionStatus"}:
         import peace.schemas as _s
         return getattr(_s, name)
-
-    if name == "RobotStateAggregatorService":
-        from peace.services.robot_state_service import RobotStateAggregatorService
-        return RobotStateAggregatorService
-    if name == "WorldModelAggregatorService":
-        from peace.services.world_model_service import WorldModelAggregatorService
-        return WorldModelAggregatorService
 
     if name == "get_settings":
         from peace.core.config import get_settings

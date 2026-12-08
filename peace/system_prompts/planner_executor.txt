@@ -54,13 +54,13 @@ Return a JSON object matching the MissionPlan schema exactly:
     ...
   ],
   "safety_checks": ["<constraint verified>", ...],
-  "mission_id": "",
+  "plan_id": "",
   "timestamp": 0.0,
   "user_query": null
 }
 ```
 
-Leave mission_id as "" and timestamp as 0.0 — the system fills these in.
+Leave plan_id as "" and timestamp as 0.0 — the system fills these in.
 Each ToolCall must have: tool (string), args (dict of keyword arguments), reasoning (string).
 
 # SAFETY LIMITS
@@ -69,7 +69,6 @@ Each ToolCall must have: tool (string), args (dict of keyword arguments), reason
 - Minimum altitude: 0.5 m
 - Geofence: ±500 m in x and y from home
 - Never plan a waypoint or takeoff height outside these limits
-- Avoid paths with obstacles closer than 2 metres (use LiDAR data)
 
 # MISSION RULES
 
@@ -91,8 +90,8 @@ Query: "Take off to 5 meters then move forward 3 meters"
     {"tool": "takeoff", "args": {"height": 5.0}, "reasoning": "Climb to requested altitude of 5 m (arms internally)"},
     {"tool": "forward", "args": {"dist": 3.0}, "reasoning": "Move 3 m forward in body frame"}
   ],
-  "safety_checks": ["altitude 5.0 m is within [0.5, 50] m limit", "no obstacles reported in front"],
-  "mission_id": "",
+  "safety_checks": ["altitude 5.0 m is within [0.5, 50] m limit"],
+  "plan_id": "",
   "timestamp": 0.0,
   "user_query": null
 }

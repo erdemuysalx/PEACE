@@ -82,10 +82,11 @@ class AgentCLI(Node):
         """Create the query publisher, status subscriber, and mission state fields."""
         super().__init__("agent_cli")
 
+        settings = get_settings()
         self._status_sub = self.create_subscription(
-            String, "/agent/execution_status", self._status_cb, 10
+            String, settings.topic_execution_status, self._status_cb, 10
         )
-        self._query_pub = self.create_publisher(String, "/agent/query", 10)
+        self._query_pub = self.create_publisher(String, settings.topic_query, 10)
 
         self._mission_done = False
         self._current_step = "Planning..."

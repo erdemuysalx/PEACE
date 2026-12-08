@@ -6,7 +6,7 @@ All models are serialized to JSON via model_dump_json() / model_validate_json()
 
 import time
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -45,8 +45,9 @@ class Pose(BaseModel):
 
 
 class SceneDescription(BaseModel):
-    """Vision node output for one frame: localized objects, camera position, resolution."""
+    """Perception node output for one frame: capture time, objects, camera position, resolution."""
 
+    timestamp: float = Field(..., description="Wall-clock time the frame was captured (seconds)")
     summary: str = Field(..., description="Concise scene description")
     objects: list[LocalizedObject] = Field(..., description="Localized objects in the frame")
     camera_pos: Optional[list[float]] = Field(
@@ -59,17 +60,20 @@ class SceneDescription(BaseModel):
 class WorldModel(BaseModel):
     """World model — environment observations."""
 
-    objects: list[dict] = Field(
-        default_factory=list, description="Latest localized objects from the vision node"
+    timestamp: float = Field(
+        default=0.0, description="Capture time of the scene description it came from (seconds)"
     )
-    lidar_ranges: Optional[dict[str, float]] = Field(
-        default=None, description="LiDAR sector distances in metres; None if no LiDAR sensor"
+    objects: list[dict] = Field(
+        default_factory=list, description="Latest localized objects from the perception node"
     )
 
 
 class RobotState(BaseModel):
     """Robot state — odometry, orientation, and operational status."""
 
+    timestamp: float = Field(
+        default=0.0, description="Wall-clock time the latest telemetry was received (seconds)"
+    )
     position_x: float = Field(default=0.0, description="Position X in local ENU frame (metres)")
     position_y: float = Field(default=0.0, description="Position Y in local ENU frame (metres)")
     position_z: float = Field(default=0.0, description="Position Z in local ENU frame (metres)")
@@ -101,13 +105,51 @@ class MissionPlan(BaseModel):
     timestamp: float = Field(
         default_factory=time.time, description="Plan creation timestamp (seconds)"
     )
-    mission_id: str = Field(
-        default_factory=lambda: str(uuid.uuid4()), description="Unique mission identifier"
+    plan_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()), description="Unique plan identifier"
     )
     steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
     reasoning: str = Field(..., description="Step-by-step thinking that led to this plan")
     user_query: Optional[str] = Field(default=None, description="Original user query")
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
+
+
+MissionState = Literal["planning", "executing", "completed", "failed", "aborted"]
+TERMINAL_MISSION_STATES: frozenset[MissionState] = frozenset({"completed", "failed", "aborted"})
+
+
+class ExecutedStep(BaseModel):
+    """One tool call the agent executed, with its result and the plan it came from."""
+
+    tool: str
+    args: dict = Field(default_factory=dict)
+    result: str
+    reasoning: str = ""
+    plan_id: str
+
+
+class Mission(BaseModel):
+    """One mission query from acceptance to a terminal state, across every replan."""
+
+    mission_id: str = Field(..., description="Fixed when the mission starts; kept across replans")
+    query: str
+    state: MissionState
+    message: str = ""
+    reasoning: str = Field(default="", description="Reasoning of the current plan")
+    plan_id: str = Field(default="", description="Id of the current plan")
+    planned_steps: list[str] = Field(
+        default_factory=list, description="Human-readable summaries of the current plan's steps"
+    )
+    current_step: int = Field(default=0, description="1-based index of the running step, 0 before")
+    total_steps: int = Field(default=0, description="Number of steps in the current plan")
+    executed_steps: list[ExecutedStep] = Field(
+        default_factory=list, description="Every executed step, across all plans"
+    )
+    replan_count: int = 0
+    started_at: float = Field(..., description="Wall-clock start time (seconds)")
+    ended_at: float | None = Field(
+        default=None, description="Wall-clock time the mission reached a terminal state"
+    )
 
 
 class ExecutionStatus(BaseModel):
@@ -126,5 +168,5 @@ class ExecutionStatus(BaseModel):
     reasoning: str = Field(default="", description="Planner reasoning for the current mission")
     steps: list[str] = Field(
         default_factory=list,
-        description="Human-readable summaries of every planned step (sent once when execution begins)",
+        description="Human-readable summaries of the current plan's steps",
     )

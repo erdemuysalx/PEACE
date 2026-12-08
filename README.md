@@ -9,11 +9,11 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 - Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model on Ollama)
 - 3D depth projection of detected objects from 2D bounding boxes
 - Automatic replanning on step failure (configurable max depth)
-- Thread-safe world model aggregation across all telemetry sources
+- Observation node: thread-safe live robot state and world model
+- Optional Memory: timestamped past robot states and world models for the LLM context
 - Safety validation: altitude limits, horizontal geofence, per-command checks
 - CSV mission logging for post-flight analysis
 - Docker-based SITL environment: ROS 2 Jazzy, Gazebo Harmonic, MAVROS, NoVNC browser UI
-- Keyboard and joystick teleoperation
 
 ## Prerequisites
 
@@ -83,7 +83,11 @@ AGENT_HORIZONTAL_LIMIT=500.0
 
 # Replanning
 AGENT_MAX_REPLAN_DEPTH=2
-AGENT_ENABLE_MEMORY=false
+
+# Memory
+MEMORY_ENABLE=false                      # past robot states + world models in the LLM context
+MEMORY_WINDOW=6                          # past snapshots kept per history (>= 1)
+MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots
 
 # Logging
 LOG_ENABLE=true
@@ -111,11 +115,11 @@ ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557
 ### Launch agent nodes
 
 ```bash
-peace-vision
-peace-planner-executor
+peace-perception
+peace-agent
 ```
 
-Starts the **Vision Node** and **Planner-Executor Node** in the background. Ctrl+C stops both cleanly.
+Starts the **Perception Node** and the **Agent Node** (which runs the planner-executor agent and the **Observation Node**) in the background. Ctrl+C stops both cleanly.
 
 ### Send queries (interactive)
 
@@ -146,8 +150,8 @@ A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_d
 
 ```bash
 uv pip install -e '.[eval]'   # adds the optional `datasets` dependency
-peace-vision
-peace-planner-executor
+peace-perception
+peace-agent
 python -m evaluation.run_dataset --limit 5
 ```
 

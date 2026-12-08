@@ -47,10 +47,9 @@ eval = [
 ]
 
 [project.scripts]
-peace-planner-executor = "peace.nodes.planner_executor:main"
-peace-vision = "peace.nodes.vision:main"
+peace-agent = "peace.nodes.agent:main"
+peace-perception = "peace.nodes.perception:main"
 peace-cli = "peace.nodes.cli:main"
-peace-teleop = "peace.nodes.teleop:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

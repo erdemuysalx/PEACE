@@ -67,10 +67,10 @@ class MissionLoggerService:
         plan_reasoning: str,
         executed_steps: list[dict],
         final_state: str,
-        ego_state: Optional[RobotState],
+        robot_state: Optional[RobotState],
         world_model: Optional[WorldModel],
         metadata: Optional[dict[str, str]] = None,
-        final_ego_state: Optional[RobotState] = None,
+        final_robot_state: Optional[RobotState] = None,
         started_at: float = 0.0,
         duration_s: float = 0.0,
         replan_count: int = 0,
@@ -90,8 +90,10 @@ class MissionLoggerService:
             "query": query,
             "metadata_json": json.dumps(metadata or {}),
             "world_model_json": world_model.model_dump_json() if world_model else "",
-            "robot_state_json": ego_state.model_dump_json() if ego_state else "",
-            "final_robot_state_json": final_ego_state.model_dump_json() if final_ego_state else "",
+            "robot_state_json": robot_state.model_dump_json() if robot_state else "",
+            "final_robot_state_json": (
+                final_robot_state.model_dump_json() if final_robot_state else ""
+            ),
             "plan_reasoning": plan_reasoning,
             "steps_json": json.dumps(executed_steps),
             "final_state": final_state,
@@ -105,13 +107,3 @@ class MissionLoggerService:
             if self._writer is not None:
                 self._writer.writerow(row)
                 self._file.flush()
-
-    def close(self) -> None:
-        """Flush and close the underlying file. Called on node shutdown."""
-        with self._lock:
-            if self._file is None:
-                return
-            self._file.flush()
-            self._file.close()
-            self._file = None
-            self._writer = None
