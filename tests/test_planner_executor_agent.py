@@ -6,6 +6,7 @@ import threading
 import pytest
 
 from peace.exceptions import InferenceError
+from peace.memory import Memory
 from peace.schemas import RobotState, WorldModel
 
 _SYSTEM_PROMPT = "You are a test agent."
@@ -47,27 +48,17 @@ class FakeLlm:
 
 
 class FakeObservationNode:
-    """Observation node with a settable robot state, world model and histories."""
+    """Observation node with a settable robot state and world model."""
 
     def __init__(self) -> None:
         self.robot_state = RobotState(timestamp=100.0, position_z=5.0, flight_mode="OFFBOARD")
         self.world_model = WorldModel(timestamp=100.0)
-        self.robot_state_history = [
-            RobotState(timestamp=t, position_x=t) for t in (80.0, 85.0, 90.0)
-        ]
-        self.world_model_history = [WorldModel(timestamp=90.0)]
 
     def get_robot_state(self) -> RobotState:
         return self.robot_state.model_copy()
 
     def get_world_model(self) -> WorldModel:
         return self.world_model.model_copy()
-
-    def get_robot_state_history(self, n: int) -> list[RobotState]:
-        return self.robot_state_history[-n:]
-
-    def get_world_model_history(self, n: int) -> list[WorldModel]:
-        return self.world_model_history[-n:]
 
 
 class FakeTools:
@@ -115,17 +106,14 @@ class Gate:
 def make_agent(ros_stubs):
     from peace.agent import PlannerExecutorAgent
 
-    def make(
-        llm, tools, observation=None, enable_memory=False, memory_window=6, max_replan_depth=2
-    ):
+    def make(llm, tools, observation=None, memory=None, max_replan_depth=2):
         return PlannerExecutorAgent(
             llm=llm,
             observation=observation or FakeObservationNode(),
             tools=tools,
             system_prompt=_SYSTEM_PROMPT,
-            enable_memory=enable_memory,
-            memory_window=memory_window,
             max_replan_depth=max_replan_depth,
+            memory=memory,
         )
 
     return make
@@ -188,23 +176,31 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
     assert agent.mission.state == "completed"
 
 
-@pytest.mark.parametrize("enable_memory", [True, False])
-def test_histories_reach_plan_and_replan_prompts_only_when_memory_is_enabled(
-    make_agent, enable_memory
-):
+def _memory_with_past_snapshots() -> Memory:
+    memory = Memory(window=2)
+    for t in (80.0, 85.0, 90.0):
+        memory.record_robot_state(RobotState(timestamp=t, position_x=t))
+    memory.record_world_model(WorldModel(timestamp=90.0))
+    return memory
+
+
+@pytest.mark.parametrize("with_memory", [True, False])
+def test_histories_reach_plan_and_replan_prompts_only_with_a_memory(make_agent, with_memory):
     llm = FakeLlm(_plan(("forward", {"dist": 1.0})), _plan(("land", {})))
     tools = FakeTools("Approach failed", "Landed")
-    agent = make_agent(llm, tools, enable_memory=enable_memory, memory_window=2)
+    memory = _memory_with_past_snapshots() if with_memory else None
+    agent = make_agent(llm, tools, memory=memory)
 
     agent.run("go forward")
 
     for call in (0, 1):
         prompt = llm.user_message(call)
-        assert ("--- Robot State History" in prompt) is enable_memory
-        assert ("--- World Model History" in prompt) is enable_memory
+        assert ("--- Robot State History" in prompt) is with_memory
+        assert ("--- World Model History" in prompt) is with_memory
         # The window keeps only the last two robot-state snapshots.
         assert "pos=(80.0," not in prompt
-        assert ("pos=(85.0," in prompt) is enable_memory
+        assert ("pos=(85.0," in prompt) is with_memory
+        assert ("pos=(90.0," in prompt) is with_memory
 
 
 def test_replan_depth_limit_ends_mission_as_failed(make_agent):

@@ -12,6 +12,7 @@ import pytest
 
 from peace.core.config import PeaceSettings
 from peace.exceptions import InferenceError
+from peace.memory import Memory
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
     LocalizedObject,
@@ -164,8 +165,10 @@ class _Harness:
         monkeypatch.setattr(observation, "time", self.clock)
         monkeypatch.setattr(agent_module, "time", self.clock)
 
-        self.observation = observation.ObservationNode()
-        self.node = agent_node.AgentNode(self.observation)
+        # Wired the way main() does it.
+        self.memory = Memory(self.settings.memory_window) if self.settings.memory_enable else None
+        self.observation = observation.ObservationNode(self.memory)
+        self.node = agent_node.AgentNode(self.observation, self.memory)
         self.tools = self.node.tools
         self.log_path = log_dir / "agent_log.csv"
 
@@ -198,8 +201,8 @@ class _Harness:
         self.observation.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
 
     def sample_robot_state(self) -> None:
-        (_, sample) = self.observation.timers[0]
-        sample()
+        for _, sample in self.observation.timers:
+            sample()
 
     def scene(self, capture_time: float, delivered_at: float, objects: list) -> None:
         self.clock.now = delivered_at
@@ -261,6 +264,27 @@ def test_main_spins_agent_and_observation_nodes_in_one_single_threaded_executor(
     executor.spin.assert_called_once_with()
 
 
+@pytest.mark.parametrize("memory_enable", [True, False])
+def test_main_wires_one_shared_memory_or_none_into_both_nodes(
+    ros_stubs, monkeypatch, memory_enable
+):
+    from peace.nodes import agent as agent_node
+    from peace.nodes import observation
+
+    settings = PeaceSettings(_env_file=None, log_enable=False, memory_enable=memory_enable)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
+
+    agent_node.main()
+
+    nodes = {type(c.args[0]).__name__: c.args[0] for c in executor.add_node.call_args_list}
+    agent, observation_node = nodes["AgentNode"], nodes["ObservationNode"]
+    assert agent.memory is observation_node.memory is agent.agent._memory
+    assert isinstance(agent.memory, Memory) is memory_enable
+
+
 def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
     ros_stubs, monkeypatch
 ):
@@ -307,8 +331,8 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
 # ── Context the language model receives ───────────────────────────────────────
 
 
-def _context_after_flight(harness: _Harness) -> str:
-    """Feed a 30 s flight into the Observation node, send a query, return the LLM's context."""
+def _fly(harness: _Harness) -> None:
+    """Feed a 30 s flight into the Observation node, ending at t=130 s."""
     harness.mavros_state("OFFBOARD", True)
     harness.odometry(0.0, 0.0, 5.0, 90.0)
     harness.sample_robot_state()
@@ -320,6 +344,11 @@ def _context_after_flight(harness: _Harness) -> str:
     harness.scene(110.0, 113.0, [])
     harness.scene(115.0, 118.0, [_object("car", 3.0, 4.0, confidence=0.82)])
     harness.clock.now = 130.0
+
+
+def _context_after_flight(harness: _Harness) -> str:
+    """Fly, send a query, return the LLM's context."""
+    _fly(harness)
     harness.llm.responses = [_plan()]
 
     harness.query("Fly to the car")
@@ -330,8 +359,8 @@ def _context_after_flight(harness: _Harness) -> str:
     return user["content"].removeprefix("Fly to the car\n\n")
 
 
-def test_context_shows_both_histories_world_model_rows_relative_to_capture(harness):
-    context = _context_after_flight(harness(agent_enable_memory=True))
+def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):
+    context = _context_after_flight(harness(memory_enable=True))
 
     assert context == (
         "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
@@ -348,13 +377,38 @@ def test_context_shows_both_histories_world_model_rows_relative_to_capture(harne
         "--- World Model History (oldest → newest) ---\n"
         "t-25s  person at (3.1m, 4.0m), car at (10.2m, -1.0m)\n"
         "t-20s  No objects detected\n"
-        "t-15s  car at (3.0m, 4.0m)\n"
         "--- End of History ---"
     )
 
 
+def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_history(harness):
+    h = harness(memory_enable=True, memory_window=1)
+    _fly(h)
+    h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
+    h.tools.results = ["ERROR: land failed", "Landed"]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    (_, plan), (_, replan) = h.llm.messages
+    replan_context = replan["content"].split("Current world context:\n")[1].split("\n\nProduce")[0]
+    for context in (plan["content"], replan_context):
+        assert context.split("\n\n")[-2:] == [
+            (
+                "--- Robot State History (oldest → newest) ---\n"
+                "t-20s  pos=(1.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
+                "--- End of History ---"
+            ),
+            (
+                "--- World Model History (oldest → newest) ---\n"
+                "t-20s  No objects detected\n"
+                "--- End of History ---"
+            ),
+        ]
+
+
 def test_context_has_no_history_blocks_when_memory_is_disabled(harness):
-    context = _context_after_flight(harness(agent_enable_memory=False))
+    context = _context_after_flight(harness(memory_enable=False))
 
     assert context == (
         "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"

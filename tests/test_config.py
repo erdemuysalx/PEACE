@@ -51,6 +51,9 @@ def test_rejects_unknown_detector(tmp_path):
         "TOPIC_CAMERA_DEPTH_POINTS=/camera/depth/points",
         "ACTION_WAYPOINT_TOLERANCE=0.5",
         "MEMORY_MAX_OBJECTS=10",
+        "AGENT_ENABLE_MEMORY=true",
+        "AGENT_MEMORY_WINDOW=6",
+        "AGENT_MEMORY_INTERVAL=5.0",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
@@ -85,6 +88,28 @@ def test_agent_topics_are_read_from_the_env_file(tmp_path):
     }
 
 
-def test_memory_interval_defaults_to_five_seconds_and_is_read_from_the_env_file(tmp_path):
-    assert PeaceSettings(_env_file=None).agent_memory_interval == 5.0
-    assert _settings_from(tmp_path, ["AGENT_MEMORY_INTERVAL=2.5"]).agent_memory_interval == 2.5
+def test_memory_settings_default_to_enabled_six_snapshots_every_five_seconds():
+    settings = PeaceSettings(_env_file=None)
+
+    assert (settings.memory_enable, settings.memory_window, settings.memory_interval) == (
+        True,
+        6,
+        5.0,
+    )
+
+
+def test_memory_settings_are_read_from_the_env_file(tmp_path):
+    settings = _settings_from(
+        tmp_path, ["MEMORY_ENABLE=false", "MEMORY_WINDOW=2", "MEMORY_INTERVAL=2.5"]
+    )
+
+    assert (settings.memory_enable, settings.memory_window, settings.memory_interval) == (
+        False,
+        2,
+        2.5,
+    )
+
+
+def test_rejects_a_memory_window_below_one(tmp_path):
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        _settings_from(tmp_path, ["MEMORY_WINDOW=0"])

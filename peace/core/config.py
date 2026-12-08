@@ -30,17 +30,20 @@ class PeaceSettings(BaseSettings):
         default=2,
         description="Maximum number of full-replan cycles per mission (prevents infinite replan loops)",
     )
-    agent_enable_memory: bool = Field(
+
+    # Memory Configuration
+    memory_enable: bool = Field(
         default=True,
-        description="Include the robot-state and world-model histories in the LLM context",
+        description="Attach a Memory of past robot states and world models to the agent",
     )
-    agent_memory_window: int = Field(
+    memory_window: int = Field(
         default=6,
-        description="Number of snapshots kept per history (robot state, world model)",
+        ge=1,
+        description="Number of past snapshots kept per history (robot state, world model)",
     )
-    agent_memory_interval: float = Field(
+    memory_interval: float = Field(
         default=5.0,
-        description="Seconds between robot-state history snapshots",
+        description="Seconds between robot-state snapshots recorded into Memory",
     )
 
     # Ollama Configuration

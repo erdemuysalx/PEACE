@@ -24,6 +24,7 @@ from std_msgs.msg import String
 from peace.agent import PlannerExecutorAgent
 from peace.core.config import get_settings
 from peace.llm import OllamaClient
+from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms import UAVTools
 from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, WorldModel
@@ -51,11 +52,17 @@ class AgentNode(Node):
     robot safely, writes the mission's CSV row and publishes the terminal status.
     """
 
-    def __init__(self, observation: ObservationNode) -> None:
-        """Set up the LLM client, services, tools, agent, subscriber, publisher and poll timer."""
+    def __init__(self, observation: ObservationNode, memory: Memory | None = None) -> None:
+        """Set up the LLM client, services, tools, agent, subscriber, publisher and poll timer.
+
+        Args:
+            observation: Observation node the tools and the agent read the live state from.
+            memory: Memory handed to the agent, or None to run it without history.
+        """
         super().__init__("agent_node")
         self.settings = get_settings()
         self.observation = observation
+        self.memory = memory
 
         if not self.settings.action_enable_control:
             self.get_logger().warning(
@@ -104,9 +111,8 @@ class AgentNode(Node):
             observation=self.observation,
             tools=self.tools,
             system_prompt=PLANNER_EXECUTOR_SYSTEM_PROMPT,
-            enable_memory=self.settings.agent_enable_memory,
-            memory_window=self.settings.agent_memory_window,
             max_replan_depth=self.settings.agent_max_replan_depth,
+            memory=self.memory,
         )
 
         # ── ROS interfaces ───────────────────────────────────────────────────
@@ -282,8 +288,10 @@ def main(args: list[str] | None = None) -> None:
     # Ctrl+C must reach Python as KeyboardInterrupt: rclpy's SIGINT handler invalidates the
     # context before stop() can publish the aborted status.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
-    observation = ObservationNode()
-    node = AgentNode(observation)
+    settings = get_settings()
+    memory = Memory(settings.memory_window) if settings.memory_enable else None
+    observation = ObservationNode(memory)
+    node = AgentNode(observation, memory)
     executor = SingleThreadedExecutor()
     executor.add_node(observation)
     executor.add_node(node)

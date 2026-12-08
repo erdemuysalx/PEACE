@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from peace.core.config import PeaceSettings
+from peace.memory import Memory
 from peace.schemas import LocalizedObject, SceneDescription
 
 _SCENE_TOPIC = "/agent/perception/scene"
@@ -21,13 +22,13 @@ class _FakeClock:
         return self.now
 
 
-def _observation_node(monkeypatch, **settings):
+def _observation_node(monkeypatch, memory=None, **settings):
     from peace.nodes import observation
 
     monkeypatch.setattr(
         observation, "get_settings", lambda: PeaceSettings(_env_file=None, **settings)
     )
-    return observation.ObservationNode()
+    return observation.ObservationNode(memory)
 
 
 def _odometry(x: float, y: float, z: float, yaw_deg: float, vx: float = 0.0):
@@ -133,38 +134,48 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
 
 
-def test_robot_state_history_is_sampled_on_the_memory_interval_timer(ros_stubs, monkeypatch):
-    node = _observation_node(monkeypatch, agent_memory_interval=2.5, agent_memory_window=3)
+def test_records_one_robot_state_per_memory_interval_tick_capped_at_the_window(
+    ros_stubs, monkeypatch
+):
+    memory = Memory(window=3)
+    node = _observation_node(monkeypatch, memory, memory_interval=2.5)
     odom_cb = node.subscriptions["/mavros/local_position/odom"]
-    (_, sample) = node.timers[0]
+    ((period, sample),) = node.timers
 
     odom_cb(_odometry(0.0, 0.0, 0.0, 0.0))
     odom_cb(_odometry(1.0, 0.0, 0.0, 0.0))
-    assert node.get_robot_state_history(10) == []
+    assert memory.get_robot_state_history() == []
 
     for x in range(2, 7):
         odom_cb(_odometry(float(x), 0.0, 0.0, 0.0))
         sample()
 
-    assert node.timers[0][0] == 2.5
-    assert [s.position_x for s in node.get_robot_state_history(10)] == [4.0, 5.0, 6.0]
-    assert [s.position_x for s in node.get_robot_state_history(2)] == [5.0, 6.0]
+    assert period == 2.5
+    assert [s.position_x for s in memory.get_robot_state_history()] == [4.0, 5.0, 6.0]
 
 
-def test_robot_state_history_skips_samples_before_any_telemetry(ros_stubs, monkeypatch):
-    node = _observation_node(monkeypatch)
-    (_, sample) = node.timers[0]
+def test_records_no_robot_state_before_any_telemetry(ros_stubs, monkeypatch):
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
+    ((_, sample),) = node.timers
 
     sample()
-    assert node.get_robot_state_history(10) == []
+    assert memory.get_robot_state_history() == []
 
     node.subscriptions["/mavros/state"](_mavros_state("POSCTL"))
     sample()
-    assert len(node.get_robot_state_history(10)) == 1
+    assert len(memory.get_robot_state_history()) == 1
+
+
+def test_without_memory_no_history_timer_is_created(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch)
+
+    assert node.timers == []
 
 
 def test_robot_state_is_stamped_when_telemetry_arrives(ros_stubs, monkeypatch):
-    node = _observation_node(monkeypatch)
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
     clock = _FakeClock(100.0)
     from peace.nodes import observation
 
@@ -176,30 +187,58 @@ def test_robot_state_is_stamped_when_telemetry_arrives(ros_stubs, monkeypatch):
     sample()
 
     assert node.get_robot_state().timestamp == 100.0
-    assert node.get_robot_state_history(1)[0].timestamp == 100.0
+    assert memory.get_robot_state_history()[0].timestamp == 100.0
     clock.now = 104.0
     node.subscriptions["/mavros/state"](_mavros_state("OFFBOARD"))
     assert node.get_robot_state().timestamp == 104.0
 
 
-def test_world_model_history_has_one_snapshot_per_scene_stamped_with_capture_time(
-    ros_stubs, monkeypatch
-):
-    node = _observation_node(monkeypatch, agent_memory_window=2)
-    scene_cb = node.subscriptions[_SCENE_TOPIC]
+def _send_scene(node, capture_time: float, label: str) -> None:
+    scene = SceneDescription(
+        timestamp=capture_time, summary="", objects=[_object(0, label, [1.0, 2.0, 3.0])]
+    )
+    node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data=scene.model_dump_json()))
 
-    for t, label in [(10.0, "person"), (15.0, "car"), (20.0, "bench")]:
-        scene = SceneDescription(
-            timestamp=t, summary="", objects=[_object(0, label, [1.0, 2.0, 3.0])]
-        )
-        scene_cb(SimpleNamespace(data=scene.model_dump_json()))
 
-    history = node.get_world_model_history(10)
+def test_each_scene_after_the_first_records_the_previous_world_model(ros_stubs, monkeypatch):
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
+
+    _send_scene(node, 10.0, "person")
+    assert memory.get_world_model_history() == []
+
+    _send_scene(node, 15.0, "car")
+    previous = node.get_world_model()
+    _send_scene(node, 20.0, "bench")
+
+    history = memory.get_world_model_history()
     assert [(w.timestamp, w.objects[0]["label"]) for w in history] == [
+        (10.0, "person"),
         (15.0, "car"),
-        (20.0, "bench"),
     ]
+    assert history[-1] == previous
     assert node.get_world_model().timestamp == 20.0
+
+
+def test_world_model_history_is_capped_at_the_window(ros_stubs, monkeypatch):
+    memory = Memory(window=2)
+    node = _observation_node(monkeypatch, memory)
+
+    for t, label in [(10.0, "person"), (15.0, "car"), (20.0, "bench"), (25.0, "dog")]:
+        _send_scene(node, t, label)
+
+    assert [w.timestamp for w in memory.get_world_model_history()] == [15.0, 20.0]
+
+
+def test_a_scene_without_capture_time_is_dropped_and_records_nothing(ros_stubs, monkeypatch):
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
+    _send_scene(node, 10.0, "person")
+
+    node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data='{"objects": []}'))
+
+    assert memory.get_world_model_history() == []
+    assert node.get_world_model().timestamp == 10.0
 
 
 def test_robot_state_snapshot_is_a_copy(ros_stubs, monkeypatch):

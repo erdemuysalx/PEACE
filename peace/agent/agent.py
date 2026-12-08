@@ -6,6 +6,7 @@ import uuid
 from abc import ABC, abstractmethod
 
 from peace.llm import LlmClient
+from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
 from peace.schemas import (
@@ -33,25 +34,22 @@ class Agent(ABC):
         observation: ObservationNode,
         tools: RobotTools,
         system_prompt: str,
-        enable_memory: bool,
-        memory_window: int,
+        memory: Memory | None = None,
     ) -> None:
         """Store the collaborators.
 
         Args:
             llm: Language model client.
-            observation: Source of the current robot state, world model and their histories.
+            observation: Source of the live robot state and world model.
             tools: Tool set the agent executes steps with.
             system_prompt: System prompt sent with every language model call.
-            enable_memory: Whether the context carries the robot-state and world-model histories.
-            memory_window: Number of snapshots per history in the context.
+            memory: Past robot states and world models for the context, or None to omit histories.
         """
         self._llm = llm
         self._observation = observation
         self._tools = tools
         self._system_prompt = system_prompt
-        self._enable_memory = enable_memory
-        self._memory_window = memory_window
+        self._memory = memory
         self._lock = threading.Lock()
         self._mission: Mission | None = None
         self._cancel_requested = threading.Event()
@@ -122,12 +120,12 @@ class Agent(ABC):
         self._update_mission(state=state, message=message, ended_at=time.time())
 
     def _build_context(self) -> str:
-        """Format the current robot state and world model, plus their histories if enabled."""
+        """Format the live robot state and world model, plus Memory's histories if attached."""
         robot_state_history: list[RobotState] = []
         world_model_history: list[WorldModel] = []
-        if self._enable_memory:
-            robot_state_history = self._observation.get_robot_state_history(self._memory_window)
-            world_model_history = self._observation.get_world_model_history(self._memory_window)
+        if self._memory is not None:
+            robot_state_history = self._memory.get_robot_state_history()
+            world_model_history = self._memory.get_world_model_history()
         return build_context(
             self._observation.get_robot_state(),
             self._observation.get_world_model(),

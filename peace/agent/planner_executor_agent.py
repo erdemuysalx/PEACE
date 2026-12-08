@@ -8,6 +8,7 @@ import uuid
 from peace.agent.agent import Agent
 from peace.exceptions import InferenceError
 from peace.llm import LlmClient
+from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
 from peace.schemas import ExecutedStep, MissionPlan, MissionState, ToolCall
@@ -34,12 +35,11 @@ class PlannerExecutorAgent(Agent):
         observation: ObservationNode,
         tools: RobotTools,
         system_prompt: str,
-        enable_memory: bool,
-        memory_window: int,
         max_replan_depth: int,
+        memory: Memory | None = None,
     ) -> None:
         """Store the collaborators and the replan budget (see `Agent.__init__`)."""
-        super().__init__(llm, observation, tools, system_prompt, enable_memory, memory_window)
+        super().__init__(llm, observation, tools, system_prompt, memory)
         self._max_replan_depth = max_replan_depth
 
     def run(self, query: str) -> None:
