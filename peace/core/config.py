@@ -128,7 +128,7 @@ class PeaceSettings(BaseSettings):
     )
     topic_scene_description: str = Field(
         default="/agent/perception/scene",
-        description="Scene description topic (Perception node -> Memory node)",
+        description="Scene description topic (Perception node -> Observation node)",
     )
     topic_annotated_image: str = Field(
         default="/agent/perception/annotated_img",
@@ -184,8 +184,8 @@ class PeaceSettings(BaseSettings):
         description="Directory to write annotated debug images (created automatically)",
     )
 
-    # Memory Node Runtime Parameters
-    memory_max_objects: int = Field(
+    # Observation Node Runtime Parameters
+    world_model_max_objects: int = Field(
         default=10,
         description="Maximum number of localized objects kept in the world model",
     )

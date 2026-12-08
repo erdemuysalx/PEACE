@@ -1,4 +1,4 @@
-"""Seam 2: the Agent node wired to a real Memory node, a fake LLM and fake tools."""
+"""Seam 2: the Agent node wired to a real Observation node, a fake LLM and fake tools."""
 
 import csv
 import json
@@ -78,8 +78,8 @@ class _FakeLlm:
 class _FakeTools:
     """Tool set returning queued results (strings or callables) and counting safety stops."""
 
-    def __init__(self, node, memory, constraint_svc, settings) -> None:
-        self.memory = memory
+    def __init__(self, node, observation, constraint_svc, settings) -> None:
+        self.observation = observation
         self.results: list = []
         self.calls: list[tuple[str, dict]] = []
         self.stops = 0
@@ -144,28 +144,28 @@ def _wait_for(predicate) -> None:
 
 
 class _Harness:
-    """An Agent node and its Memory node, built with fakes at the LLM and tool boundaries."""
+    """An Agent node and its Observation node, built with fakes at the LLM and tool boundaries."""
 
     def __init__(self, ros_stubs, monkeypatch, log_dir, **settings) -> None:
         ros_stubs["std_msgs.msg"].String = _String
         from peace.agent import agent as agent_module
         from peace.nodes import agent as agent_node
-        from peace.nodes import memory
+        from peace.nodes import observation
 
         self.settings = PeaceSettings(
             _env_file=None, log_enable=True, log_output_dir=str(log_dir), **settings
         )
         self.llm = _FakeLlm()
         self.clock = _FakeClock(100.0)
-        monkeypatch.setattr(memory, "get_settings", lambda: self.settings)
+        monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
         monkeypatch.setattr(agent_node, "get_settings", lambda: self.settings)
         monkeypatch.setattr(agent_node, "OllamaClient", lambda **_: self.llm)
         monkeypatch.setattr(agent_node, "UAVTools", _FakeTools)
-        monkeypatch.setattr(memory, "time", self.clock)
+        monkeypatch.setattr(observation, "time", self.clock)
         monkeypatch.setattr(agent_module, "time", self.clock)
 
-        self.memory = memory.MemoryNode()
-        self.node = agent_node.AgentNode(self.memory)
+        self.observation = observation.ObservationNode()
+        self.node = agent_node.AgentNode(self.observation)
         self.tools = self.node.tools
         self.log_path = log_dir / "agent_log.csv"
 
@@ -190,21 +190,21 @@ class _Harness:
             return list(csv.DictReader(f))
 
     def mavros_state(self, mode: str, armed: bool) -> None:
-        self.memory.subscriptions["/mavros/state"](
+        self.observation.subscriptions["/mavros/state"](
             SimpleNamespace(mode=mode, armed=armed, connected=True)
         )
 
     def odometry(self, x: float, y: float, z: float, yaw_deg: float) -> None:
-        self.memory.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
+        self.observation.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
 
     def sample_robot_state(self) -> None:
-        (_, sample) = self.memory.timers[0]
+        (_, sample) = self.observation.timers[0]
         sample()
 
     def scene(self, capture_time: float, delivered_at: float, objects: list) -> None:
         self.clock.now = delivered_at
         description = SceneDescription(timestamp=capture_time, summary="", objects=objects)
-        scene_cb = self.memory.subscriptions[self.settings.topic_scene_description]
+        scene_cb = self.observation.subscriptions[self.settings.topic_scene_description]
         scene_cb(_String(description.model_dump_json()))
 
 
@@ -219,33 +219,35 @@ def harness(ros_stubs, monkeypatch, tmp_path):
 # ── Wiring ────────────────────────────────────────────────────────────────────
 
 
-def test_agent_node_subscribes_only_to_queries_and_hands_memory_to_agent_and_tools(
+def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_agent_and_tools(
     ros_stubs, monkeypatch
 ):
     from peace.agent import PlannerExecutorAgent
     from peace.nodes import agent as agent_node
-    from peace.nodes import memory
+    from peace.nodes import observation
 
     settings = PeaceSettings(_env_file=None, log_enable=False)
-    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
-    memory_node = memory.MemoryNode()
+    observation_node = observation.ObservationNode()
 
-    node = agent_node.AgentNode(memory_node)
+    node = agent_node.AgentNode(observation_node)
 
     assert set(node.subscriptions) == {_QUERY_TOPIC}
     assert [period for period, _ in node.timers] == [0.1]
-    assert node.tools._memory is memory_node
+    assert node.tools._observation is observation_node
     assert isinstance(node.agent, PlannerExecutorAgent)
 
 
-def test_main_spins_agent_and_memory_nodes_in_one_single_threaded_executor(ros_stubs, monkeypatch):
+def test_main_spins_agent_and_observation_nodes_in_one_single_threaded_executor(
+    ros_stubs, monkeypatch
+):
     from peace.nodes import agent as agent_node
-    from peace.nodes import memory
+    from peace.nodes import observation
 
     settings = PeaceSettings(_env_file=None, log_enable=False)
-    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
     executor_cls = ros_stubs["rclpy.executors"].SingleThreadedExecutor
@@ -255,7 +257,7 @@ def test_main_spins_agent_and_memory_nodes_in_one_single_threaded_executor(ros_s
     executor_cls.assert_called_once_with()
     executor = executor_cls.return_value
     added = [c.args[0] for c in executor.add_node.call_args_list]
-    assert sorted(type(n).__name__ for n in added) == ["AgentNode", "MemoryNode"]
+    assert sorted(type(n).__name__ for n in added) == ["AgentNode", "ObservationNode"]
     executor.spin.assert_called_once_with()
 
 
@@ -263,10 +265,10 @@ def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
     ros_stubs, monkeypatch
 ):
     from peace.nodes import agent as agent_node
-    from peace.nodes import memory
+    from peace.nodes import observation
 
     settings = PeaceSettings(_env_file=None, log_enable=False)
-    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
     calls: list[str] = []
@@ -287,10 +289,10 @@ def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
 
 def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, monkeypatch):
     from peace.nodes import agent as agent_node
-    from peace.nodes import memory
+    from peace.nodes import observation
 
     settings = PeaceSettings(_env_file=None, log_enable=False)
-    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
     options = ros_stubs["rclpy.signals"].SignalHandlerOptions
@@ -306,7 +308,7 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
 
 
 def _context_after_flight(harness: _Harness) -> str:
-    """Feed a 30 s flight into the Memory node, send a query, return the LLM's context."""
+    """Feed a 30 s flight into the Observation node, send a query, return the LLM's context."""
     harness.mavros_state("OFFBOARD", True)
     harness.odometry(0.0, 0.0, 5.0, 90.0)
     harness.sample_robot_state()

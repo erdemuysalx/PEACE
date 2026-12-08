@@ -50,6 +50,7 @@ def test_rejects_unknown_detector(tmp_path):
         "TOPIC_GLOBAL_POSITION=/mavros/global_position/global",
         "TOPIC_CAMERA_DEPTH_POINTS=/camera/depth/points",
         "ACTION_WAYPOINT_TOLERANCE=0.5",
+        "MEMORY_MAX_OBJECTS=10",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
@@ -57,8 +58,9 @@ def test_rejects_removed_keys(tmp_path, line):
         _settings_from(tmp_path, [line])
 
 
-def test_memory_max_objects_is_read_from_the_env_file(tmp_path):
-    assert _settings_from(tmp_path, ["MEMORY_MAX_OBJECTS=3"]).memory_max_objects == 3
+def test_world_model_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).world_model_max_objects == 10
+    assert _settings_from(tmp_path, ["WORLD_MODEL_MAX_OBJECTS=3"]).world_model_max_objects == 3
 
 
 _AGENT_TOPICS = {

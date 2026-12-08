@@ -43,7 +43,7 @@ def tools(ros_stubs):
         def __init__(self, objects: list[dict]) -> None:
             super().__init__(
                 node=MagicMock(name="node"),
-                memory=SimpleNamespace(
+                observation=SimpleNamespace(
                     get_robot_state=RobotState,
                     get_world_model=lambda: WorldModel(objects=objects),
                 ),

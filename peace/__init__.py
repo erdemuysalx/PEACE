@@ -8,7 +8,7 @@ __all__ = [
     # Nodes
     "PerceptionNode",
     "AgentNode",
-    "MemoryNode",
+    "ObservationNode",
     # Agents
     "Agent",
     "PlannerExecutorAgent",
@@ -43,9 +43,9 @@ def __getattr__(name: str):
     if name == "AgentNode":
         from peace.nodes.agent import AgentNode
         return AgentNode
-    if name == "MemoryNode":
-        from peace.nodes.memory import MemoryNode
-        return MemoryNode
+    if name == "ObservationNode":
+        from peace.nodes.observation import ObservationNode
+        return ObservationNode
 
     if name == "Agent":
         from peace.agent import Agent

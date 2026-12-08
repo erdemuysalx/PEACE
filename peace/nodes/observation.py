@@ -1,4 +1,4 @@
-"""Memory node — holds the current Robot state and World model and their histories."""
+"""Observation node — holds the current Robot state and World model and their histories."""
 
 import json
 import math
@@ -17,7 +17,7 @@ from peace.core.config import get_settings
 from peace.schemas import RobotState, WorldModel
 
 
-class MemoryNode(Node):
+class ObservationNode(Node):
     """
     Thread-safe store of what the system knows about the robot and its environment.
 
@@ -35,7 +35,7 @@ class MemoryNode(Node):
 
     def __init__(self) -> None:
         """Set up the snapshots, the bounded histories, the subscriptions and the sampler."""
-        super().__init__("memory_node")
+        super().__init__("observation_node")
         self.settings = get_settings()
 
         self._lock = threading.Lock()
@@ -161,7 +161,7 @@ class MemoryNode(Node):
                 )
             with self._lock:
                 self._world_model.timestamp = data["timestamp"]
-                self._world_model.objects = objects[: self.settings.memory_max_objects]
+                self._world_model.objects = objects[: self.settings.world_model_max_objects]
                 self._world_model_history.append(self._world_model.model_copy())
             self.get_logger().debug(
                 f"Objects updated: {len(objects)} objects — "

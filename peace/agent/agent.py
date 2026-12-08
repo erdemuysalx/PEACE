@@ -6,7 +6,7 @@ import uuid
 from abc import ABC, abstractmethod
 
 from peace.llm import LlmClient
-from peace.nodes.memory import MemoryNode
+from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
@@ -30,7 +30,7 @@ class Agent(ABC):
     def __init__(
         self,
         llm: LlmClient,
-        memory: MemoryNode,
+        observation: ObservationNode,
         tools: RobotTools,
         system_prompt: str,
         enable_memory: bool,
@@ -40,14 +40,14 @@ class Agent(ABC):
 
         Args:
             llm: Language model client.
-            memory: Source of the current robot state, world model and their histories.
+            observation: Source of the current robot state, world model and their histories.
             tools: Tool set the agent executes steps with.
             system_prompt: System prompt sent with every language model call.
             enable_memory: Whether the context carries the robot-state and world-model histories.
             memory_window: Number of snapshots per history in the context.
         """
         self._llm = llm
-        self._memory = memory
+        self._observation = observation
         self._tools = tools
         self._system_prompt = system_prompt
         self._enable_memory = enable_memory
@@ -126,11 +126,11 @@ class Agent(ABC):
         robot_state_history: list[RobotState] = []
         world_model_history: list[WorldModel] = []
         if self._enable_memory:
-            robot_state_history = self._memory.get_robot_state_history(self._memory_window)
-            world_model_history = self._memory.get_world_model_history(self._memory_window)
+            robot_state_history = self._observation.get_robot_state_history(self._memory_window)
+            world_model_history = self._observation.get_world_model_history(self._memory_window)
         return build_context(
-            self._memory.get_robot_state(),
-            self._memory.get_world_model(),
+            self._observation.get_robot_state(),
+            self._observation.get_world_model(),
             robot_state_history,
             world_model_history,
             time.time(),

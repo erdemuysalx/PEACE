@@ -1,7 +1,7 @@
 """
 Agent node — the ROS driver that runs an Agent on mission queries.
 
-The node wires the language model client, the Memory node and the tools into
+The node wires the language model client, the Observation node and the tools into
 the agent, runs one mission at a time on a worker thread, publishes the
 mission's progress by polling the agent, and after every mission stops the
 robot safely and writes one CSV row.
@@ -24,7 +24,7 @@ from std_msgs.msg import String
 from peace.agent import PlannerExecutorAgent
 from peace.core.config import get_settings
 from peace.llm import OllamaClient
-from peace.nodes.memory import MemoryNode
+from peace.nodes.observation import ObservationNode
 from peace.platforms import UAVTools
 from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, WorldModel
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
@@ -51,11 +51,11 @@ class AgentNode(Node):
     robot safely, writes the mission's CSV row and publishes the terminal status.
     """
 
-    def __init__(self, memory: MemoryNode) -> None:
+    def __init__(self, observation: ObservationNode) -> None:
         """Set up the LLM client, services, tools, agent, subscriber, publisher and poll timer."""
         super().__init__("agent_node")
         self.settings = get_settings()
-        self.memory = memory
+        self.observation = observation
 
         if not self.settings.action_enable_control:
             self.get_logger().warning(
@@ -98,10 +98,10 @@ class AgentNode(Node):
         )
 
         # ── Tools and agent ──────────────────────────────────────────────────
-        self.tools = UAVTools(self, self.memory, self.constraint_svc, self.settings)
+        self.tools = UAVTools(self, self.observation, self.constraint_svc, self.settings)
         self.agent = PlannerExecutorAgent(
             llm=self.llm,
-            memory=self.memory,
+            observation=self.observation,
             tools=self.tools,
             system_prompt=PLANNER_EXECUTOR_SYSTEM_PROMPT,
             enable_memory=self.settings.agent_enable_memory,
@@ -195,8 +195,8 @@ class AgentNode(Node):
             self._busy = True
 
         self.get_logger().info(f"Query: {query}")
-        robot_state = self.memory.get_robot_state()
-        world_model = self.memory.get_world_model()
+        robot_state = self.observation.get_robot_state()
+        world_model = self.observation.get_world_model()
         self._mission_future = self._worker_pool.submit(
             self._run_mission, query, metadata, robot_state, world_model
         )
@@ -232,7 +232,7 @@ class AgentNode(Node):
             robot_state,
             world_model,
             metadata=metadata,
-            final_robot_state=self.memory.get_robot_state(),
+            final_robot_state=self.observation.get_robot_state(),
             started_at=mission.started_at,
             duration_s=mission.ended_at - mission.started_at,
             replan_count=mission.replan_count,
@@ -276,16 +276,16 @@ class AgentNode(Node):
 
 
 def main(args: list[str] | None = None) -> None:
-    """Spin the Agent and Memory nodes; on exit, abort a running mission, then shut down."""
+    """Spin the Agent and Observation nodes; on exit, abort a running mission, then shut down."""
     logging.basicConfig(format="[%(levelname)s] [%(name)s]: %(message)s")
     logging.getLogger("peace").setLevel(logging.INFO)
     # Ctrl+C must reach Python as KeyboardInterrupt: rclpy's SIGINT handler invalidates the
     # context before stop() can publish the aborted status.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
-    memory = MemoryNode()
-    node = AgentNode(memory)
+    observation = ObservationNode()
+    node = AgentNode(observation)
     executor = SingleThreadedExecutor()
-    executor.add_node(memory)
+    executor.add_node(observation)
     executor.add_node(node)
     # Spun on a thread so the nodes keep receiving while Ctrl+C aborts a running mission.
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
@@ -298,7 +298,7 @@ def main(args: list[str] | None = None) -> None:
         node.stop()
         executor.shutdown()
         node.destroy_node()
-        memory.destroy_node()
+        observation.destroy_node()
         rclpy.shutdown()
 
 

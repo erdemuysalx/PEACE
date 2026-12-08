@@ -9,7 +9,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 - Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model on Ollama)
 - 3D depth projection of detected objects from 2D bounding boxes
 - Automatic replanning on step failure (configurable max depth)
-- Memory node: thread-safe robot state and world model, with timestamped histories for the LLM context
+- Observation node: thread-safe robot state and world model, with timestamped histories for the LLM context
 - Safety validation: altitude limits, horizontal geofence, per-command checks
 - CSV mission logging for post-flight analysis
 - Docker-based SITL environment: ROS 2 Jazzy, Gazebo Harmonic, MAVROS, NoVNC browser UI
@@ -118,7 +118,7 @@ peace-perception
 peace-agent
 ```
 
-Starts the **Perception Node** and the **Agent Node** (which runs the planner-executor agent and the **Memory Node**) in the background. Ctrl+C stops both cleanly.
+Starts the **Perception Node** and the **Agent Node** (which runs the planner-executor agent and the **Observation Node**) in the background. Ctrl+C stops both cleanly.
 
 ### Send queries (interactive)
 

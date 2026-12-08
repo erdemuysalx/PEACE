@@ -7,7 +7,7 @@ navigate_to_object/localize_object) from RobotTools and provides:
     over OFFBOARD setpoint streaming.
   - UAV-only tools registered via @tool: arm/disarm/takeoff/land/up/down.
 All MAVROS infrastructure (publisher, service clients, setpoint stream thread)
-lives here; the Agent node injects the rclpy node, the Memory node and shared services.
+lives here; the Agent node injects the rclpy node, the Observation node and shared services.
 """
 
 import math
@@ -22,7 +22,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from std_msgs.msg import Header
 
 from peace.exceptions import SafetyViolationError, RobotError
-from peace.nodes.memory import MemoryNode
+from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools, tool
 
 # Setpoint streaming constants (PX4-specific)
@@ -41,9 +41,9 @@ class UAVTools(RobotTools):
     a descriptive message and never call any MAVROS service.
     """
 
-    def __init__(self, node, memory: MemoryNode, constraint_svc, settings) -> None:
+    def __init__(self, node, observation: ObservationNode, constraint_svc, settings) -> None:
         """Inject dependencies and create the MAVROS publisher and service clients."""
-        super().__init__(node, memory, constraint_svc, settings)
+        super().__init__(node, observation, constraint_svc, settings)
 
         # ── Execution state ────────────────────────────────────────────────────
         self._lock = threading.RLock()
@@ -87,7 +87,7 @@ class UAVTools(RobotTools):
         """Move up dist metres."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        state = self._memory.get_robot_state()
+        state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z + dist
         return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
@@ -98,7 +98,7 @@ class UAVTools(RobotTools):
         """Move down dist metres."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        state = self._memory.get_robot_state()
+        state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = max(self._settings.action_min_altitude, state.position_z - dist)
         return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
@@ -127,7 +127,7 @@ class UAVTools(RobotTools):
         """Arm the drone and climb to height metres."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        state = self._memory.get_robot_state()
+        state = self._observation.get_robot_state()
 
         target_z = max(self._settings.action_min_altitude,
                        min(self._settings.action_max_altitude, height))
@@ -142,7 +142,7 @@ class UAVTools(RobotTools):
 
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
         # so the cached state.armed sampled before the OFFBOARD switch may be stale.
-        state_pre_arm = self._memory.get_robot_state()
+        state_pre_arm = self._observation.get_robot_state()
         if not state_pre_arm.armed:
             if not self._set_arm(True):
                 return "ERROR: Arming failed before takeoff"
@@ -152,7 +152,7 @@ class UAVTools(RobotTools):
             tolerance=0.5,
             timeout=self._settings.action_command_timeout,
         )
-        state_after = self._memory.get_robot_state()
+        state_after = self._observation.get_robot_state()
         alt = state_after.position_z
         if arrived:
             return f"Takeoff complete. Altitude={alt:.1f}m"
@@ -163,7 +163,7 @@ class UAVTools(RobotTools):
         """Land at the given position (current position if omitted) and wait for touchdown."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        state = self._memory.get_robot_state()
+        state = self._observation.get_robot_state()
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
 
@@ -188,7 +188,7 @@ class UAVTools(RobotTools):
 
         # Touchdown timeout scales with altitude — PX4 default LAND descent rate is
         # ~0.7 m/s, so a 28 m hover needs ~40 s before disarm. Add slack on top.
-        state_at_land = self._memory.get_robot_state()
+        state_at_land = self._observation.get_robot_state()
         descent_budget = max(
             self._settings.action_command_timeout,
             state_at_land.position_z / 0.7 + 10.0,
@@ -199,7 +199,7 @@ class UAVTools(RobotTools):
         # cached MAVROS mode hasn't caught up yet — the state callback runs at a
         # finite rate and lags the set_mode service response by a few hundred ms.
         while time.time() < deadline:
-            state_now = self._memory.get_robot_state()
+            state_now = self._observation.get_robot_state()
             if not state_now.armed:
                 return (
                     f"Landed at ({land_x:.1f},{land_y:.1f}), "
@@ -207,7 +207,7 @@ class UAVTools(RobotTools):
                 )
             self._wait(0.2)
 
-        state_final = self._memory.get_robot_state()
+        state_final = self._observation.get_robot_state()
         return (
             f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
             f"at ({land_x:.1f},{land_y:.1f})"
@@ -239,7 +239,7 @@ class UAVTools(RobotTools):
         arrived = self._wait_for_arrival(
             x, y, z, tolerance=tolerance, timeout=self._settings.action_command_timeout
         )
-        state = self._memory.get_robot_state()
+        state = self._observation.get_robot_state()
         pos_str = (
             f"Position: ({state.position_x:.1f},{state.position_y:.1f},{state.position_z:.1f})m, "
             f"yaw={state.orientation_yaw:.0f}°, alt={state.position_z:.1f}m"
@@ -251,13 +251,13 @@ class UAVTools(RobotTools):
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
         """Command a hold setpoint. Idempotently engages OFFBOARD on first call."""
         self._start_position_stream(x, y, z, yaw_rad)
-        if self._memory.get_robot_state().flight_mode != "OFFBOARD":
+        if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             self._wait(_OFFBOARD_PRESTREAM_DELAY)
             self._set_mode("OFFBOARD")
 
     def stop_safely(self) -> None:
         """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream."""
-        if self._memory.get_robot_state().flight_mode == "OFFBOARD":
+        if self._observation.get_robot_state().flight_mode == "OFFBOARD":
             self._node.get_logger().info("Switching to AUTO.LOITER before stopping setpoints")
             self._set_mode("AUTO.LOITER", timeout=5.0)
             time.sleep(0.5)
@@ -267,14 +267,14 @@ class UAVTools(RobotTools):
 
     def _ensure_offboard_and_armed(self) -> None:
         """Switch to OFFBOARD mode if not already there."""
-        if self._memory.get_robot_state().flight_mode != "OFFBOARD":
+        if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             if not self._set_mode("OFFBOARD"):
                 raise RobotError("Failed to switch to OFFBOARD mode")
 
     def _wait_for_arrival(
         self, x: float, y: float, z: float, tolerance: float, timeout: float
     ) -> bool:
-        """Poll the Memory node until within tolerance and slowed down, or timeout.
+        """Poll the Observation node until within tolerance and slowed down, or timeout.
 
         Returns True on arrival. The speed check keeps the next step from starting
         while the drone is still flying through the target: otherwise a following
@@ -282,7 +282,7 @@ class UAVTools(RobotTools):
         """
         deadline = time.time() + timeout
         while time.time() < deadline:
-            state = self._memory.get_robot_state()
+            state = self._observation.get_robot_state()
             dist = math.sqrt(
                 (state.position_x - x) ** 2
                 + (state.position_y - y) ** 2

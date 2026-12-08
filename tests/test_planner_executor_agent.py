@@ -46,8 +46,8 @@ class FakeLlm:
         return self.messages[call][1]["content"]
 
 
-class FakeMemory:
-    """Memory with a settable robot state, world model and histories."""
+class FakeObservationNode:
+    """Observation node with a settable robot state, world model and histories."""
 
     def __init__(self) -> None:
         self.robot_state = RobotState(timestamp=100.0, position_z=5.0, flight_mode="OFFBOARD")
@@ -115,10 +115,12 @@ class Gate:
 def make_agent(ros_stubs):
     from peace.agent import PlannerExecutorAgent
 
-    def make(llm, tools, memory=None, enable_memory=False, memory_window=6, max_replan_depth=2):
+    def make(
+        llm, tools, observation=None, enable_memory=False, memory_window=6, max_replan_depth=2
+    ):
         return PlannerExecutorAgent(
             llm=llm,
-            memory=memory or FakeMemory(),
+            observation=observation or FakeObservationNode(),
             tools=tools,
             system_prompt=_SYSTEM_PROMPT,
             enable_memory=enable_memory,
@@ -162,11 +164,11 @@ def test_happy_path_completes_and_reports_executed_steps(make_agent):
     assert user["content"].startswith("take off and land\n\nPosition: (0.00m, 0.00m, 5.00m)")
 
 
-def test_replan_prompt_carries_memory_state_at_replan_time(make_agent):
-    memory = FakeMemory()
+def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
+    observation = FakeObservationNode()
 
     def fail_after_moving() -> str:
-        memory.robot_state = RobotState(timestamp=120.0, position_x=7.0, position_z=4.0)
+        observation.robot_state = RobotState(timestamp=120.0, position_x=7.0, position_z=4.0)
         return "ERROR: Object 'car' not found"
 
     llm = FakeLlm(
@@ -174,7 +176,7 @@ def test_replan_prompt_carries_memory_state_at_replan_time(make_agent):
         _plan(("land", {})),
     )
     tools = FakeTools("Takeoff complete", fail_after_moving, "Landed")
-    agent = make_agent(llm, tools, memory=memory)
+    agent = make_agent(llm, tools, observation=observation)
 
     agent.run("fly to the car")
 
