@@ -155,12 +155,6 @@ class AgentNode(Node):
         else:
             self.tools.stop_safely()
 
-    def destroy_node(self) -> None:
-        """Shut down the worker pool, close the mission logger and destroy the node."""
-        self._worker_pool.shutdown()
-        self.mission_logger.close()
-        super().destroy_node()
-
     # ── Query handling ────────────────────────────────────────────────────────
 
     def _query_cb(self, msg: String) -> None:

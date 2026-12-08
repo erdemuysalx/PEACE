@@ -251,6 +251,26 @@ def test_tool_exception_fails_the_mission(make_agent):
     assert agent.mission.message == "tool exploded"
 
 
+@pytest.mark.parametrize(
+    "replan_response", [InferenceError("Ollama chat failed: boom"), "not json"]
+)
+def test_failed_replan_call_fails_the_mission_with_the_failing_steps_message(
+    make_agent, replan_response
+):
+    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), replan_response)
+    tools = FakeTools("ERROR: takeoff failed")
+    agent = make_agent(llm, tools)
+
+    agent.run("take off and land")
+
+    mission = agent.mission
+    assert mission.state == "failed"
+    assert mission.message == "ERROR: takeoff failed"
+    assert mission.replan_count == 0
+    assert len(llm.messages) == 2
+    assert tools.calls == [("takeoff", {})]
+
+
 def test_replans_accumulate_steps_keep_mission_id_and_get_new_plan_ids(make_agent):
     seen: list[tuple[str, str]] = []
 

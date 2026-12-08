@@ -68,8 +68,8 @@ class PerceptionNode(Node):
         self._pose_lock = threading.Lock()
 
         # ── Single-slot thread pool (one inference running at a time) ────────
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self._inference_running = False
+        self._worker_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self._busy = False
 
         # ── Detector ─────────────────────────────────────────────────────────
         if detector is None:
@@ -151,7 +151,7 @@ class PerceptionNode(Node):
 
         # Periodic inference timer
         inference_period = 1.0 / self.settings.perception_inference_rate
-        self.create_timer(inference_period, self._inference_cb, callback_group=mutex_cb)
+        self.create_timer(inference_period, self._submit_inference, callback_group=mutex_cb)
 
         self.get_logger().info(
             f"Perception Node ready | detector={self.settings.detector} | "
@@ -255,9 +255,9 @@ class PerceptionNode(Node):
 
     # ── Periodic inference timer ───────────────────────────────────────────────────────
 
-    def _inference_cb(self) -> None:
-        """Timer callback — submit an inference job if images are available and none is running."""
-        if self._inference_running:
+    def _submit_inference(self) -> None:
+        """Submit an inference job if images are available and none is running."""
+        if self._busy:
             return
         if not self._detector.is_ready:
             self.get_logger().warn("Detector not ready", throttle_duration_sec=10.0)
@@ -273,8 +273,8 @@ class PerceptionNode(Node):
             pose = self._pose
         captured_at = time.time()
 
-        self._inference_running = True
-        self._executor.submit(self._run_inference, color_img, depth_img, pose, captured_at)
+        self._busy = True
+        self._worker_pool.submit(self._run_inference, color_img, depth_img, pose, captured_at)
 
     # ── Inference handling ────────────────────────────────────────────────────────
 
@@ -320,7 +320,7 @@ class PerceptionNode(Node):
         except Exception as e:
             self.get_logger().error(f"Inference error: {type(e).__name__}: {e}")
         finally:
-            self._inference_running = False
+            self._busy = False
 
     # ── Image annotation ─────────────────────────────────────────────────────
 

@@ -68,9 +68,9 @@ class Agent(ABC):
     def cancel(self) -> None:
         """Abort the running mission; no-op if idle.
 
-        The running tool is interrupted, no further steps or replans start, and
-        the Mission ends as `aborted`. A language model call already in flight
-        is not interrupted; the Mission ends when it returns.
+        The running tool is interrupted, a language model call in flight is
+        abandoned, no further steps or replans start, and the Mission ends as
+        `aborted`.
         """
         with self._lock:
             if self._mission is not None and self._mission.state not in TERMINAL_MISSION_STATES:

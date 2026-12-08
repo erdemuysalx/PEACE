@@ -6,7 +6,6 @@ import threading
 import uuid
 
 from peace.agent.agent import Agent
-from peace.exceptions import InferenceError
 from peace.llm import LlmClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
@@ -17,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class _Cancelled(Exception):
-    """Raised before a step or replan once `cancel` was called."""
+    """Raised before a step or a language model call, or during the call, once cancelled."""
 
 
 class PlannerExecutorAgent(Agent):
@@ -45,58 +44,41 @@ class PlannerExecutorAgent(Agent):
     def run(self, query: str) -> None:
         """Plan, execute and replan one mission until it is terminal (see `Agent.run`)."""
         self._start_mission(query)
-        state, message = self._plan_and_execute(query)
+        state: MissionState
+        try:
+            plan = self._plan(query)
+            if not plan.steps:
+                state, message = "failed", "LLM returned empty plan"
+            else:
+                failure = self._execute(plan)
+                replan_count = 0
+                while failure is not None and replan_count < self._max_replan_depth:
+                    result, completed = failure
+                    new_plan = self._replan(plan, completed, result)
+                    if new_plan is None:
+                        break
+                    plan = new_plan
+                    replan_count += 1
+                    self._update_mission(replan_count=replan_count)
+                    failure = self._execute(plan)
+                if failure is None:
+                    state, message = "completed", "Mission complete"
+                else:
+                    state, message = "failed", failure[0]
+        except _Cancelled:
+            state, message = "aborted", "Mission aborted"
+        except Exception as e:
+            logger.error(f"Mission failed: {type(e).__name__}: {e}")
+            state, message = "failed", str(e)
         if self._cancel_requested.is_set():
             # Also covers a cancel during the last step, after which no step-boundary check runs.
             state, message = "aborted", "Mission aborted"
         self._end_mission(state, message)
 
-    def _plan_and_execute(self, query: str) -> tuple[MissionState, str]:
-        """Return the terminal state and message of the mission."""
-        try:
-            plan = self._plan(query)
-        except _Cancelled:
-            return "aborted", "Mission aborted"
-        except InferenceError as e:
-            logger.error(f"LLM inference failed: {e}")
-            return "failed", str(e)
-        except Exception as e:
-            logger.error(f"Query processing error: {type(e).__name__}: {e}")
-            return "failed", str(e)
-        if not plan.steps:
-            return "failed", "LLM returned empty plan"
-
-        replan_count = 0
-        try:
-            while True:
-                failure = self._execute(plan)
-                if failure is None:
-                    return "completed", "Mission complete"
-                result, completed = failure
-                self._check_cancelled()
-                if replan_count >= self._max_replan_depth:
-                    return "failed", result
-                new_plan = self._replan(plan, completed, result)
-                if new_plan is None:
-                    return "failed", result
-                replan_count += 1
-                self._update_mission(replan_count=replan_count)
-                plan = new_plan
-        except _Cancelled:
-            return "aborted", "Mission aborted"
-        except Exception as e:
-            logger.error(f"Plan execution error: {e}")
-            return "failed", str(e)
-
     def _plan(self, query: str) -> MissionPlan:
         """Ask the language model for the first plan of the mission."""
-        messages = [
-            {"role": "system", "content": self._system_prompt},
-            {"role": "user", "content": f"{query}\n\n{self._build_context()}"},
-        ]
-        plan = MissionPlan.model_validate_json(self._chat(messages))
+        plan = self._request_plan(f"{query}\n\n{self._build_context()}")
         plan.user_query = query
-        plan.plan_id = str(uuid.uuid4())
         return plan
 
     def _execute(self, plan: MissionPlan) -> tuple[str, list[ToolCall]] | None:
@@ -115,13 +97,13 @@ class PlannerExecutorAgent(Agent):
             message="Executing plan",
             reasoning=plan.reasoning,
             plan_id=plan.plan_id,
-            planned_steps=[_summarize(s) for s in steps],
+            planned_steps=[_format_step_call(s) for s in steps],
             current_step=0,
             total_steps=len(steps),
         )
         completed: list[ToolCall] = []
         for i, step in enumerate(steps):
-            self._check_cancelled()
+            self._raise_if_cancelled()
             self._update_mission(
                 message=f"Step {i + 1}/{len(steps)}: {step.tool}", current_step=i + 1
             )
@@ -147,14 +129,16 @@ class PlannerExecutorAgent(Agent):
         """Ask the language model for a revised plan for the remaining objectives.
 
         Returns:
-            The new plan, or None if the call or its parsing failed.
+            The new plan, or None if the language model call or its parsing failed.
         """
-        completed_summary = _list_steps(completed) if completed else "  None"
+        completed_summary = _format_step_list(completed) if completed else "  None"
         # Equality-based, so the failed step is listed as remaining too.
         remaining_summary = (
-            _list_steps([s for s in plan.steps if s not in completed]) if plan.steps else "  None"
+            _format_step_list([s for s in plan.steps if s not in completed])
+            if plan.steps
+            else "  None"
         )
-        replan_user = (
+        user_message = (
             f"Original query: {plan.user_query or ''}\n\n"
             f"Completed steps:\n{completed_summary}\n\n"
             f"Remaining steps (not yet executed):\n{remaining_summary}\n\n"
@@ -164,30 +148,30 @@ class PlannerExecutorAgent(Agent):
             "Return ONLY the JSON mission plan, no additional text."
         )
         try:
-            raw = self._chat(
-                [
-                    {"role": "system", "content": self._system_prompt},
-                    {"role": "user", "content": replan_user},
-                ]
-            )
-            new_plan = MissionPlan.model_validate_json(raw)
+            new_plan = self._request_plan(user_message)
         except _Cancelled:
             raise
         except Exception as e:
             logger.error(f"Replanning failed: {type(e).__name__}: {e}")
             return None
-        new_plan.plan_id = str(uuid.uuid4())
         new_plan.user_query = new_plan.user_query or plan.user_query
         logger.info(f"[REPLAN REASONING] {new_plan.reasoning}")
         logger.info(f"Replanned mission: {len(new_plan.steps)} step(s)")
         return new_plan
 
-    def _chat(self, messages: list[dict]) -> str:
-        """Ask the language model for a MissionPlan and return its raw answer.
+    def _request_plan(self, user_message: str) -> MissionPlan:
+        """Ask the language model for a MissionPlan and stamp it with a fresh plan id.
 
         Raises:
-            _Cancelled: Once `cancel` was called; the abandoned call ends in the background.
+            _Cancelled: Once `cancel` was called; an abandoned call ends in the background.
+            InferenceError: If the language model call fails.
+            pydantic.ValidationError: If the answer is not a valid MissionPlan.
         """
+        self._raise_if_cancelled()
+        messages = [
+            {"role": "system", "content": self._system_prompt},
+            {"role": "user", "content": user_message},
+        ]
         answer: concurrent.futures.Future[str] = concurrent.futures.Future()
 
         def call() -> None:
@@ -201,22 +185,26 @@ class PlannerExecutorAgent(Agent):
         threading.Thread(target=call, daemon=True).start()
         while True:
             try:
-                return answer.result(timeout=0.1)
+                raw = answer.result(timeout=0.1)
+                break
             except concurrent.futures.TimeoutError:
-                self._check_cancelled()
+                self._raise_if_cancelled()
+        plan = MissionPlan.model_validate_json(raw)
+        plan.plan_id = str(uuid.uuid4())
+        return plan
 
-    def _check_cancelled(self) -> None:
+    def _raise_if_cancelled(self) -> None:
         """Raise _Cancelled once `cancel` was called."""
         if self._cancel_requested.is_set():
             raise _Cancelled
 
 
-def _list_steps(steps: list[ToolCall]) -> str:
+def _format_step_list(steps: list[ToolCall]) -> str:
     """Render steps as `  - tool(args): reasoning` lines for the replan prompt."""
     return "\n".join(f"  - {s.tool}({s.args}): {s.reasoning}" for s in steps)
 
 
-def _summarize(step: ToolCall) -> str:
+def _format_step_call(step: ToolCall) -> str:
     """Render a step as `tool(k=v, ...)`, or the bare tool name without arguments."""
     if not step.args:
         return step.tool

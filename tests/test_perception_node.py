@@ -87,8 +87,8 @@ class _Clock:
         return self.now
 
 
-class _DeferredExecutor:
-    """Stand-in for the inference thread pool that holds the submitted job until run()."""
+class _DeferredWorkerPool:
+    """Stand-in for the inference worker pool that holds the submitted job until run()."""
 
     def submit(self, fn, *args) -> None:
         self.job = (fn, args)
@@ -129,8 +129,8 @@ def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
         )
     )
 
-    node._executor = deferred = _DeferredExecutor()
-    node._inference_cb()
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
     clock.now += 5.0
     deferred.run()
 
