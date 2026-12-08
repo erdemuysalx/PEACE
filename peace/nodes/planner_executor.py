@@ -24,7 +24,7 @@ from peace.exceptions import InferenceError
 from peace.llm import OllamaClient
 from peace.nodes.memory import MemoryNode
 from peace.platforms import UAVTools
-from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, format_world_context
+from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, build_context
 from peace.schemas import RobotState, ExecutionStatus, MissionPlan, ToolCall, WorldModel
 from peace.services.mission_logger_service import MissionLoggerService
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
@@ -184,12 +184,7 @@ class AgentNode(Node):
         try:
             robot_state = self.memory.get_robot_state()
             world_model = self.memory.get_world_model()
-            robot_state_history = (
-                self.memory.get_robot_state_history(self.settings.agent_memory_window)
-                if self.settings.agent_enable_memory
-                else None
-            )
-            context = format_world_context(robot_state, world_model, robot_state_history)
+            context = self._build_context(robot_state, world_model)
             messages = [
                 {"role": "system", "content": LANGUAGE_SYSTEM_PROMPT},
                 {"role": "user", "content": f"{user_query}\n\n{context}"},
@@ -333,9 +328,7 @@ class AgentNode(Node):
 
         Returns a new MissionPlan for the remaining objectives, or None on error.
         """
-        robot_state = self.memory.get_robot_state()
-        world_model = self.memory.get_world_model()
-        context = format_world_context(robot_state, world_model)
+        context = self._build_context(self.memory.get_robot_state(), self.memory.get_world_model())
 
         completed_summary = (
             "\n".join(f"  - {s.tool}({s.args}): {s.reasoning}" for s in completed)
@@ -382,6 +375,18 @@ class AgentNode(Node):
         except Exception as e:
             self.get_logger().error(f"Replanning failed: {type(e).__name__}: {e}")
             return None
+
+    def _build_context(self, robot_state: RobotState, world_model: WorldModel) -> str:
+        """Format the given snapshots, plus both memory histories when memory is enabled."""
+        robot_state_history: list[RobotState] = []
+        world_model_history: list[WorldModel] = []
+        if self.settings.agent_enable_memory:
+            window = self.settings.agent_memory_window
+            robot_state_history = self.memory.get_robot_state_history(window)
+            world_model_history = self.memory.get_world_model_history(window)
+        return build_context(
+            robot_state, world_model, robot_state_history, world_model_history, time.time()
+        )
 
     # ── Status publishing ─────────────────────────────────────────────────────
 

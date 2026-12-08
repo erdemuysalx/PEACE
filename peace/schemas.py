@@ -60,6 +60,9 @@ class SceneDescription(BaseModel):
 class WorldModel(BaseModel):
     """World model — environment observations."""
 
+    timestamp: float = Field(
+        default=0.0, description="Capture time of the scene description it came from (seconds)"
+    )
     objects: list[dict] = Field(
         default_factory=list, description="Latest localized objects from the perception node"
     )
@@ -68,6 +71,9 @@ class WorldModel(BaseModel):
 class RobotState(BaseModel):
     """Robot state — odometry, orientation, and operational status."""
 
+    timestamp: float = Field(
+        default=0.0, description="Wall-clock time the latest telemetry was received (seconds)"
+    )
     position_x: float = Field(default=0.0, description="Position X in local ENU frame (metres)")
     position_y: float = Field(default=0.0, description="Position Y in local ENU frame (metres)")
     position_z: float = Field(default=0.0, description="Position Z in local ENU frame (metres)")

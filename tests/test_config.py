@@ -42,6 +42,7 @@ def test_rejects_unknown_detector(tmp_path):
         "VISION_INFERENCE_RATE=0.2",
         "LANGUAGE_MAX_OBJECTS=10",
         "ACTION_STATUS_TIMER_INTERVAL=5.0",
+        "LANGUAGE_CONTEXT_WINDOW=10",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
@@ -51,3 +52,8 @@ def test_rejects_removed_keys(tmp_path, line):
 
 def test_memory_max_objects_is_read_from_the_env_file(tmp_path):
     assert _settings_from(tmp_path, ["MEMORY_MAX_OBJECTS=3"]).memory_max_objects == 3
+
+
+def test_memory_interval_defaults_to_five_seconds_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).agent_memory_interval == 5.0
+    assert _settings_from(tmp_path, ["AGENT_MEMORY_INTERVAL=2.5"]).agent_memory_interval == 2.5

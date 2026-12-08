@@ -11,6 +11,16 @@ from peace.schemas import LocalizedObject, SceneDescription
 _SCENE_TOPIC = "/agent/perception/scene"
 
 
+class _FakeClock:
+    """Stand-in for the time module with a settable time()."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def time(self) -> float:
+        return self.now
+
+
 def _memory_node(monkeypatch, **settings):
     from peace.nodes import memory
 
@@ -107,15 +117,73 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
 
 
-def test_robot_state_history_has_one_snapshot_per_odometry_message(ros_stubs, monkeypatch):
-    node = _memory_node(monkeypatch, language_context_window=3)
+def test_robot_state_history_is_sampled_on_the_memory_interval_timer(ros_stubs, monkeypatch):
+    node = _memory_node(monkeypatch, agent_memory_interval=2.5, agent_memory_window=3)
     odom_cb = node.subscriptions["/mavros/local_position/odom"]
+    (_, sample) = node.timers[0]
 
-    for x in range(5):
+    odom_cb(_odometry(0.0, 0.0, 0.0, 0.0))
+    odom_cb(_odometry(1.0, 0.0, 0.0, 0.0))
+    assert node.get_robot_state_history(10) == []
+
+    for x in range(2, 7):
         odom_cb(_odometry(float(x), 0.0, 0.0, 0.0))
+        sample()
 
-    assert [s.position_x for s in node.get_robot_state_history(10)] == [2.0, 3.0, 4.0]
-    assert [s.position_x for s in node.get_robot_state_history(2)] == [3.0, 4.0]
+    assert node.timers[0][0] == 2.5
+    assert [s.position_x for s in node.get_robot_state_history(10)] == [4.0, 5.0, 6.0]
+    assert [s.position_x for s in node.get_robot_state_history(2)] == [5.0, 6.0]
+
+
+def test_robot_state_history_skips_samples_before_any_telemetry(ros_stubs, monkeypatch):
+    node = _memory_node(monkeypatch)
+    (_, sample) = node.timers[0]
+
+    sample()
+    assert node.get_robot_state_history(10) == []
+
+    node.subscriptions["/mavros/state"](_mavros_state("POSCTL"))
+    sample()
+    assert len(node.get_robot_state_history(10)) == 1
+
+
+def test_robot_state_is_stamped_when_telemetry_arrives(ros_stubs, monkeypatch):
+    node = _memory_node(monkeypatch)
+    clock = _FakeClock(100.0)
+    from peace.nodes import memory
+
+    monkeypatch.setattr(memory, "time", clock)
+
+    node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 0.0, 0.0, 0.0))
+    clock.now = 103.0
+    (_, sample) = node.timers[0]
+    sample()
+
+    assert node.get_robot_state().timestamp == 100.0
+    assert node.get_robot_state_history(1)[0].timestamp == 100.0
+    clock.now = 104.0
+    node.subscriptions["/mavros/state"](_mavros_state("OFFBOARD"))
+    assert node.get_robot_state().timestamp == 104.0
+
+
+def test_world_model_history_has_one_snapshot_per_scene_stamped_with_capture_time(
+    ros_stubs, monkeypatch
+):
+    node = _memory_node(monkeypatch, agent_memory_window=2)
+    scene_cb = node.subscriptions[_SCENE_TOPIC]
+
+    for t, label in [(10.0, "person"), (15.0, "car"), (20.0, "bench")]:
+        scene = SceneDescription(
+            timestamp=t, summary="", objects=[_object(0, label, [1.0, 2.0, 3.0])]
+        )
+        scene_cb(SimpleNamespace(data=scene.model_dump_json()))
+
+    history = node.get_world_model_history(10)
+    assert [(w.timestamp, w.objects[0]["label"]) for w in history] == [
+        (15.0, "car"),
+        (20.0, "bench"),
+    ]
+    assert node.get_world_model().timestamp == 20.0
 
 
 def test_robot_state_snapshot_is_a_copy(ros_stubs, monkeypatch):

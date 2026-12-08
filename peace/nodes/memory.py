@@ -3,6 +3,7 @@
 import json
 import math
 import threading
+import time
 from collections import deque
 
 from mavros_msgs.msg import State
@@ -25,13 +26,15 @@ class MemoryNode(Node):
       - odometry                 — position, velocity and orientation
       - /agent/perception/scene  — SceneDescription (localized objects) from PerceptionNode
 
-    The robot-state history gets one snapshot per odometry message and the
-    world-model history one per scene description. Readers on any thread get
-    copies, never the live snapshots.
+    The robot state is stamped when telemetry arrives; the world model carries the
+    capture time of its scene description. The robot-state history is sampled every
+    AGENT_MEMORY_INTERVAL seconds and the world-model history gets one snapshot per
+    scene description; both keep the last AGENT_MEMORY_WINDOW snapshots. Readers on
+    any thread get copies, never the live snapshots.
     """
 
     def __init__(self) -> None:
-        """Set up the snapshots, the bounded histories and the subscriptions."""
+        """Set up the snapshots, the bounded histories, the subscriptions and the sampler."""
         super().__init__("memory_node")
         self.settings = get_settings()
 
@@ -39,10 +42,10 @@ class MemoryNode(Node):
         self._robot_state = RobotState()
         self._world_model = WorldModel()
         self._robot_state_history: deque[RobotState] = deque(
-            maxlen=self.settings.language_context_window
+            maxlen=self.settings.agent_memory_window
         )
         self._world_model_history: deque[WorldModel] = deque(
-            maxlen=self.settings.language_context_window
+            maxlen=self.settings.agent_memory_window
         )
         self._prev_mode: str | None = None
 
@@ -81,12 +84,18 @@ class MemoryNode(Node):
             reliable_qos,
             callback_group=reentrant_cb,
         )
+        self.create_timer(
+            self.settings.agent_memory_interval,
+            self._sample_robot_state,
+            callback_group=reentrant_cb,
+        )
 
     # ── Telemetry and scene callbacks ─────────────────────────────────────────
 
     def _state_cb(self, msg: State) -> None:
         """Update flight mode, armed and connected flags; log flight-mode changes."""
         with self._lock:
+            self._robot_state.timestamp = time.time()
             self._robot_state.flight_mode = msg.mode
             self._robot_state.armed = msg.armed
             self._robot_state.connected = msg.connected
@@ -96,7 +105,7 @@ class MemoryNode(Node):
             self._prev_mode = mode
 
     def _odom_cb(self, msg: Odometry) -> None:
-        """Update position, velocity and orientation, and append a robot-state snapshot."""
+        """Update position, velocity and orientation."""
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
         v = msg.twist.twist.linear
@@ -114,6 +123,7 @@ class MemoryNode(Node):
         roll = math.atan2(sinr_cosp, cosr_cosp)
 
         with self._lock:
+            self._robot_state.timestamp = time.time()
             self._robot_state.position_x = p.x
             self._robot_state.position_y = p.y
             self._robot_state.position_z = p.z
@@ -123,10 +133,15 @@ class MemoryNode(Node):
             self._robot_state.orientation_roll = math.degrees(roll)
             self._robot_state.orientation_pitch = math.degrees(pitch)
             self._robot_state.orientation_yaw = math.degrees(yaw)
-            self._robot_state_history.append(self._robot_state.model_copy())
+
+    def _sample_robot_state(self) -> None:
+        """Append a copy of the current robot state to the history, once telemetry has arrived."""
+        with self._lock:
+            if self._robot_state.timestamp:
+                self._robot_state_history.append(self._robot_state.model_copy())
 
     def _scene_cb(self, msg: String) -> None:
-        """Parse a SceneDescription from the Perception node and update the world model objects."""
+        """Parse a SceneDescription into the world model and append it to the history."""
         try:
             data = json.loads(msg.data)
             objects = []
@@ -145,6 +160,7 @@ class MemoryNode(Node):
                     }
                 )
             with self._lock:
+                self._world_model.timestamp = data["timestamp"]
                 self._world_model.objects = objects[: self.settings.memory_max_objects]
                 self._world_model_history.append(self._world_model.model_copy())
             self.get_logger().debug(

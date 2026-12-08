@@ -56,24 +56,39 @@ def _format_objects(objects: list) -> str:
     return "\n".join(lines)
 
 
-def _format_memory_block(history: list[RobotState]) -> str:
-    """
-    Format past robot state snapshots into a compact temporal context block.
+def _relative_time(timestamp: float, now: float) -> str:
+    """Render a snapshot time as whole seconds before now, e.g. `t-25s`."""
+    return f"t-{round(now - timestamp)}s"
 
-    Each row shows position, yaw, flight mode, and armed status so the LLM
-    can reason about motion and state changes over time.
-    """
-    if not history:
-        return ""
-    lines = ["--- Ego State History (oldest → newest) ---"]
-    for i, snap in enumerate(history):
+
+def _format_robot_state_history(history: list[RobotState], now: float) -> str:
+    """Format robot-state snapshots as one row each: position, yaw, flight mode and armed."""
+    lines = ["--- Robot State History (oldest → newest) ---"]
+    for snap in history:
         lines.append(
-            f"t-{len(history) - i}  "
+            f"{_relative_time(snap.timestamp, now)}  "
             f"pos=({snap.position_x:.1f},{snap.position_y:.1f},{snap.position_z:.1f})m  "
             f"yaw={snap.orientation_yaw:.0f}°  "
             f"mode={snap.flight_mode or '?'}  "
             f"armed={snap.armed}"
         )
+    lines.append("--- End of History ---")
+    return "\n".join(lines)
+
+
+def _format_world_model_history(history: list[WorldModel], now: float) -> str:
+    """Format world-model snapshots as one row each: every object's label and position."""
+    lines = ["--- World Model History (oldest → newest) ---"]
+    for snap in history:
+        objects = (
+            ", ".join(
+                f"{obj.get('label', 'unknown')} at "
+                f"({obj.get('world_x', 0):.1f}m, {obj.get('world_y', 0):.1f}m)"
+                for obj in snap.objects
+            )
+            or "No objects detected"
+        )
+        lines.append(f"{_relative_time(snap.timestamp, now)}  {objects}")
     lines.append("--- End of History ---")
     return "\n".join(lines)
 
@@ -93,26 +108,29 @@ def _format_world_block(world_model: WorldModel) -> str:
     return f"Detected Objects:\n{objects_summary}"
 
 
-def format_world_context(
+def build_context(
     robot_state: RobotState,
     world_model: WorldModel,
-    history: list[RobotState] | None = None,
+    robot_state_history: list[RobotState],
+    world_model_history: list[WorldModel],
+    now: float,
 ) -> str:
     """
-    Format current robot state and world model into a context string for the LLM.
+    Format the current robot state, world model and their histories into the LLM context.
 
     Args:
         robot_state: Current robot state snapshot.
-        world_model: Current world observation snapshot.
-        history: Optional list of past robot state snapshots for temporal context.
+        world_model: Current world model snapshot.
+        robot_state_history: Past robot-state snapshots, oldest first; may be empty.
+        world_model_history: Past world-model snapshots, oldest first; may be empty.
+        now: Wall-clock time (seconds) the history rows are made relative to.
 
     Returns:
-        Formatted context string combining robot state, world, and optional memory blocks.
+        The robot-state and objects blocks, followed by a block per non-empty history.
     """
-    robot_state_block = _format_robot_state_block(robot_state)
-    world_block = _format_world_block(world_model)
-    context = f"{robot_state_block}\n\n{world_block}"
-    if history:
-        memory = _format_memory_block(history)
-        return f"{context}\n\n{memory}"
-    return context
+    blocks = [_format_robot_state_block(robot_state), _format_world_block(world_model)]
+    if robot_state_history:
+        blocks.append(_format_robot_state_history(robot_state_history, now))
+    if world_model_history:
+        blocks.append(_format_world_model_history(world_model_history, now))
+    return "\n\n".join(blocks)

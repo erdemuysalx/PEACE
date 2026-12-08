@@ -36,11 +36,15 @@ class PeaceSettings(BaseSettings):
     )
     agent_enable_memory: bool = Field(
         default=True,
-        description="Include world model history in LLM prompt for temporal context",
+        description="Include the robot-state and world-model histories in the LLM context",
     )
     agent_memory_window: int = Field(
         default=6,
-        description="Number of past world model snapshots to include in LLM prompt",
+        description="Number of snapshots kept per history (robot state, world model)",
+    )
+    agent_memory_interval: float = Field(
+        default=5.0,
+        description="Seconds between robot-state history snapshots",
     )
 
     # Ollama Configuration
@@ -188,12 +192,6 @@ class PeaceSettings(BaseSettings):
     debug_output_dir: str = Field(
         default="./debug_images",
         description="Directory to write annotated debug images (created automatically)",
-    )
-
-    # Language Node Runtime Parameters
-    language_context_window: int = Field(
-        default=10,
-        description="Number of world model snapshots to maintain in context window",
     )
 
     # Memory Node Runtime Parameters
