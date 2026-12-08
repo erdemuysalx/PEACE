@@ -191,7 +191,7 @@ class AgentNode(Node):
         )
 
     def _scene_cb(self, msg: String) -> None:
-        """Parse a SceneDescription from the perception node and update the world model's objects."""
+        """Parse a SceneDescription from the Perception node and update the world model objects."""
         try:
             data = json.loads(msg.data)
             objects = []
