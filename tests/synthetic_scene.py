@@ -10,6 +10,7 @@ WIDTH, HEIGHT = 640, 480
 FOCAL = 200.0
 DEPTH_M = 10.0
 POSE = Pose(x=1.0, y=2.0, z=5.0, heading=math.pi / 2)
+CAPTURE_TIME = 1_700_000_000.0
 
 # The dog is below the default 0.5 threshold and sits mid-list so dropping it renumbers ids.
 OBJECTS = [

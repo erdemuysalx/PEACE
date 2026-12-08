@@ -39,6 +39,7 @@ def test_rejects_unknown_detector(tmp_path):
         "VISION_MODEL=llava:13b",
         "LANGUAGE_MAX_DETECTIONS=10",
         "TOPIC_LIDAR_SCAN=/lidar/scan",
+        "VISION_INFERENCE_RATE=0.2",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):

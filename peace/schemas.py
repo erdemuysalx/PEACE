@@ -45,8 +45,9 @@ class Pose(BaseModel):
 
 
 class SceneDescription(BaseModel):
-    """Vision node output for one frame: localized objects, camera position, resolution."""
+    """Perception node output for one frame: capture time, objects, camera position, resolution."""
 
+    timestamp: float = Field(..., description="Wall-clock time the frame was captured (seconds)")
     summary: str = Field(..., description="Concise scene description")
     objects: list[LocalizedObject] = Field(..., description="Localized objects in the frame")
     camera_pos: Optional[list[float]] = Field(
@@ -60,7 +61,7 @@ class WorldModel(BaseModel):
     """World model — environment observations."""
 
     objects: list[dict] = Field(
-        default_factory=list, description="Latest localized objects from the vision node"
+        default_factory=list, description="Latest localized objects from the perception node"
     )
 
 

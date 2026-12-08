@@ -23,7 +23,7 @@ from peace.perception.pipeline import PerceptionPipeline
 from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import SceneDescription
 from peace.system_prompts import get_vlm_detector_prompt
-from tests.synthetic_scene import DEPTH_M, FOCAL, HEIGHT, POSE, WIDTH, frames
+from tests.synthetic_scene import CAPTURE_TIME, DEPTH_M, FOCAL, HEIGHT, POSE, WIDTH, frames
 
 THRESHOLD = 0.5
 
@@ -178,7 +178,7 @@ def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> Scene
         fx=FOCAL, fy=FOCAL, cx=width / 2, cy=height / 2, width=width, height=height
     )
     pipeline = PerceptionPipeline(detector, depth_service, confidence_threshold=THRESHOLD)
-    return pipeline.describe_scene(color, depth, POSE)
+    return pipeline.describe_scene(color, depth, POSE, CAPTURE_TIME)
 
 
 @pytest.fixture

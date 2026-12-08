@@ -1,4 +1,4 @@
-"""Vision node — thin ROS 2 wrapper around PerceptionPipeline."""
+"""Perception node — thin ROS 2 wrapper around PerceptionPipeline."""
 
 import concurrent.futures
 import math
@@ -33,7 +33,7 @@ _DEFAULT_WIDTH = 1920
 _DEFAULT_HEIGHT = 1080
 
 
-class VisionNode(Node):
+class PerceptionNode(Node):
     """
     Perception node that converts camera frames into localized objects.
 
@@ -44,10 +44,10 @@ class VisionNode(Node):
       - /mavros/local_position/odom — drone pose for ENU world-frame projection
 
     Publishes:
-      - /agent/vision/scene        — JSON-serialised SceneDescription with world positions
-      - /agent/vision/annotated_img — BGR image with bounding-box overlays
+      - /agent/perception/scene         — JSON-serialised SceneDescription with world positions
+      - /agent/perception/annotated_img — BGR image with bounding-box overlays
 
-    A periodic timer fires at vision_inference_rate Hz and submits one inference
+    A periodic timer fires at perception_inference_rate Hz and submits one inference
     job at a time to a single-worker thread pool, so slow detectors (VLM) never
     block ROS callbacks. Each job runs the PerceptionPipeline; the detector is
     chosen by settings.detector ("yolo" or "vlm") and must satisfy the Detector protocol.
@@ -55,7 +55,7 @@ class VisionNode(Node):
 
     def __init__(self, detector: Detector | None = None) -> None:
         """Set up the perception pipeline, camera/odometry subscribers, and publishers."""
-        super().__init__("vision_node")
+        super().__init__("perception_node")
         self.settings = get_settings()
 
         # ── Image states ─────────────────────────────────────────────────────
@@ -142,18 +142,18 @@ class VisionNode(Node):
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
-        self._scene_pub = self.create_publisher(String, "/agent/vision/scene", reliable_qos)
+        self._scene_pub = self.create_publisher(String, "/agent/perception/scene", reliable_qos)
         self._annotated_pub = self.create_publisher(
-            Image, "/agent/vision/annotated_img", best_effort_qos
+            Image, "/agent/perception/annotated_img", best_effort_qos
         )
 
         # Periodic inference timer
-        inference_period = 1.0 / self.settings.vision_inference_rate
+        inference_period = 1.0 / self.settings.perception_inference_rate
         self.create_timer(inference_period, self._inference_cb, callback_group=mutex_cb)
 
         self.get_logger().info(
-            f"Vision Node ready | detector={self.settings.detector} | "
-            f"rate={self.settings.vision_inference_rate}Hz | "
+            f"Perception Node ready | detector={self.settings.detector} | "
+            f"rate={self.settings.perception_inference_rate}Hz | "
             f"confidence_threshold={self.settings.detector_confidence_threshold}"
         )
 
@@ -269,17 +269,20 @@ class VisionNode(Node):
 
         with self._pose_lock:
             pose = self._pose
+        captured_at = time.time()
 
         self._inference_running = True
-        self._executor.submit(self._run_inference, color_img, depth_img, pose)
+        self._executor.submit(self._run_inference, color_img, depth_img, pose, captured_at)
 
     # ── Inference handling ────────────────────────────────────────────────────────
 
-    def _run_inference(self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose) -> None:
+    def _run_inference(
+        self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose, captured_at: float
+    ) -> None:
         """Run the perception pipeline and publish the scene and annotated image."""
         try:
             start = time.time()
-            scene = self._pipeline.describe_scene(color_img, depth_img, pose)
+            scene = self._pipeline.describe_scene(color_img, depth_img, pose, captured_at)
             objects = scene.objects
             valid = [o for o in objects if o.depth_valid]
 
@@ -350,9 +353,9 @@ class VisionNode(Node):
 
 
 def main(args=None) -> None:
-    """Initialise ROS2, spin the VisionNode, and shut down on exit."""
+    """Initialise ROS2, spin the PerceptionNode, and shut down on exit."""
     rclpy.init(args=args)
-    node = VisionNode()
+    node = PerceptionNode()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

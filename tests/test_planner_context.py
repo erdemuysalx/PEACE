@@ -12,6 +12,7 @@ def test_published_confidence_reaches_planner_context_as_percentage(ros_stubs):
     from peace.nodes.planner_executor import AgentNode
 
     scene = SceneDescription(
+        timestamp=0.0,
         summary="1 object(s) with valid depth",
         objects=[
             LocalizedObject(

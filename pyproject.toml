@@ -48,7 +48,7 @@ eval = [
 
 [project.scripts]
 peace-planner-executor = "peace.nodes.planner_executor:main"
-peace-vision = "peace.nodes.vision:main"
+peace-perception = "peace.nodes.perception:main"
 peace-cli = "peace.nodes.cli:main"
 
 [tool.setuptools.packages.find]

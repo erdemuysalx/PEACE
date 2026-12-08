@@ -152,10 +152,10 @@ class PeaceSettings(BaseSettings):
     # RUNTIME CONFIGURATION
     # These parameters control node behavior and can be overridden via environment variables
 
-    # Vision Node Runtime Parameters
-    vision_inference_rate: float = Field(
+    # Perception Node Runtime Parameters
+    perception_inference_rate: float = Field(
         default=0.2,
-        description="Vision inference rate in Hz (how often to run the detector)",
+        description="Perception inference rate in Hz (how often to run the detector)",
     )
     detector_confidence_threshold: float = Field(
         default=0.5,

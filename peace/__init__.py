@@ -6,7 +6,7 @@ __version__ = "0.2.0"
 
 __all__ = [
     # Nodes
-    "VisionNode",
+    "PerceptionNode",
     "AgentNode",
     # Schemas
     "Object",
@@ -35,9 +35,9 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazily import and return public symbols to avoid heavy top-level imports."""
-    if name == "VisionNode":
-        from peace.nodes.vision import VisionNode
-        return VisionNode
+    if name == "PerceptionNode":
+        from peace.nodes.perception import PerceptionNode
+        return PerceptionNode
     if name == "AgentNode":
         from peace.nodes.planner_executor import AgentNode
         return AgentNode

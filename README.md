@@ -110,11 +110,11 @@ ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557
 ### Launch agent nodes
 
 ```bash
-peace-vision
+peace-perception
 peace-planner-executor
 ```
 
-Starts the **Vision Node** and **Planner-Executor Node** in the background. Ctrl+C stops both cleanly.
+Starts the **Perception Node** and **Planner-Executor Node** in the background. Ctrl+C stops both cleanly.
 
 ### Send queries (interactive)
 
@@ -145,7 +145,7 @@ A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_d
 
 ```bash
 uv pip install -e '.[eval]'   # adds the optional `datasets` dependency
-peace-vision
+peace-perception
 peace-planner-executor
 python -m evaluation.run_dataset --limit 5
 ```

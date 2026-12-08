@@ -38,7 +38,7 @@ class AgentNode(Node):
 
     Subscribes to:
       - MAVROS state, odometry — forwarded to RobotStateAggregatorService
-      - /agent/vision/scene — SceneDescription (localized objects) from VisionNode
+      - /agent/perception/scene — SceneDescription (localized objects) from PerceptionNode
       - /agent/query             — natural-language mission queries from the CLI
 
     Publishes:
@@ -140,7 +140,7 @@ class AgentNode(Node):
         )
         self.create_subscription(
             String,
-            "/agent/vision/scene",
+            "/agent/perception/scene",
             self._scene_cb,
             reliable_qos,
             callback_group=reentrant_cb,
@@ -191,7 +191,7 @@ class AgentNode(Node):
         )
 
     def _scene_cb(self, msg: String) -> None:
-        """Parse a SceneDescription from the vision node and update the world model's objects."""
+        """Parse a SceneDescription from the perception node and update the world model's objects."""
         try:
             data = json.loads(msg.data)
             objects = []
