@@ -24,7 +24,7 @@ class MemoryNode(Node):
     Subscribes to:
       - MAVROS state             — flight mode, armed and connected flags
       - odometry                 — position, velocity and orientation
-      - /agent/perception/scene  — SceneDescription (localized objects) from PerceptionNode
+      - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
 
     The robot state is stamped when telemetry arrives; the world model carries the
     capture time of its scene description. The robot-state history is sampled every
@@ -79,7 +79,7 @@ class MemoryNode(Node):
         )
         self.create_subscription(
             String,
-            "/agent/perception/scene",
+            self.settings.topic_scene_description,
             self._scene_cb,
             reliable_qos,
             callback_group=reentrant_cb,

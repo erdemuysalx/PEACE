@@ -126,6 +126,22 @@ class PeaceSettings(BaseSettings):
         default="/camera/depth/image",
         description="Depth camera image topic",
     )
+    topic_scene_description: str = Field(
+        default="/agent/perception/scene",
+        description="Scene description topic (Perception node -> Memory node)",
+    )
+    topic_annotated_image: str = Field(
+        default="/agent/perception/annotated_img",
+        description="Annotated image topic published by the Perception node",
+    )
+    topic_query: str = Field(
+        default="/agent/query",
+        description="Mission query topic (CLI -> Agent node)",
+    )
+    topic_execution_status: str = Field(
+        default="/agent/execution_status",
+        description="Execution status topic (Agent node -> CLI)",
+    )
 
     # RUNTIME CONFIGURATION
     # These parameters control node behavior and can be overridden via environment variables

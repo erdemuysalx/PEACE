@@ -66,6 +66,18 @@ def test_subscribes_to_mavros_state_odometry_and_scene_descriptions(ros_stubs, m
     assert set(node.subscriptions) == {"/mavros/state", "/mavros/local_position/odom", _SCENE_TOPIC}
 
 
+def test_takes_scene_descriptions_from_the_configured_scene_topic(ros_stubs, monkeypatch):
+    node = _memory_node(monkeypatch, topic_scene_description="/x/scene")
+    scene = SceneDescription(
+        timestamp=7.0, summary="", objects=[_object(0, "person", [1.0, 2.0, 3.0])]
+    )
+
+    node.subscriptions["/x/scene"](SimpleNamespace(data=scene.model_dump_json()))
+
+    assert _SCENE_TOPIC not in node.subscriptions
+    assert node.get_world_model().timestamp == 7.0
+
+
 def test_scene_description_becomes_world_model_capped_at_memory_max_objects(ros_stubs, monkeypatch):
     node = _memory_node(monkeypatch, memory_max_objects=2)
     scene = SceneDescription(

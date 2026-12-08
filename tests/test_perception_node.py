@@ -10,10 +10,12 @@ from peace.schemas import SceneDescription
 from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
 
 
-def _perception_node(monkeypatch, detector):
+def _perception_node(monkeypatch, detector, **settings):
     from peace.nodes import perception
 
-    monkeypatch.setattr(perception, "get_settings", lambda: PeaceSettings(_env_file=None))
+    monkeypatch.setattr(
+        perception, "get_settings", lambda: PeaceSettings(_env_file=None, **settings)
+    )
     node = perception.PerceptionNode(detector=detector)
     camera_info = SimpleNamespace(
         k=[FOCAL, 0.0, WIDTH / 2, 0.0, FOCAL, HEIGHT / 2, 0.0, 0.0, 1.0],
@@ -45,6 +47,24 @@ def test_publishes_pipeline_scene_and_annotated_image(ros_stubs, monkeypatch, fa
     annotated = node._bridge.cv2_to_imgmsg.call_args.args[0]
     assert annotated.shape == color.shape
     assert not np.array_equal(annotated, color)
+
+
+def test_publishes_on_the_configured_scene_and_annotated_image_topics(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(
+        monkeypatch,
+        fake_detector(OBJECTS),
+        topic_scene_description="/x/scene",
+        topic_annotated_image="/x/image",
+    )
+    color, depth = frames()
+
+    node._run_inference(color, depth, POSE, CAPTURE_TIME)
+
+    assert set(node.publishers) == {"/x/scene", "/x/image"}
+    node.publishers["/x/scene"].publish.assert_called_once()
+    node.publishers["/x/image"].publish.assert_called_once()
 
 
 def test_detector_failure_publishes_nothing(ros_stubs, monkeypatch, fake_detector):

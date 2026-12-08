@@ -39,10 +39,10 @@ class AgentNode(Node):
     ROS driver for an Agent; contains no agentic logic.
 
     Subscribes to:
-      - /agent/query             — natural-language mission queries from the CLI
+      - TOPIC_QUERY — natural-language mission queries from the CLI
 
     Publishes:
-      - /agent/execution_status  — JSON-serialised ExecutionStatus for the CLI
+      - TOPIC_EXECUTION_STATUS — JSON-serialised ExecutionStatus for the CLI
 
     A query is dropped while a mission runs or when the language model is
     unavailable. Otherwise the node records the robot state and world model,
@@ -118,9 +118,15 @@ class AgentNode(Node):
         )
         reentrant_cb = ReentrantCallbackGroup()
         self.create_subscription(
-            String, "/agent/query", self._query_cb, reliable_qos, callback_group=reentrant_cb
+            String,
+            self.settings.topic_query,
+            self._query_cb,
+            reliable_qos,
+            callback_group=reentrant_cb,
         )
-        self._status_pub = self.create_publisher(String, "/agent/execution_status", reliable_qos)
+        self._status_pub = self.create_publisher(
+            String, self.settings.topic_execution_status, reliable_qos
+        )
         self.create_timer(_STATUS_POLL_PERIOD, self._poll_status, callback_group=reentrant_cb)
 
         self.get_logger().info(

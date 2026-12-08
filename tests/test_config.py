@@ -61,6 +61,28 @@ def test_memory_max_objects_is_read_from_the_env_file(tmp_path):
     assert _settings_from(tmp_path, ["MEMORY_MAX_OBJECTS=3"]).memory_max_objects == 3
 
 
+_AGENT_TOPICS = {
+    "topic_scene_description": "/agent/perception/scene",
+    "topic_annotated_image": "/agent/perception/annotated_img",
+    "topic_query": "/agent/query",
+    "topic_execution_status": "/agent/execution_status",
+}
+
+
+def test_agent_topics_default_to_the_agent_namespace():
+    settings = PeaceSettings(_env_file=None)
+
+    assert {name: getattr(settings, name) for name in _AGENT_TOPICS} == _AGENT_TOPICS
+
+
+def test_agent_topics_are_read_from_the_env_file(tmp_path):
+    settings = _settings_from(tmp_path, [f"{name.upper()}=/x/{name}" for name in _AGENT_TOPICS])
+
+    assert {name: getattr(settings, name) for name in _AGENT_TOPICS} == {
+        name: f"/x/{name}" for name in _AGENT_TOPICS
+    }
+
+
 def test_memory_interval_defaults_to_five_seconds_and_is_read_from_the_env_file(tmp_path):
     assert PeaceSettings(_env_file=None).agent_memory_interval == 5.0
     assert _settings_from(tmp_path, ["AGENT_MEMORY_INTERVAL=2.5"]).agent_memory_interval == 2.5

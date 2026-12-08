@@ -22,8 +22,6 @@ from peace.schemas import (
 from peace.system_prompts import build_context
 
 _QUERY_TOPIC = "/agent/query"
-_STATUS_TOPIC = "/agent/execution_status"
-_SCENE_TOPIC = "/agent/perception/scene"
 _TIMEOUT = 5.0
 
 
@@ -172,14 +170,14 @@ class _Harness:
         self.log_path = log_dir / "agent_log.csv"
 
     def query(self, data: str) -> None:
-        self.node.subscriptions[_QUERY_TOPIC](_String(data))
+        self.node.subscriptions[self.settings.topic_query](_String(data))
 
     def poll_status(self) -> None:
         (_, poll) = self.node.timers[0]
         poll()
 
     def statuses(self) -> list[dict]:
-        publisher = self.node.publishers[_STATUS_TOPIC]
+        publisher = self.node.publishers[self.settings.topic_execution_status]
         return [json.loads(c.args[0].data) for c in publisher.publish.call_args_list]
 
     def wait_until_terminal(self, count: int = 1) -> None:
@@ -206,7 +204,8 @@ class _Harness:
     def scene(self, capture_time: float, delivered_at: float, objects: list) -> None:
         self.clock.now = delivered_at
         description = SceneDescription(timestamp=capture_time, summary="", objects=objects)
-        self.memory.subscriptions[_SCENE_TOPIC](_String(description.model_dump_json()))
+        scene_cb = self.memory.subscriptions[self.settings.topic_scene_description]
+        scene_cb(_String(description.model_dump_json()))
 
 
 @pytest.fixture
@@ -428,6 +427,20 @@ def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harn
         "land",
     ]
     assert steps[0]["plan_id"] == steps[1]["plan_id"] != steps[2]["plan_id"] == steps[3]["plan_id"]
+
+
+def test_queries_and_statuses_use_the_configured_topics(harness):
+    h = harness(topic_query="/x/query", topic_execution_status="/x/status")
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = ["Landed"]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    assert set(h.node.subscriptions) == {"/x/query"}
+    assert set(h.node.publishers) == {"/x/status"}
+    assert [(s["state"], s["message"]) for s in h.statuses()] == [("completed", "Mission complete")]
+    assert h.tools.calls == [("land", {})]
 
 
 def test_failure_before_planning_publishes_failed_and_stops_safely(harness):

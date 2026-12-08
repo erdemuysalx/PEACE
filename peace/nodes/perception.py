@@ -44,8 +44,8 @@ class PerceptionNode(Node):
       - /mavros/local_position/odom — drone pose for ENU world-frame projection
 
     Publishes:
-      - /agent/perception/scene         — JSON-serialised SceneDescription with world positions
-      - /agent/perception/annotated_img — BGR image with bounding-box overlays
+      - TOPIC_SCENE_DESCRIPTION — JSON-serialised SceneDescription with world positions
+      - TOPIC_ANNOTATED_IMAGE   — BGR image with bounding-box overlays
 
     A periodic timer fires at perception_inference_rate Hz and submits one inference
     job at a time to a single-worker thread pool, so slow detectors (VLM) never
@@ -142,9 +142,11 @@ class PerceptionNode(Node):
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
-        self._scene_pub = self.create_publisher(String, "/agent/perception/scene", reliable_qos)
+        self._scene_pub = self.create_publisher(
+            String, self.settings.topic_scene_description, reliable_qos
+        )
         self._annotated_pub = self.create_publisher(
-            Image, "/agent/perception/annotated_img", best_effort_qos
+            Image, self.settings.topic_annotated_image, best_effort_qos
         )
 
         # Periodic inference timer
