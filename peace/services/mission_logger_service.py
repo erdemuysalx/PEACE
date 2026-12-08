@@ -107,13 +107,3 @@ class MissionLoggerService:
             if self._writer is not None:
                 self._writer.writerow(row)
                 self._file.flush()
-
-    def close(self) -> None:
-        """Flush and close the underlying file. Called on node shutdown."""
-        with self._lock:
-            if self._file is None:
-                return
-            self._file.flush()
-            self._file.close()
-            self._file = None
-            self._writer = None
