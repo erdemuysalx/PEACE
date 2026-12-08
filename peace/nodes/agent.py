@@ -1,10 +1,10 @@
 """
 Agent node — the ROS driver that runs an Agent on mission queries.
 
-The node wires the language model client, the Observation node and the tools into
-the agent, runs one mission at a time on a worker thread, publishes the
-mission's progress by polling the agent, and after every mission stops the
-robot safely and writes one CSV row.
+The node wires the language model client, the Observation node, the optional
+Memory and the tools into the agent, runs one mission at a time on a worker
+thread, publishes the mission's progress by polling the agent, and after every
+mission stops the robot safely and writes one CSV row.
 """
 
 import concurrent.futures

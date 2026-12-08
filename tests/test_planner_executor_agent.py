@@ -201,6 +201,8 @@ def test_histories_reach_plan_and_replan_prompts_only_with_a_memory(make_agent, 
         assert "pos=(80.0," not in prompt
         assert ("pos=(85.0," in prompt) is with_memory
         assert ("pos=(90.0," in prompt) is with_memory
+        # The live robot state (z=5.0) never appears as a history row.
+        assert "pos=(0.0,0.0,5.0)m" not in prompt
 
 
 def test_replan_depth_limit_ends_mission_as_failed(make_agent):

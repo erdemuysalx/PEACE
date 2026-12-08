@@ -22,8 +22,8 @@ class ObservationNode(Node):
     Thread-safe store of the live robot state and world model.
 
     Subscribes to:
-      - MAVROS state             — flight mode, armed and connected flags
-      - odometry                 — position, velocity and orientation
+      - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
+      - TOPIC_ODOM               — position, velocity and orientation
       - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
 
     The robot state is stamped when telemetry arrives; the world model carries the

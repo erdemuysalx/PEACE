@@ -38,10 +38,10 @@ class PerceptionNode(Node):
     Perception node that converts camera frames into localized objects.
 
     Subscribes to:
-      - /camera/color/image        — color frames, converted to BGR for detection
-      - /camera/depth/image        — depth frames for range estimation
-      - /camera/color/camera_info  — intrinsics for the pinhole projection model
-      - /mavros/local_position/odom — drone pose for ENU world-frame projection
+      - TOPIC_CAMERA_COLOR_IMAGE — color frames, converted to BGR for detection
+      - TOPIC_CAMERA_DEPTH_IMAGE — depth frames for range estimation
+      - TOPIC_CAMERA_INFO        — intrinsics for the pinhole projection model
+      - TOPIC_ODOM               — drone pose for ENU world-frame projection
 
     Publishes:
       - TOPIC_SCENE_DESCRIPTION — JSON-serialised SceneDescription with world positions
