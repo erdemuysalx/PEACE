@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
 from peace.exceptions import SafetyViolationError
+from peace.nodes.memory import MemoryNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 
 # Default timing/step constants for the generic primitives.
@@ -76,15 +77,13 @@ class RobotTools(ABC):
     def __init__(
         self,
         node,
-        ego_state_svc,
-        world_model_svc,
+        memory: MemoryNode,
         constraint_svc,
         settings,
     ) -> None:
-        """Inject ROS node and shared services. Subclasses extend with backend setup."""
+        """Inject the ROS node, the Memory node and shared services; subclasses add the backend."""
         self._node = node
-        self._ego_state_svc = ego_state_svc
-        self._world_model_svc = world_model_svc
+        self._memory = memory
         self._constraint_svc = constraint_svc
         self._settings = settings
 
@@ -123,11 +122,11 @@ class RobotTools(ABC):
         """Move forward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        yaw_rad = math.radians(ego.orientation_yaw)
+        state = self._memory.get_robot_state()
+        yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * dist
         dy = math.sin(yaw_rad) * dist
-        tx, ty, tz = ego.position_x + dx, ego.position_y + dy, ego.position_z
+        tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
         return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
                                           label=f"Moved forward {dist}m")
 
@@ -136,11 +135,11 @@ class RobotTools(ABC):
         """Move backward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        yaw_rad = math.radians(ego.orientation_yaw)
+        state = self._memory.get_robot_state()
+        yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * (-dist)
         dy = math.sin(yaw_rad) * (-dist)
-        tx, ty, tz = ego.position_x + dx, ego.position_y + dy, ego.position_z
+        tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
         return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
                                           label=f"Moved backward {dist}m")
 
@@ -149,11 +148,11 @@ class RobotTools(ABC):
         """Move left dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        yaw_rad = math.radians(ego.orientation_yaw)
+        state = self._memory.get_robot_state()
+        yaw_rad = math.radians(state.orientation_yaw)
         dx = -math.sin(yaw_rad) * dist
         dy = math.cos(yaw_rad) * dist
-        tx, ty, tz = ego.position_x + dx, ego.position_y + dy, ego.position_z
+        tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
         return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
                                           label=f"Moved left {dist}m")
 
@@ -162,11 +161,11 @@ class RobotTools(ABC):
         """Move right dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        yaw_rad = math.radians(ego.orientation_yaw)
+        state = self._memory.get_robot_state()
+        yaw_rad = math.radians(state.orientation_yaw)
         dx = math.sin(yaw_rad) * dist
         dy = -math.cos(yaw_rad) * dist
-        tx, ty, tz = ego.position_x + dx, ego.position_y + dy, ego.position_z
+        tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
         return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
                                           label=f"Moved right {dist}m")
 
@@ -175,9 +174,9 @@ class RobotTools(ABC):
         """Rotate by degrees relative to current heading (positive = counter-clockwise in ENU)."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        start_yaw_deg = ego.orientation_yaw
-        pos_x, pos_y, pos_z = ego.position_x, ego.position_y, ego.position_z
+        state = self._memory.get_robot_state()
+        start_yaw_deg = state.orientation_yaw
+        pos_x, pos_y, pos_z = state.position_x, state.position_y, state.position_z
 
         # Slice the rotation into intermediate setpoints no larger than ROTATE_STEP_DEG
         # so the low-level controller tracks smoothly instead of slewing in one jump.
@@ -189,8 +188,8 @@ class RobotTools(ABC):
             self._hold_position(pos_x, pos_y, pos_z, math.radians(yaw_deg))
             time.sleep(self.SCAN_SETTLE_TIME)
 
-        ego_after = self._ego_state_svc.get_ego_state()
-        return f"Rotated {degrees:+.0f}°. Yaw={ego_after.orientation_yaw:.0f}°"
+        state_after = self._memory.get_robot_state()
+        return f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°"
 
     @tool
     def waypoint(
@@ -204,10 +203,10 @@ class RobotTools(ABC):
         """Fly/drive to an absolute ENU position (z=None keeps the current altitude)."""
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
+        state = self._memory.get_robot_state()
         if z is None:
-            z = ego.position_z
-        yaw_rad = math.radians(yaw) if yaw is not None else math.radians(ego.orientation_yaw)
+            z = state.position_z
+        yaw_rad = math.radians(yaw) if yaw is not None else math.radians(state.orientation_yaw)
         return self._navigate_to_waypoint(x, y, z, yaw_rad, tolerance=tolerance,
                                           label=f"Moved to waypoint ({x:.1f},{y:.1f},{z:.1f})m")
 
@@ -225,15 +224,15 @@ class RobotTools(ABC):
             return error
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        objects = self._world_model_svc.get_world_model().objects
+        state = self._memory.get_robot_state()
+        objects = self._memory.get_world_model().objects
         target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
         if target is None:
             return f"ERROR: Object '{label}' not found or depth invalid"
 
         obj_x, obj_y = target["world_x"], target["world_y"]
-        alt = z if z is not None else ego.position_z
-        dx, dy = obj_x - ego.position_x, obj_y - ego.position_y
+        alt = z if z is not None else state.position_z
+        dx, dy = obj_x - state.position_x, obj_y - state.position_y
         dist = math.sqrt(dx * dx + dy * dy)
 
         if dist <= stop_distance:
@@ -243,8 +242,8 @@ class RobotTools(ABC):
             return f"Already within {stop_distance}m of '{label}'"
 
         scale = (dist - stop_distance) / dist
-        ap_x = ego.position_x + dx * scale
-        ap_y = ego.position_y + dy * scale
+        ap_x = state.position_x + dx * scale
+        ap_y = state.position_y + dy * scale
         approach_yaw = math.atan2(dy, dx)
 
         self._node.get_logger().info(
@@ -255,7 +254,7 @@ class RobotTools(ABC):
             label=f"Approached '{label}' to {stop_distance}m"
         )
 
-        objects_after = self._world_model_svc.get_world_model().objects
+        objects_after = self._memory.get_world_model().objects
         still_visible = any(o["label"] == label for o in objects_after)
         if still_visible:
             self._node.get_logger().info(f"'{label}' confirmed visible at approach position")
@@ -277,10 +276,10 @@ class RobotTools(ABC):
             return error
         if not self._settings.action_enable_control:
             return "Control disabled (ACTION_ENABLE_CONTROL=False)"
-        ego = self._ego_state_svc.get_ego_state()
-        hold_x = x if x is not None else ego.position_x
-        hold_y = y if y is not None else ego.position_y
-        hold_z = z if z is not None else ego.position_z
+        state = self._memory.get_robot_state()
+        hold_x = x if x is not None else state.position_x
+        hold_y = y if y is not None else state.position_y
+        hold_z = z if z is not None else state.position_z
         if x is not None or y is not None or z is not None:
             # A given position moves the robot, so it gets the same checks as waypoint.
             hold_z = self._constraint_svc.clamp_altitude(hold_z)
@@ -288,7 +287,7 @@ class RobotTools(ABC):
                 self._constraint_svc.validate_position(hold_x, hold_y, hold_z)
             except SafetyViolationError as e:
                 return f"ERROR: Safety violation — {e}"
-        start_yaw_deg = ego.orientation_yaw
+        start_yaw_deg = state.orientation_yaw
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
         self._node.get_logger().info(
@@ -305,7 +304,7 @@ class RobotTools(ABC):
             self._hold_position(hold_x, hold_y, hold_z, yaw_rad)
             time.sleep(self.SCAN_SETTLE_TIME)
 
-            objects = self._world_model_svc.get_world_model().objects
+            objects = self._memory.get_world_model().objects
             self._node.get_logger().info(
                 f"Localise step {i}/{self.LOCALIZE_STEPS}: yaw={yaw_deg:.1f}°, "
                 f"objects: {[o['label'] for o in objects]}"

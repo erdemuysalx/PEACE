@@ -14,6 +14,7 @@ _ROS_MODULES = (
     "rclpy",
     "rclpy.node",
     "rclpy.callback_groups",
+    "rclpy.executors",
     "rclpy.qos",
     "cv_bridge",
     "geometry_msgs",
@@ -71,26 +72,35 @@ class _StubModule(types.ModuleType):
 
 
 class StubNode:
-    """Stand-in for rclpy.node.Node that records created publishers."""
+    """Stand-in for rclpy.node.Node that records publishers, subscriptions and timers."""
 
     def __init__(self, node_name: str, *args, **kwargs) -> None:
         self.node_name = node_name
         self.publishers: dict[str, MagicMock] = {}
+        self.subscriptions: dict[str, Callable] = {}
+        self.timers: list[tuple[float, Callable]] = []
         self._logger = MagicMock(name="logger")
 
     def get_logger(self) -> MagicMock:
         return self._logger
 
-    def create_subscription(self, *args, **kwargs) -> MagicMock:
-        return MagicMock(name="subscription")
+    def create_subscription(
+        self, msg_type, topic: str, callback: Callable, *args, **kwargs
+    ) -> MagicMock:
+        self.subscriptions[topic] = callback
+        return MagicMock(name=f"subscription:{topic}")
 
     def create_publisher(self, msg_type, topic: str, *args, **kwargs) -> MagicMock:
         publisher = MagicMock(name=f"publisher:{topic}")
         self.publishers[topic] = publisher
         return publisher
 
-    def create_timer(self, *args, **kwargs) -> MagicMock:
+    def create_timer(self, period: float, callback: Callable, *args, **kwargs) -> MagicMock:
+        self.timers.append((period, callback))
         return MagicMock(name="timer")
+
+    def create_client(self, srv_type, name: str, *args, **kwargs) -> MagicMock:
+        return MagicMock(name=f"client:{name}")
 
     def destroy_node(self) -> None:
         pass

@@ -13,9 +13,8 @@ import uuid
 from typing import Optional
 
 import rclpy
-from mavros_msgs.msg import State
-from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
@@ -23,13 +22,12 @@ from std_msgs.msg import String
 from peace.core.config import get_settings
 from peace.exceptions import InferenceError
 from peace.llm import OllamaClient
+from peace.nodes.memory import MemoryNode
 from peace.platforms import UAVTools
 from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, format_world_context
 from peace.schemas import RobotState, ExecutionStatus, MissionPlan, ToolCall, WorldModel
 from peace.services.mission_logger_service import MissionLoggerService
-from peace.services.robot_state_service import RobotStateAggregatorService
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
-from peace.services.world_model_service import WorldModelAggregatorService
 
 
 class AgentNode(Node):
@@ -37,8 +35,6 @@ class AgentNode(Node):
     Mission planning and flight execution node using the planner-executor pattern.
 
     Subscribes to:
-      - MAVROS state, odometry — forwarded to RobotStateAggregatorService
-      - /agent/perception/scene — SceneDescription (localized objects) from PerceptionNode
       - /agent/query             — natural-language mission queries from the CLI
 
     Publishes:
@@ -49,14 +45,15 @@ class AgentNode(Node):
     with no LLM involvement. If a step fails and the replan budget allows,
     a new plan is generated for the remaining objectives (_replan_remaining).
 
-    Telemetry callbacks delegate immediately to the appropriate aggregator service
-    so no business logic lives inside ROS callbacks.
+    Robot state and world model are read from the Memory node, which owns the
+    telemetry and scene-description subscriptions.
     """
 
-    def __init__(self) -> None:
-        """Set up the LLM client, services, subscribers, publishers, and tools."""
+    def __init__(self, memory: MemoryNode) -> None:
+        """Set up the LLM client, services, subscriber, publisher, and tools."""
         super().__init__("agent_node")
         self.settings = get_settings()
+        self.memory = memory
 
         if not self.settings.action_enable_control:
             self.get_logger().warning(
@@ -66,7 +63,6 @@ class AgentNode(Node):
         # ── Execution state ──────────────────────────────────────────────────
         self._lock = threading.RLock()
         self._executing = False
-        self._prev_mode: Optional[str] = None
 
         # ── Worker pool for planner + executor) ──────────────────────────────
         self._worker_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
@@ -89,13 +85,6 @@ class AgentNode(Node):
             )
 
         # ── Services ─────────────────────────────────────────────────────────
-        self.ego_state_svc = RobotStateAggregatorService(
-            context_window=self.settings.language_context_window,
-        )
-        self.world_model_svc = WorldModelAggregatorService(
-            context_window=self.settings.language_context_window,
-            max_objects=self.settings.language_max_objects,
-        )
         self.constraint_svc = ConstraintEnforcementService(
             min_altitude=self.settings.action_min_altitude,
             max_altitude=self.settings.action_max_altitude,
@@ -113,38 +102,11 @@ class AgentNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        best_effort_qos = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            durability=DurabilityPolicy.VOLATILE,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=10,
-        )
 
         # ── Callback groups ──────────────────────────────────────────────────
         reentrant_cb = ReentrantCallbackGroup()
 
-        # ── Subscribers ───────────────────────────────────────────────────────
-        self.create_subscription(
-            State,
-            self.settings.topic_namespace + "/state",
-            self._state_cb,
-            best_effort_qos,
-            callback_group=reentrant_cb,
-        )
-        self.create_subscription(
-            Odometry,
-            self.settings.topic_odom,
-            self._odom_cb,
-            best_effort_qos,
-            callback_group=reentrant_cb,
-        )
-        self.create_subscription(
-            String,
-            "/agent/perception/scene",
-            self._scene_cb,
-            reliable_qos,
-            callback_group=reentrant_cb,
-        )
+        # ── Subscriber ────────────────────────────────────────────────────────
         self.create_subscription(
             String, "/agent/query", self._query_cb, reliable_qos, callback_group=reentrant_cb
         )
@@ -152,13 +114,8 @@ class AgentNode(Node):
         # ── Publisher ─────────────────────────────────────────────────────────
         self._status_pub = self.create_publisher(String, "/agent/execution_status", reliable_qos)
 
-        # Periodic status timer
-        self.create_timer(self.settings.action_status_timer_interval, self._status_timer_cb)
-
         # ── UAVTools (owns MAVROS publisher + service clients) ──────────────
-        self.tools = UAVTools(
-            self, self.ego_state_svc, self.world_model_svc, self.constraint_svc, self.settings
-        )
+        self.tools = UAVTools(self, self.memory, self.constraint_svc, self.settings)
 
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.language_model} | "
@@ -171,65 +128,6 @@ class AgentNode(Node):
         self.tools.stop_safely()
         self.mission_logger.close()
         super().destroy_node()
-
-    # ── Telemetry callbacks ───────────────────────────────────────────────────
-
-    def _state_cb(self, msg: State) -> None:
-        """Forward MAVROS State to UAVTools and RobotStateAggregatorService."""
-        self.tools.update_state(msg)
-        self.ego_state_svc.update_flight_mode(msg.mode, msg.armed, msg.connected)
-
-    def _odom_cb(self, msg: Odometry) -> None:
-        """Forward full odometry (pose + twist + orientation) to RobotStateAggregatorService."""
-        p = msg.pose.pose.position
-        q = msg.pose.pose.orientation
-        v = msg.twist.twist.linear
-        self.ego_state_svc.update_odom(
-            p.x, p.y, p.z,
-            v.x, v.y, v.z,
-            q.x, q.y, q.z, q.w,
-        )
-
-    def _scene_cb(self, msg: String) -> None:
-        """Parse a SceneDescription from the Perception node and update the world model objects."""
-        try:
-            data = json.loads(msg.data)
-            objects = []
-            for obj in data.get("objects", []):
-                world_pos = obj.get("world_pos", [0.0, 0.0, 0.0])
-                objects.append(
-                    {
-                        "id": obj.get("id", -1),
-                        "label": obj.get("label", "unknown"),
-                        "confidence": obj.get("confidence", 0.0),
-                        "world_x": world_pos[0] if len(world_pos) > 0 else 0.0,
-                        "world_y": world_pos[1] if len(world_pos) > 1 else 0.0,
-                        "world_z": world_pos[2] if len(world_pos) > 2 else 0.0,
-                        "depth_meters": obj.get("depth_meters", 0.0),
-                        "depth_valid": obj.get("depth_valid", False),
-                    }
-                )
-            self.world_model_svc.update_objects(objects)
-            self.get_logger().debug(
-                f"Objects updated: {len(objects)} objects — "
-                + ", ".join(
-                    f"{d['label']}(depth_valid={d['depth_valid']}, "
-                    f"pos=({d['world_x']:.1f},{d['world_y']:.1f}))"
-                    for d in objects
-                )
-            )
-        except Exception as e:
-            self.get_logger().error(f"Failed to parse scene description: {e}")
-
-    # ── Periodic status timer ─────────────────────────────────────────────────
-
-    def _status_timer_cb(self) -> None:
-        """Log a flight-mode change if the mode has changed since the last tick."""
-        ego = self.ego_state_svc.get_ego_state()
-        mode = ego.flight_mode or "UNKNOWN"
-        if mode != self._prev_mode:
-            self.get_logger().info(f"Mode: {self._prev_mode} -> {mode}")
-            self._prev_mode = mode
 
     # ── Query handling ────────────────────────────────────────────────────────
 
@@ -279,19 +177,19 @@ class AgentNode(Node):
         """Call the LLM to produce a MissionPlan, then hand off to _execute_plan."""
         metadata = metadata or {}
         mission_id = ""
-        ego_state = None
+        robot_state = None
         world_model = None
         started_at = time.time()
         model_name = self.settings.language_model
         try:
-            ego_state = self.ego_state_svc.get_ego_state()
-            world_model = self.world_model_svc.get_world_model()
-            ego_history = (
-                self.ego_state_svc.get_ego_state_history(self.settings.agent_memory_window)
+            robot_state = self.memory.get_robot_state()
+            world_model = self.memory.get_world_model()
+            robot_state_history = (
+                self.memory.get_robot_state_history(self.settings.agent_memory_window)
                 if self.settings.agent_enable_memory
                 else None
             )
-            context = format_world_context(ego_state, world_model, ego_history)
+            context = format_world_context(robot_state, world_model, robot_state_history)
             messages = [
                 {"role": "system", "content": LANGUAGE_SYSTEM_PROMPT},
                 {"role": "user", "content": f"{user_query}\n\n{context}"},
@@ -305,9 +203,9 @@ class AgentNode(Node):
             if not plan.steps:
                 self._publish_execution_status(mission_id, "failed", "LLM returned empty plan")
                 self.mission_logger.log_mission(
-                    mission_id, user_query, "", [], "failed", ego_state, world_model,
+                    mission_id, user_query, "", [], "failed", robot_state, world_model,
                     metadata=metadata,
-                    final_ego_state=self.ego_state_svc.get_ego_state(),
+                    final_robot_state=self.memory.get_robot_state(),
                     started_at=started_at, duration_s=time.time() - started_at,
                     replan_count=0, model=model_name,
                 )
@@ -328,16 +226,16 @@ class AgentNode(Node):
                 self._executing = True
                 self._inference_running = False
             self._worker_pool.submit(
-                self._execute_plan, plan, ego_state, world_model,
+                self._execute_plan, plan, robot_state, world_model,
                 0, metadata, started_at, model_name,
             )
         except InferenceError as e:
             self.get_logger().error(f"LLM inference failed: {e}")
             self._publish_execution_status("", "failed", str(e))
             self.mission_logger.log_mission(
-                mission_id, user_query, "", [], "failed", ego_state, world_model,
+                mission_id, user_query, "", [], "failed", robot_state, world_model,
                 metadata=metadata,
-                final_ego_state=self.ego_state_svc.get_ego_state(),
+                final_robot_state=self.memory.get_robot_state(),
                 started_at=started_at, duration_s=time.time() - started_at,
                 replan_count=0, model=model_name,
             )
@@ -347,9 +245,9 @@ class AgentNode(Node):
             self.get_logger().error(f"Query processing error: {type(e).__name__}: {e}")
             self._publish_execution_status("", "failed", str(e))
             self.mission_logger.log_mission(
-                mission_id, user_query, "", [], "failed", ego_state, world_model,
+                mission_id, user_query, "", [], "failed", robot_state, world_model,
                 metadata=metadata,
-                final_ego_state=self.ego_state_svc.get_ego_state(),
+                final_robot_state=self.memory.get_robot_state(),
                 started_at=started_at, duration_s=time.time() - started_at,
                 replan_count=0, model=model_name,
             )
@@ -361,7 +259,7 @@ class AgentNode(Node):
     def _execute_plan(
         self,
         plan: MissionPlan,
-        ego_state: RobotState,
+        robot_state: RobotState,
         world_model: WorldModel,
         replan_depth: int = 0,
         metadata: Optional[dict[str, str]] = None,
@@ -393,7 +291,7 @@ class AgentNode(Node):
                         if new_plan:
                             final_state = "replanning"
                             self._execute_plan(
-                                new_plan, ego_state, world_model, replan_depth + 1,
+                                new_plan, robot_state, world_model, replan_depth + 1,
                                 metadata, started_at, model_name,
                             )
                             return
@@ -410,12 +308,12 @@ class AgentNode(Node):
             # mission produces exactly one log entry. replan_depth doubles as the
             # replan_count for that mission.
             if final_state != "replanning":
-                final_ego = self.ego_state_svc.get_ego_state()
+                final_robot_state = self.memory.get_robot_state()
                 self.mission_logger.log_mission(
                     mission_id, plan.user_query or "", plan.reasoning,
-                    executed_steps, final_state, ego_state, world_model,
+                    executed_steps, final_state, robot_state, world_model,
                     metadata=metadata,
-                    final_ego_state=final_ego,
+                    final_robot_state=final_robot_state,
                     started_at=started_at,
                     duration_s=(time.time() - started_at) if started_at else 0.0,
                     replan_count=replan_depth, model=model_name,
@@ -435,9 +333,9 @@ class AgentNode(Node):
 
         Returns a new MissionPlan for the remaining objectives, or None on error.
         """
-        ego_state = self.ego_state_svc.get_ego_state()
-        world_model = self.world_model_svc.get_world_model()
-        context = format_world_context(ego_state, world_model)
+        robot_state = self.memory.get_robot_state()
+        world_model = self.memory.get_world_model()
+        context = format_world_context(robot_state, world_model)
 
         completed_summary = (
             "\n".join(f"  - {s.tool}({s.args}): {s.reasoning}" for s in completed)
@@ -515,15 +413,20 @@ class AgentNode(Node):
 
 
 def main(args=None) -> None:
-    """Initialise ROS2, spin the AgentNode, and shut down on exit."""
+    """Initialise ROS2, spin the AgentNode and MemoryNode in one executor, and shut down on exit."""
     rclpy.init(args=args)
-    node = AgentNode()
+    memory = MemoryNode()
+    node = AgentNode(memory)
+    executor = SingleThreadedExecutor()
+    executor.add_node(memory)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
+        memory.destroy_node()
         rclpy.shutdown()
 
 

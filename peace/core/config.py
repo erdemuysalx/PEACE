@@ -195,9 +195,11 @@ class PeaceSettings(BaseSettings):
         default=10,
         description="Number of world model snapshots to maintain in context window",
     )
-    language_max_objects: int = Field(
+
+    # Memory Node Runtime Parameters
+    memory_max_objects: int = Field(
         default=10,
-        description="Maximum number of localized objects to include in context",
+        description="Maximum number of localized objects kept in the world model",
     )
 
     # Action Node Runtime Parameters
@@ -228,10 +230,6 @@ class PeaceSettings(BaseSettings):
     action_setpoint_stream_rate: float = Field(
         default=10.0,
         description="Setpoint streaming rate in Hz (must be >= 2 for OFFBOARD mode)",
-    )
-    action_status_timer_interval: float = Field(
-        default=5.0,
-        description="Interval in seconds for periodic status updates",
     )
 
     # VALIDATORS & UTILITIES

@@ -43,9 +43,9 @@ def tools(ros_stubs):
         def __init__(self, objects: list[dict]) -> None:
             super().__init__(
                 node=MagicMock(name="node"),
-                ego_state_svc=SimpleNamespace(get_ego_state=RobotState),
-                world_model_svc=SimpleNamespace(
-                    get_world_model=lambda: WorldModel(objects=objects)
+                memory=SimpleNamespace(
+                    get_robot_state=RobotState,
+                    get_world_model=lambda: WorldModel(objects=objects),
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
                 settings=SimpleNamespace(action_enable_control=True),

@@ -40,8 +40,14 @@ def test_rejects_unknown_detector(tmp_path):
         "LANGUAGE_MAX_DETECTIONS=10",
         "TOPIC_LIDAR_SCAN=/lidar/scan",
         "VISION_INFERENCE_RATE=0.2",
+        "LANGUAGE_MAX_OBJECTS=10",
+        "ACTION_STATUS_TIMER_INTERVAL=5.0",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _settings_from(tmp_path, [line])
+
+
+def test_memory_max_objects_is_read_from_the_env_file(tmp_path):
+    assert _settings_from(tmp_path, ["MEMORY_MAX_OBJECTS=3"]).memory_max_objects == 3

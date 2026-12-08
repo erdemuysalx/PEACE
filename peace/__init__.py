@@ -8,6 +8,7 @@ __all__ = [
     # Nodes
     "PerceptionNode",
     "AgentNode",
+    "MemoryNode",
     # Schemas
     "Object",
     "LocalizedObject",
@@ -18,9 +19,6 @@ __all__ = [
     "ToolCall",
     "MissionPlan",
     "ExecutionStatus",
-    # Services
-    "RobotStateAggregatorService",
-    "WorldModelAggregatorService",
     # Configuration
     "get_settings",
     "PeaceSettings",
@@ -41,18 +39,14 @@ def __getattr__(name: str):
     if name == "AgentNode":
         from peace.nodes.planner_executor import AgentNode
         return AgentNode
+    if name == "MemoryNode":
+        from peace.nodes.memory import MemoryNode
+        return MemoryNode
 
     if name in {"Object", "LocalizedObject", "Pose", "SceneDescription", "RobotState", "WorldModel",
                 "ToolCall", "MissionPlan", "ExecutionStatus"}:
         import peace.schemas as _s
         return getattr(_s, name)
-
-    if name == "RobotStateAggregatorService":
-        from peace.services.robot_state_service import RobotStateAggregatorService
-        return RobotStateAggregatorService
-    if name == "WorldModelAggregatorService":
-        from peace.services.world_model_service import WorldModelAggregatorService
-        return WorldModelAggregatorService
 
     if name == "get_settings":
         from peace.core.config import get_settings
