@@ -17,6 +17,10 @@ class RobotError(PeaceError):
     """Raised when a MAVROS vehicle command fails."""
 
 
+class ToolInterrupted(PeaceError):
+    """Raised inside a running tool once its tool set was interrupted."""
+
+
 class ConfigurationError(PeaceError):
     """Raised when configuration is invalid or missing required values."""
 

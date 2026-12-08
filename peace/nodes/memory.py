@@ -188,12 +188,14 @@ class MemoryNode(Node):
 
     def get_robot_state_history(self, n: int) -> list[RobotState]:
         """Return the last n robot-state snapshots, oldest first."""
-        with self._lock:
-            history = list(self._robot_state_history)
-        return history[-n:] if n < len(history) else history
+        return self._last(self._robot_state_history, n)
 
     def get_world_model_history(self, n: int) -> list[WorldModel]:
         """Return the last n world-model snapshots, oldest first."""
+        return self._last(self._world_model_history, n)
+
+    def _last(self, history: deque, n: int) -> list:
+        """Copy the last n entries of a history under the lock."""
         with self._lock:
-            history = list(self._world_model_history)
-        return history[-n:] if n < len(history) else history
+            entries = list(history)
+        return entries[-n:] if n < len(entries) else entries

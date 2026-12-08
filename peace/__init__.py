@@ -9,6 +9,9 @@ __all__ = [
     "PerceptionNode",
     "AgentNode",
     "MemoryNode",
+    # Agents
+    "Agent",
+    "PlannerExecutorAgent",
     # Schemas
     "Object",
     "LocalizedObject",
@@ -18,6 +21,7 @@ __all__ = [
     "WorldModel",
     "ToolCall",
     "MissionPlan",
+    "Mission",
     "ExecutionStatus",
     # Configuration
     "get_settings",
@@ -37,14 +41,21 @@ def __getattr__(name: str):
         from peace.nodes.perception import PerceptionNode
         return PerceptionNode
     if name == "AgentNode":
-        from peace.nodes.planner_executor import AgentNode
+        from peace.nodes.agent import AgentNode
         return AgentNode
     if name == "MemoryNode":
         from peace.nodes.memory import MemoryNode
         return MemoryNode
 
+    if name == "Agent":
+        from peace.agent import Agent
+        return Agent
+    if name == "PlannerExecutorAgent":
+        from peace.agent import PlannerExecutorAgent
+        return PlannerExecutorAgent
+
     if name in {"Object", "LocalizedObject", "Pose", "SceneDescription", "RobotState", "WorldModel",
-                "ToolCall", "MissionPlan", "ExecutionStatus"}:
+                "ToolCall", "MissionPlan", "Mission", "ExecutionStatus"}:
         import peace.schemas as _s
         return getattr(_s, name)
 

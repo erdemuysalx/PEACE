@@ -1,39 +1,551 @@
-"""The Agent node only takes queries; the Memory node it is wired to owns the data subscriptions."""
+"""Seam 2: the Agent node wired to a real Memory node, a fake LLM and fake tools."""
 
+import csv
+import json
+import math
+import threading
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from peace.core.config import PeaceSettings
+from peace.exceptions import InferenceError
+from peace.schemas import (
+    TERMINAL_MISSION_STATES,
+    LocalizedObject,
+    RobotState,
+    SceneDescription,
+    WorldModel,
+)
+from peace.system_prompts import build_context
+
+_QUERY_TOPIC = "/agent/query"
+_STATUS_TOPIC = "/agent/execution_status"
+_SCENE_TOPIC = "/agent/perception/scene"
+_TIMEOUT = 5.0
 
 
-def _patch_settings_and_llm(monkeypatch):
-    from peace.nodes import memory, planner_executor
+class _String:
+    """Real stand-in for std_msgs String, so every published message keeps its own data."""
+
+    def __init__(self, data: str = "") -> None:
+        self.data = data
+
+
+class _FakeClock:
+    """Stand-in for the time module with a settable time()."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def time(self) -> float:
+        return self.now
+
+
+class _Gate:
+    """Blocks the call it wraps until released, and signals when the call has started."""
+
+    def __init__(self, result: str) -> None:
+        self.result = result
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self) -> str:
+        self.entered.set()
+        assert self.release.wait(_TIMEOUT)
+        return self.result
+
+
+class _FakeLlm:
+    """Language model returning queued responses (strings, errors, callables); records messages."""
+
+    def __init__(self) -> None:
+        self.is_ready = True
+        self.available_models: list[str] = []
+        self.responses: list = []
+        self.messages: list[list[dict]] = []
+
+    def chat(self, messages: list[dict], *, format=None, num_predict_override=None) -> str:
+        self.messages.append(messages)
+        response = self.responses.pop(0)
+        if callable(response):
+            response = response()
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class _FakeTools:
+    """Tool set returning queued results (strings or callables) and counting safety stops."""
+
+    def __init__(self, node, memory, constraint_svc, settings) -> None:
+        self.memory = memory
+        self.results: list = []
+        self.calls: list[tuple[str, dict]] = []
+        self.stops = 0
+
+    def execute(self, tool_name: str, arguments: dict) -> str:
+        self.calls.append((tool_name, arguments))
+        result = self.results.pop(0)
+        return result() if callable(result) else result
+
+    def stop_safely(self) -> None:
+        self.stops += 1
+
+    def interrupt(self) -> None:
+        pass
+
+    def clear_interrupt(self) -> None:
+        pass
+
+
+def _plan(*steps: tuple[str, dict], reasoning: str = "because") -> str:
+    return json.dumps(
+        {
+            "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
+            "reasoning": reasoning,
+            "safety_checks": [],
+        }
+    )
+
+
+def _object(label: str, x: float, y: float, confidence: float = 0.9) -> LocalizedObject:
+    return LocalizedObject(
+        id=0,
+        label=label,
+        bbox=[10, 10, 50, 50],
+        confidence=confidence,
+        depth_meters=12.0,
+        world_pos=[x, y, 0.0],
+        depth_valid=True,
+    )
+
+
+def _odometry(x: float, y: float, z: float, yaw_deg: float):
+    half_yaw = math.radians(yaw_deg) / 2.0
+    return SimpleNamespace(
+        pose=SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=y, z=z),
+                orientation=SimpleNamespace(
+                    x=0.0, y=0.0, z=math.sin(half_yaw), w=math.cos(half_yaw)
+                ),
+            )
+        ),
+        twist=SimpleNamespace(twist=SimpleNamespace(linear=SimpleNamespace(x=0.0, y=0.0, z=0.0))),
+    )
+
+
+def _wait_for(predicate) -> None:
+    deadline = time.time() + _TIMEOUT
+    while not predicate():
+        assert time.time() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+class _Harness:
+    """An Agent node and its Memory node, built with fakes at the LLM and tool boundaries."""
+
+    def __init__(self, ros_stubs, monkeypatch, log_dir, **settings) -> None:
+        ros_stubs["std_msgs.msg"].String = _String
+        from peace.agent import agent as agent_module
+        from peace.nodes import agent as agent_node
+        from peace.nodes import memory
+
+        self.settings = PeaceSettings(
+            _env_file=None, log_enable=True, log_output_dir=str(log_dir), **settings
+        )
+        self.llm = _FakeLlm()
+        self.clock = _FakeClock(100.0)
+        monkeypatch.setattr(memory, "get_settings", lambda: self.settings)
+        monkeypatch.setattr(agent_node, "get_settings", lambda: self.settings)
+        monkeypatch.setattr(agent_node, "OllamaClient", lambda **_: self.llm)
+        monkeypatch.setattr(agent_node, "UAVTools", _FakeTools)
+        monkeypatch.setattr(memory, "time", self.clock)
+        monkeypatch.setattr(agent_module, "time", self.clock)
+
+        self.memory = memory.MemoryNode()
+        self.node = agent_node.AgentNode(self.memory)
+        self.tools = self.node.tools
+        self.log_path = log_dir / "agent_log.csv"
+
+    def query(self, data: str) -> None:
+        self.node.subscriptions[_QUERY_TOPIC](_String(data))
+
+    def poll_status(self) -> None:
+        (_, poll) = self.node.timers[0]
+        poll()
+
+    def statuses(self) -> list[dict]:
+        publisher = self.node.publishers[_STATUS_TOPIC]
+        return [json.loads(c.args[0].data) for c in publisher.publish.call_args_list]
+
+    def wait_until_terminal(self, count: int = 1) -> None:
+        _wait_for(
+            lambda: sum(s["state"] in TERMINAL_MISSION_STATES for s in self.statuses()) >= count
+        )
+
+    def rows(self) -> list[dict]:
+        with open(self.log_path, newline="") as f:
+            return list(csv.DictReader(f))
+
+    def mavros_state(self, mode: str, armed: bool) -> None:
+        self.memory.subscriptions["/mavros/state"](
+            SimpleNamespace(mode=mode, armed=armed, connected=True)
+        )
+
+    def odometry(self, x: float, y: float, z: float, yaw_deg: float) -> None:
+        self.memory.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
+
+    def sample_robot_state(self) -> None:
+        (_, sample) = self.memory.timers[0]
+        sample()
+
+    def scene(self, capture_time: float, delivered_at: float, objects: list) -> None:
+        self.clock.now = delivered_at
+        description = SceneDescription(timestamp=capture_time, summary="", objects=objects)
+        self.memory.subscriptions[_SCENE_TOPIC](_String(description.model_dump_json()))
+
+
+@pytest.fixture
+def harness(ros_stubs, monkeypatch, tmp_path):
+    def make(**settings) -> _Harness:
+        return _Harness(ros_stubs, monkeypatch, tmp_path, **settings)
+
+    return make
+
+
+# ── Wiring ────────────────────────────────────────────────────────────────────
+
+
+def test_agent_node_subscribes_only_to_queries_and_hands_memory_to_agent_and_tools(
+    ros_stubs, monkeypatch
+):
+    from peace.agent import PlannerExecutorAgent
+    from peace.nodes import agent as agent_node
+    from peace.nodes import memory
 
     settings = PeaceSettings(_env_file=None, log_enable=False)
     monkeypatch.setattr(memory, "get_settings", lambda: settings)
-    monkeypatch.setattr(planner_executor, "get_settings", lambda: settings)
-    monkeypatch.setattr(planner_executor, "OllamaClient", MagicMock(name="OllamaClient"))
-    return memory, planner_executor
-
-
-def test_agent_node_subscribes_only_to_queries_and_hands_memory_to_tools(ros_stubs, monkeypatch):
-    memory, planner_executor = _patch_settings_and_llm(monkeypatch)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
     memory_node = memory.MemoryNode()
 
-    node = planner_executor.AgentNode(memory_node)
+    node = agent_node.AgentNode(memory_node)
 
-    assert set(node.subscriptions) == {"/agent/query"}
-    assert node.timers == []
+    assert set(node.subscriptions) == {_QUERY_TOPIC}
+    assert [period for period, _ in node.timers] == [0.1]
     assert node.tools._memory is memory_node
+    assert isinstance(node.agent, PlannerExecutorAgent)
 
 
 def test_main_spins_agent_and_memory_nodes_in_one_single_threaded_executor(ros_stubs, monkeypatch):
-    _, planner_executor = _patch_settings_and_llm(monkeypatch)
+    from peace.nodes import agent as agent_node
+    from peace.nodes import memory
+
+    settings = PeaceSettings(_env_file=None, log_enable=False)
+    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
     executor_cls = ros_stubs["rclpy.executors"].SingleThreadedExecutor
 
-    planner_executor.main()
+    agent_node.main()
 
     executor_cls.assert_called_once_with()
     executor = executor_cls.return_value
     added = [c.args[0] for c in executor.add_node.call_args_list]
     assert sorted(type(n).__name__ for n in added) == ["AgentNode", "MemoryNode"]
     executor.spin.assert_called_once_with()
+
+
+def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
+    ros_stubs, monkeypatch
+):
+    from peace.nodes import agent as agent_node
+    from peace.nodes import memory
+
+    settings = PeaceSettings(_env_file=None, log_enable=False)
+    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    calls: list[str] = []
+    monkeypatch.setattr(agent_node.AgentNode, "stop", lambda self: calls.append("stop"))
+    executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
+    executor.shutdown.side_effect = lambda *_: calls.append("executor.shutdown")
+    destroy = agent_node.AgentNode.destroy_node
+    monkeypatch.setattr(
+        agent_node.AgentNode,
+        "destroy_node",
+        lambda self: calls.append("destroy_node") or destroy(self),
+    )
+
+    agent_node.main()
+
+    assert calls == ["stop", "executor.shutdown", "destroy_node"]
+
+
+def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, monkeypatch):
+    from peace.nodes import agent as agent_node
+    from peace.nodes import memory
+
+    settings = PeaceSettings(_env_file=None, log_enable=False)
+    monkeypatch.setattr(memory, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    options = ros_stubs["rclpy.signals"].SignalHandlerOptions
+
+    agent_node.main()
+
+    ros_stubs["rclpy"].init.assert_called_once_with(
+        args=None, signal_handler_options=options.SIGTERM
+    )
+
+
+# ── Context the language model receives ───────────────────────────────────────
+
+
+def _context_after_flight(harness: _Harness) -> str:
+    """Feed a 30 s flight into the Memory node, send a query, return the LLM's context."""
+    harness.mavros_state("OFFBOARD", True)
+    harness.odometry(0.0, 0.0, 5.0, 90.0)
+    harness.sample_robot_state()
+    # Detector inference takes 3 s, so delivery lags capture.
+    harness.scene(105.0, 108.0, [_object("person", 3.1, 4.0), _object("car", 10.2, -1.0)])
+    harness.clock.now = 110.0
+    harness.odometry(1.0, 0.0, 5.0, 90.0)
+    harness.sample_robot_state()
+    harness.scene(110.0, 113.0, [])
+    harness.scene(115.0, 118.0, [_object("car", 3.0, 4.0, confidence=0.82)])
+    harness.clock.now = 130.0
+    harness.llm.responses = [_plan()]
+
+    harness.query("Fly to the car")
+    harness.wait_until_terminal()
+
+    ((_, user),) = harness.llm.messages
+    assert user["content"].startswith("Fly to the car\n\n")
+    return user["content"].removeprefix("Fly to the car\n\n")
+
+
+def test_context_shows_both_histories_world_model_rows_relative_to_capture(harness):
+    context = _context_after_flight(harness(agent_enable_memory=True))
+
+    assert context == (
+        "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
+        "Flight Mode: OFFBOARD, Armed: True\n"
+        "\n"
+        "Detected Objects:\n"
+        "1. car at (3.0m, 4.0m) - valid position, confidence=82%\n"
+        "\n"
+        "--- Robot State History (oldest → newest) ---\n"
+        "t-30s  pos=(0.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
+        "t-20s  pos=(1.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
+        "--- End of History ---\n"
+        "\n"
+        "--- World Model History (oldest → newest) ---\n"
+        "t-25s  person at (3.1m, 4.0m), car at (10.2m, -1.0m)\n"
+        "t-20s  No objects detected\n"
+        "t-15s  car at (3.0m, 4.0m)\n"
+        "--- End of History ---"
+    )
+
+
+def test_context_has_no_history_blocks_when_memory_is_disabled(harness):
+    context = _context_after_flight(harness(agent_enable_memory=False))
+
+    assert context == (
+        "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
+        "Flight Mode: OFFBOARD, Armed: True\n"
+        "\n"
+        "Detected Objects:\n"
+        "1. car at (3.0m, 4.0m) - valid position, confidence=82%"
+    )
+
+
+def test_relative_times_round_to_whole_seconds():
+    old = RobotState(timestamp=10.0)
+
+    context = build_context(RobotState(), WorldModel(), [old], [], now=17.6)
+
+    assert "t-8s  pos=" in context
+
+
+# ── Status, CSV row and safety stop ───────────────────────────────────────────
+
+
+def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harness):
+    h = harness(language_model="test-model", agent_max_replan_depth=2)
+    planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
+    replanned = _Gate("Found 'car'")
+
+    def land() -> str:
+        h.clock.now = 112.5
+        return "Landed"
+
+    h.llm.responses = [planning, _plan(("localize_object", {"label": "car"}), ("land", {}))]
+    h.tools.results = ["Takeoff complete", "ERROR: Object 'car' not found", replanned, land]
+
+    h.query(json.dumps({"query": "find the car", "metadata": {"prompt_id": "p1", "n": 3}}))
+    assert planning.entered.wait(_TIMEOUT)
+    h.poll_status()
+    h.poll_status()
+    planning.release.set()
+    assert replanned.entered.wait(_TIMEOUT)
+    h.poll_status()
+    replanned.release.set()
+    h.wait_until_terminal()
+    h.poll_status()
+
+    statuses = h.statuses()
+    assert [(s["state"], s["message"]) for s in statuses] == [
+        ("executing", "Planning mission"),
+        ("executing", "Step 1/2: localize_object"),
+        ("completed", "Mission complete"),
+    ]
+    assert statuses[0]["steps"] == []
+    assert statuses[1]["steps"] == ["localize_object(label=car)", "land"]
+    assert statuses[1]["current_waypoint_index"] == 1
+    assert statuses[1]["total_waypoints"] == 2
+    assert len({s["mission_id"] for s in statuses}) == 1
+    assert h.tools.stops == 1
+
+    (row,) = h.rows()
+    assert row["mission_id"] == statuses[0]["mission_id"]
+    assert row["query"] == "find the car"
+    assert json.loads(row["metadata_json"]) == {"prompt_id": "p1", "n": "3"}
+    assert row["final_state"] == "completed"
+    assert row["replan_count"] == "1"
+    assert row["model"] == "test-model"
+    assert row["started_at"] == "100.000000"
+    assert row["duration_s"] == "12.500"
+    steps = json.loads(row["steps_json"])
+    assert [s["tool"] for s in steps] == [
+        "takeoff",
+        "navigate_to_object",
+        "localize_object",
+        "land",
+    ]
+    assert steps[0]["plan_id"] == steps[1]["plan_id"] != steps[2]["plan_id"] == steps[3]["plan_id"]
+
+
+def test_failure_before_planning_publishes_failed_and_stops_safely(harness):
+    h = harness()
+    h.llm.responses = [InferenceError("Ollama chat failed: boom")]
+
+    h.query("plan fails")
+    h.wait_until_terminal()
+
+    (status,) = h.statuses()
+    assert (status["state"], status["message"]) == ("failed", "Ollama chat failed: boom")
+    assert status["mission_id"]
+    assert h.tools.stops == 1
+    (row,) = h.rows()
+    assert (row["final_state"], row["steps_json"]) == ("failed", "[]")
+
+
+def test_second_query_is_dropped_while_a_mission_runs(harness):
+    h = harness()
+    gate = _Gate("Landed")
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [gate]
+
+    h.query("land")
+    assert gate.entered.wait(_TIMEOUT)
+    h.query("take off")
+    gate.release.set()
+    h.wait_until_terminal()
+
+    assert len(h.llm.messages) == 1
+    assert h.tools.calls == [("land", {})]
+    h.node.get_logger().warning.assert_any_call(
+        "Query dropped — inference or execution already in progress"
+    )
+    assert len(h.rows()) == 1
+
+
+def test_query_is_dropped_when_the_llm_is_unavailable(harness):
+    h = harness()
+    h.llm.is_ready = False
+
+    h.query("land")
+
+    assert h.llm.messages == []
+    assert h.statuses() == []
+    h.node.get_logger().error.assert_any_call("LLM not available — check Ollama connection")
+
+
+def test_stop_mid_mission_interrupts_the_step_stops_safely_and_logs_aborted(harness):
+    h = harness()
+    gate = _Gate("Interrupted: 'takeoff' stopped before completion")
+    h.llm.responses = [_plan(("takeoff", {}), ("land", {}))]
+    h.tools.results = [gate, "Landed"]
+    h.tools.interrupt = gate.release.set
+
+    h.query("take off and land")
+    assert gate.entered.wait(_TIMEOUT)
+    h.node.stop()
+    h.node.destroy_node()
+
+    assert h.tools.calls == [("takeoff", {})]
+    assert h.tools.stops == 1
+    assert (h.statuses()[-1]["state"], h.statuses()[-1]["message"]) == (
+        "aborted",
+        "Mission aborted",
+    )
+    (row,) = h.rows()
+    assert row["final_state"] == "aborted"
+    assert [s["tool"] for s in json.loads(row["steps_json"])] == ["takeoff"]
+
+
+def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
+    h = harness()
+
+    def slow_plan() -> str:
+        time.sleep(0.3)
+        return _plan(("takeoff", {}), ("land", {}))
+
+    h.llm.responses = [slow_plan]
+    h.tools.results = ["Takeoff complete", "Landed"]
+    run = h.node.agent.run
+    release = threading.Event()
+
+    def delayed_run(query: str) -> None:
+        assert release.wait(_TIMEOUT)
+        run(query)
+
+    h.node.agent.run = delayed_run
+
+    h.query("take off and land")
+    stop = threading.Thread(target=h.node.stop)
+    stop.start()
+    time.sleep(0.15)
+    release.set()
+    stop.join(_TIMEOUT)
+
+    assert not stop.is_alive()
+    assert h.tools.calls == []
+    assert h.statuses()[-1]["state"] == "aborted"
+    assert h.rows()[0]["final_state"] == "aborted"
+
+
+def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):
+    h = harness()
+
+    def crash(query: str) -> None:
+        raise ValueError("agent bug")
+
+    h.node.agent.run = crash
+    h.query("land")
+    _wait_for(lambda: h.node.get_logger().error.called)
+    h.node.get_logger().error.assert_called_with("Mission run crashed: ValueError('agent bug')")
+    assert h.tools.stops == 1
+
+    del h.node.agent.run
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = ["Landed"]
+    h.query("land")
+    h.wait_until_terminal()
+
+    assert h.statuses()[-1]["state"] == "completed"

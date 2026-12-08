@@ -6,7 +6,7 @@ All models are serialized to JSON via model_dump_json() / model_validate_json()
 
 import time
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -105,13 +105,51 @@ class MissionPlan(BaseModel):
     timestamp: float = Field(
         default_factory=time.time, description="Plan creation timestamp (seconds)"
     )
-    mission_id: str = Field(
-        default_factory=lambda: str(uuid.uuid4()), description="Unique mission identifier"
+    plan_id: str = Field(
+        default_factory=lambda: str(uuid.uuid4()), description="Unique plan identifier"
     )
     steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
     reasoning: str = Field(..., description="Step-by-step thinking that led to this plan")
     user_query: Optional[str] = Field(default=None, description="Original user query")
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
+
+
+MissionState = Literal["planning", "executing", "completed", "failed", "aborted"]
+TERMINAL_MISSION_STATES: frozenset[MissionState] = frozenset({"completed", "failed", "aborted"})
+
+
+class ExecutedStep(BaseModel):
+    """One tool call the agent executed, with its result and the plan it came from."""
+
+    tool: str
+    args: dict = Field(default_factory=dict)
+    result: str
+    reasoning: str = ""
+    plan_id: str
+
+
+class Mission(BaseModel):
+    """One mission query from acceptance to a terminal state, across every replan."""
+
+    mission_id: str = Field(..., description="Fixed when the mission starts; kept across replans")
+    query: str
+    state: MissionState
+    message: str = ""
+    reasoning: str = Field(default="", description="Reasoning of the current plan")
+    plan_id: str = Field(default="", description="Id of the current plan")
+    planned_steps: list[str] = Field(
+        default_factory=list, description="Human-readable summaries of the current plan's steps"
+    )
+    current_step: int = Field(default=0, description="1-based index of the running step, 0 before")
+    total_steps: int = Field(default=0, description="Number of steps in the current plan")
+    executed_steps: list[ExecutedStep] = Field(
+        default_factory=list, description="Every executed step, across all plans"
+    )
+    replan_count: int = 0
+    started_at: float = Field(..., description="Wall-clock start time (seconds)")
+    ended_at: float | None = Field(
+        default=None, description="Wall-clock time the mission reached a terminal state"
+    )
 
 
 class ExecutionStatus(BaseModel):
@@ -130,5 +168,5 @@ class ExecutionStatus(BaseModel):
     reasoning: str = Field(default="", description="Planner reasoning for the current mission")
     steps: list[str] = Field(
         default_factory=list,
-        description="Human-readable summaries of every planned step (sent once when execution begins)",
+        description="Human-readable summaries of the current plan's steps",
     )

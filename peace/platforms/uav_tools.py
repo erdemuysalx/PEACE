@@ -1,5 +1,5 @@
 """
-UAVTools — UAV-specific tool set, MAVROS/PX4 actuation backend for the planner-executor.
+UAVTools — UAV-specific tool set, MAVROS/PX4 actuation backend for the agent.
 
 Inherits the generic motion primitives (forward/back/left/right/rotate/waypoint/
 navigate_to_object/localize_object) from RobotTools and provides:
@@ -135,7 +135,7 @@ class UAVTools(RobotTools):
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
         self._start_position_stream(state.position_x, state.position_y, target_z,
                                     math.radians(state.orientation_yaw))
-        time.sleep(_OFFBOARD_PRESTREAM_DELAY)
+        self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
         if not self._set_mode("OFFBOARD"):
             return "ERROR: Failed to switch to OFFBOARD mode for takeoff"
@@ -205,7 +205,7 @@ class UAVTools(RobotTools):
                     f"Landed at ({land_x:.1f},{land_y:.1f}), "
                     f"altitude={state_now.position_z:.2f}m"
                 )
-            time.sleep(0.2)
+            self._wait(0.2)
 
         state_final = self._memory.get_robot_state()
         return (
@@ -234,7 +234,7 @@ class UAVTools(RobotTools):
 
         self._start_position_stream(x, y, z, yaw_rad)
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
-        time.sleep(_OFFBOARD_PRESTREAM_DELAY)
+        self._wait(_OFFBOARD_PRESTREAM_DELAY)
         self._ensure_offboard_and_armed()
         arrived = self._wait_for_arrival(
             x, y, z, tolerance=tolerance, timeout=self._settings.action_command_timeout
@@ -252,7 +252,7 @@ class UAVTools(RobotTools):
         """Command a hold setpoint. Idempotently engages OFFBOARD on first call."""
         self._start_position_stream(x, y, z, yaw_rad)
         if self._memory.get_robot_state().flight_mode != "OFFBOARD":
-            time.sleep(_OFFBOARD_PRESTREAM_DELAY)
+            self._wait(_OFFBOARD_PRESTREAM_DELAY)
             self._set_mode("OFFBOARD")
 
     def stop_safely(self) -> None:
@@ -295,7 +295,7 @@ class UAVTools(RobotTools):
             )
             if dist <= tolerance and speed <= _ARRIVAL_MAX_SPEED:
                 return True
-            time.sleep(0.2)
+            self._wait(0.2)
         return False
 
     # ── Setpoint streaming ────────────────────────────────────────────────────

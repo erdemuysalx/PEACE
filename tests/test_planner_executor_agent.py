@@ -1,0 +1,424 @@
+"""Seam 1: the Agent contract, driven through PlannerExecutorAgent with fakes."""
+
+import json
+import threading
+
+import pytest
+
+from peace.exceptions import InferenceError
+from peace.schemas import RobotState, WorldModel
+
+_SYSTEM_PROMPT = "You are a test agent."
+_TIMEOUT = 5.0
+_INTERRUPTED = "Interrupted: 'takeoff' stopped before completion"
+
+
+def _plan(*steps: tuple[str, dict], reasoning: str = "because", plan_id: str = "") -> str:
+    return json.dumps(
+        {
+            "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
+            "reasoning": reasoning,
+            "safety_checks": [],
+            "plan_id": plan_id,
+        }
+    )
+
+
+class FakeLlm:
+    """Language model that returns queued plans, raises queued errors or runs queued callables."""
+
+    is_ready = True
+
+    def __init__(self, *responses) -> None:
+        self.responses = list(responses)
+        self.messages: list[list[dict]] = []
+
+    def chat(self, messages: list[dict], *, format=None, num_predict_override=None) -> str:
+        self.messages.append(messages)
+        response = self.responses.pop(0)
+        if callable(response):
+            response = response()
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def user_message(self, call: int) -> str:
+        return self.messages[call][1]["content"]
+
+
+class FakeMemory:
+    """Memory with a settable robot state, world model and histories."""
+
+    def __init__(self) -> None:
+        self.robot_state = RobotState(timestamp=100.0, position_z=5.0, flight_mode="OFFBOARD")
+        self.world_model = WorldModel(timestamp=100.0)
+        self.robot_state_history = [
+            RobotState(timestamp=t, position_x=t) for t in (80.0, 85.0, 90.0)
+        ]
+        self.world_model_history = [WorldModel(timestamp=90.0)]
+
+    def get_robot_state(self) -> RobotState:
+        return self.robot_state.model_copy()
+
+    def get_world_model(self) -> WorldModel:
+        return self.world_model.model_copy()
+
+    def get_robot_state_history(self, n: int) -> list[RobotState]:
+        return self.robot_state_history[-n:]
+
+    def get_world_model_history(self, n: int) -> list[WorldModel]:
+        return self.world_model_history[-n:]
+
+
+class FakeTools:
+    """Tool set that returns queued results; a result may be a callable run at execution time."""
+
+    def __init__(self, *results) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, dict]] = []
+        self.interrupted = False
+
+    def execute(self, tool_name: str, arguments: dict) -> str:
+        self.calls.append((tool_name, arguments))
+        result = self.results.pop(0)
+        if callable(result):
+            result = result()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def stop_safely(self) -> None:
+        raise AssertionError("the agent must never call stop_safely")
+
+    def interrupt(self) -> None:
+        self.interrupted = True
+
+    def clear_interrupt(self) -> None:
+        self.interrupted = False
+
+
+class Gate:
+    """Blocks a tool call until released, and signals when the call has started."""
+
+    def __init__(self, result: str) -> None:
+        self.result = result
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self) -> str:
+        self.entered.set()
+        assert self.release.wait(_TIMEOUT)
+        return self.result
+
+
+@pytest.fixture
+def make_agent(ros_stubs):
+    from peace.agent import PlannerExecutorAgent
+
+    def make(llm, tools, memory=None, enable_memory=False, memory_window=6, max_replan_depth=2):
+        return PlannerExecutorAgent(
+            llm=llm,
+            memory=memory or FakeMemory(),
+            tools=tools,
+            system_prompt=_SYSTEM_PROMPT,
+            enable_memory=enable_memory,
+            memory_window=memory_window,
+            max_replan_depth=max_replan_depth,
+        )
+
+    return make
+
+
+def _run_in_thread(agent, query: str) -> threading.Thread:
+    thread = threading.Thread(target=agent.run, args=(query,))
+    thread.start()
+    return thread
+
+
+def test_happy_path_completes_and_reports_executed_steps(make_agent):
+    llm = FakeLlm(_plan(("takeoff", {"height": 5.0}), ("land", {})))
+    tools = FakeTools("Takeoff complete", "Landed")
+    agent = make_agent(llm, tools)
+    assert agent.mission is None
+
+    agent.run("take off and land")
+
+    mission = agent.mission
+    assert mission.query == "take off and land"
+    assert mission.state == "completed"
+    assert mission.message == "Mission complete"
+    assert mission.reasoning == "because"
+    assert mission.planned_steps == ["takeoff(height=5.0)", "land"]
+    assert mission.total_steps == 2
+    assert mission.replan_count == 0
+    assert [(s.tool, s.args, s.result, s.reasoning) for s in mission.executed_steps] == [
+        ("takeoff", {"height": 5.0}, "Takeoff complete", "why takeoff"),
+        ("land", {}, "Landed", "why land"),
+    ]
+    assert mission.ended_at >= mission.started_at > 0
+    assert tools.calls == [("takeoff", {"height": 5.0}), ("land", {})]
+    ((system, user),) = llm.messages
+    assert system == {"role": "system", "content": _SYSTEM_PROMPT}
+    assert user["content"].startswith("take off and land\n\nPosition: (0.00m, 0.00m, 5.00m)")
+
+
+def test_replan_prompt_carries_memory_state_at_replan_time(make_agent):
+    memory = FakeMemory()
+
+    def fail_after_moving() -> str:
+        memory.robot_state = RobotState(timestamp=120.0, position_x=7.0, position_z=4.0)
+        return "ERROR: Object 'car' not found"
+
+    llm = FakeLlm(
+        _plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})),
+        _plan(("land", {})),
+    )
+    tools = FakeTools("Takeoff complete", fail_after_moving, "Landed")
+    agent = make_agent(llm, tools, memory=memory)
+
+    agent.run("fly to the car")
+
+    assert "Position: (0.00m, 0.00m, 5.00m)" in llm.user_message(0)
+    replan = llm.user_message(1)
+    assert replan.startswith("Original query: fly to the car\n\n")
+    assert "Failure reason: ERROR: Object 'car' not found" in replan
+    assert "Current world context:\nPosition: (7.00m, 0.00m, 4.00m)" in replan
+    assert agent.mission.state == "completed"
+
+
+@pytest.mark.parametrize("enable_memory", [True, False])
+def test_histories_reach_plan_and_replan_prompts_only_when_memory_is_enabled(
+    make_agent, enable_memory
+):
+    llm = FakeLlm(_plan(("forward", {"dist": 1.0})), _plan(("land", {})))
+    tools = FakeTools("Approach failed", "Landed")
+    agent = make_agent(llm, tools, enable_memory=enable_memory, memory_window=2)
+
+    agent.run("go forward")
+
+    for call in (0, 1):
+        prompt = llm.user_message(call)
+        assert ("--- Robot State History" in prompt) is enable_memory
+        assert ("--- World Model History" in prompt) is enable_memory
+        # The window keeps only the last two robot-state snapshots.
+        assert "pos=(80.0," not in prompt
+        assert ("pos=(85.0," in prompt) is enable_memory
+
+
+def test_replan_depth_limit_ends_mission_as_failed(make_agent):
+    llm = FakeLlm(*[_plan(("navigate_to_object", {"label": "dog"}))] * 2)
+    tools = FakeTools(*["Approach failed"] * 2)
+    agent = make_agent(llm, tools, max_replan_depth=1)
+
+    agent.run("go to the dog")
+
+    mission = agent.mission
+    assert mission.state == "failed"
+    assert mission.message == "Approach failed"
+    assert mission.replan_count == 1
+    assert len(llm.messages) == 2
+    assert len(mission.executed_steps) == 2
+
+
+def test_empty_plan_fails_without_running_tools(make_agent):
+    llm = FakeLlm(_plan())
+    tools = FakeTools()
+    agent = make_agent(llm, tools)
+
+    agent.run("do nothing")
+
+    assert agent.mission.state == "failed"
+    assert agent.mission.message == "LLM returned empty plan"
+    assert tools.calls == []
+
+
+def test_inference_error_fails_the_mission(make_agent):
+    llm = FakeLlm(InferenceError("Ollama chat failed: boom"))
+    agent = make_agent(llm, FakeTools())
+
+    agent.run("plan fails")
+
+    assert agent.mission.state == "failed"
+    assert agent.mission.message == "Ollama chat failed: boom"
+    assert agent.mission.ended_at is not None
+
+
+def test_tool_exception_fails_the_mission(make_agent):
+    llm = FakeLlm(_plan(("up", {"dist": 1.0})))
+    agent = make_agent(llm, FakeTools(RuntimeError("tool exploded")))
+
+    agent.run("go up")
+
+    assert agent.mission.state == "failed"
+    assert agent.mission.message == "tool exploded"
+
+
+def test_replans_accumulate_steps_keep_mission_id_and_get_new_plan_ids(make_agent):
+    seen: list[tuple[str, str]] = []
+
+    def record(result: str):
+        def step() -> str:
+            mission = agent.mission
+            seen.append((mission.mission_id, mission.plan_id))
+            return result
+
+        return step
+
+    llm = FakeLlm(
+        _plan(("takeoff", {}), ("navigate_to_object", {"label": "car"}), plan_id="llm-id"),
+        _plan(("localize_object", {"label": "car"}), ("land", {}), plan_id="llm-id"),
+    )
+    tools = FakeTools(
+        record("Takeoff complete"),
+        record("ERROR: not found"),
+        record("Found 'car'"),
+        record("Landed"),
+    )
+    agent = make_agent(llm, tools)
+
+    agent.run("find the car")
+
+    mission = agent.mission
+    assert mission.state == "completed"
+    assert mission.replan_count == 1
+    assert [s.tool for s in mission.executed_steps] == [
+        "takeoff",
+        "navigate_to_object",
+        "localize_object",
+        "land",
+    ]
+    assert {mission_id for mission_id, _ in seen} == {mission.mission_id}
+    first, second = seen[0][1], seen[2][1]
+    assert first != second
+    assert "llm-id" not in (first, second)
+    assert [s.plan_id for s in mission.executed_steps] == [first, first, second, second]
+    assert mission.plan_id == second
+    assert mission.planned_steps == ["localize_object(label=car)", "land"]
+
+
+def test_mission_is_readable_from_another_thread_during_run(make_agent):
+    gate = Gate("Takeoff complete")
+    llm = FakeLlm(_plan(("takeoff", {"height": 5.0}), ("land", {})))
+    agent = make_agent(llm, FakeTools(gate, "Landed"))
+
+    thread = _run_in_thread(agent, "take off and land")
+    assert gate.entered.wait(_TIMEOUT)
+    mission = agent.mission
+    gate.release.set()
+    thread.join(_TIMEOUT)
+
+    assert mission.state == "executing"
+    assert mission.message == "Step 1/2: takeoff"
+    assert mission.current_step == 1
+    assert mission.total_steps == 2
+    assert mission.ended_at is None
+    assert agent.mission.state == "completed"
+
+
+def _cancel_during_first_step(agent, tools: FakeTools, gate: Gate, query: str) -> None:
+    """Run the agent, cancel once the first step runs, and let the interrupt end that step."""
+    interrupt = tools.interrupt
+
+    def interrupt_and_release() -> None:
+        interrupt()
+        gate.release.set()
+
+    tools.interrupt = interrupt_and_release
+    thread = _run_in_thread(agent, query)
+    assert gate.entered.wait(_TIMEOUT)
+    agent.cancel()
+    thread.join(_TIMEOUT)
+    assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("step_result", [_INTERRUPTED, "ERROR: takeoff failed"])
+def test_cancel_interrupts_the_running_step_and_aborts_without_further_steps_or_replans(
+    make_agent, step_result
+):
+    gate = Gate(step_result)
+    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), _plan(("land", {})))
+    tools = FakeTools(gate, "Landed")
+    agent = make_agent(llm, tools)
+
+    _cancel_during_first_step(agent, tools, gate, "take off and land")
+
+    mission = agent.mission
+    assert mission.state == "aborted"
+    assert mission.message == "Mission aborted"
+    assert tools.calls == [("takeoff", {})]
+    assert len(llm.messages) == 1
+    assert [s.result for s in mission.executed_steps] == [step_result]
+
+
+def test_cancel_during_the_last_step_aborts_even_when_the_step_succeeds(make_agent):
+    gate = Gate("Landed")
+    tools = FakeTools(gate)
+    agent = make_agent(FakeLlm(_plan(("land", {}))), tools)
+
+    _cancel_during_first_step(agent, tools, gate, "land")
+
+    assert agent.mission.state == "aborted"
+
+
+def test_a_mission_after_an_aborted_one_runs_with_the_interrupt_cleared(make_agent):
+    gate = Gate(_INTERRUPTED)
+    llm = FakeLlm(_plan(("takeoff", {})), _plan(("land", {})))
+    tools = FakeTools(gate, "Landed")
+    agent = make_agent(llm, tools)
+    _cancel_during_first_step(agent, tools, gate, "take off")
+    assert tools.interrupted
+
+    agent.run("land")
+
+    assert not tools.interrupted
+    assert agent.mission.state == "completed"
+
+
+@pytest.mark.parametrize("call", ["plan", "replan"])
+def test_cancel_during_a_language_model_call_aborts_without_waiting_for_it(make_agent, call):
+    gate = Gate(_plan(("land", {})))
+    if call == "plan":
+        llm, tools = FakeLlm(gate), FakeTools()
+    else:
+        llm, tools = FakeLlm(_plan(("takeoff", {})), gate), FakeTools("ERROR: takeoff failed")
+    agent = make_agent(llm, tools)
+
+    thread = _run_in_thread(agent, "land")
+    assert gate.entered.wait(_TIMEOUT)
+    agent.cancel()
+    thread.join(1.0)
+    finished = not thread.is_alive()
+    gate.release.set()
+
+    assert finished
+    assert agent.mission.state == "aborted"
+    assert agent.mission.message == "Mission aborted"
+    assert [name for name, _ in tools.calls] == ([] if call == "plan" else ["takeoff"])
+
+
+def test_cancel_without_a_running_mission_does_nothing(make_agent):
+    llm = FakeLlm(_plan(("land", {})))
+    tools = FakeTools("Landed")
+    agent = make_agent(llm, tools)
+
+    agent.cancel()
+    assert not tools.interrupted
+    agent.run("land")
+
+    assert agent.mission.state == "completed"
+
+
+def test_second_run_while_a_mission_runs_raises(make_agent):
+    gate = Gate("Landed")
+    llm = FakeLlm(_plan(("land", {})))
+    agent = make_agent(llm, FakeTools(gate))
+
+    thread = _run_in_thread(agent, "land")
+    assert gate.entered.wait(_TIMEOUT)
+    with pytest.raises(RuntimeError):
+        agent.run("land again")
+    gate.release.set()
+    thread.join(_TIMEOUT)
+
+    assert agent.mission.query == "land"
+    assert agent.mission.state == "completed"

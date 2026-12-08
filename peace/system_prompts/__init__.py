@@ -26,7 +26,7 @@ def _load_with_vocabulary(name: str) -> str:
 
 
 VLM_DETECTOR_PROMPT = _load_with_vocabulary("vlm_detector.txt")
-LANGUAGE_SYSTEM_PROMPT = _load_with_vocabulary("language.txt")
+PLANNER_EXECUTOR_SYSTEM_PROMPT = _load_with_vocabulary("planner_executor.txt")
 
 
 # HELPER FUNCTIONS
@@ -96,7 +96,8 @@ def _format_world_model_history(history: list[WorldModel], now: float) -> str:
 def _format_robot_state_block(robot_state: RobotState) -> str:
     """Format the robot state (position, orientation, flight status) into a compact block."""
     return (
-        f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, {robot_state.position_z:.2f}m), "
+        f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, "
+        f"{robot_state.position_z:.2f}m), "
         f"Yaw={robot_state.orientation_yaw:.1f}°\n"
         f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, Armed: {robot_state.armed}"
     )

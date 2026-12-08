@@ -1,4 +1,4 @@
-"""Planner prompt carries the label vocabulary; object tools reject labels outside it."""
+"""Planner-executor prompt carries the label vocabulary; object tools reject labels outside it."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -7,7 +7,7 @@ import pytest
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import RobotState, WorldModel
-from peace.system_prompts import LANGUAGE_SYSTEM_PROMPT, _load
+from peace.system_prompts import PLANNER_EXECUTOR_SYSTEM_PROMPT, _load
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
 
@@ -18,17 +18,17 @@ def test_vocabulary_is_coco_80():
     assert {"person", "car", "bench", "traffic light", "fire hydrant"} <= set(LABEL_VOCABULARY)
 
 
-def test_planner_prompt_lists_every_label_and_the_synonym_instruction():
+def test_planner_executor_prompt_lists_every_label_and_the_synonym_instruction():
     for label in LABEL_VOCABULARY:
-        assert label in LANGUAGE_SYSTEM_PROMPT
-    assert "human -> person" in LANGUAGE_SYSTEM_PROMPT
-    assert "automobile -> car" in LANGUAGE_SYSTEM_PROMPT
+        assert label in PLANNER_EXECUTOR_SYSTEM_PROMPT
+    assert "human -> person" in PLANNER_EXECUTOR_SYSTEM_PROMPT
+    assert "automobile -> car" in PLANNER_EXECUTOR_SYSTEM_PROMPT
 
 
-def test_planner_prompt_only_fills_the_vocabulary_placeholder():
-    template = _load("language.txt")
+def test_planner_executor_prompt_only_fills_the_vocabulary_placeholder():
+    template = _load("planner_executor.txt")
     assert template.count("{label_vocabulary}") == 1
-    assert LANGUAGE_SYSTEM_PROMPT == template.replace(
+    assert PLANNER_EXECUTOR_SYSTEM_PROMPT == template.replace(
         "{label_vocabulary}", ", ".join(LABEL_VOCABULARY)
     )
 

@@ -16,6 +16,7 @@ _ROS_MODULES = (
     "rclpy.callback_groups",
     "rclpy.executors",
     "rclpy.qos",
+    "rclpy.signals",
     "cv_bridge",
     "geometry_msgs",
     "geometry_msgs.msg",
@@ -124,5 +125,5 @@ def ros_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, types.Modul
 
 def _evict_ros_dependent_modules() -> None:
     for name in list(sys.modules):
-        if name.startswith(("peace.nodes", "peace.platforms")):
+        if name.startswith(("peace.agent", "peace.nodes", "peace.platforms")):
             del sys.modules[name]

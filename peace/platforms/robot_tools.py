@@ -1,6 +1,6 @@
 """Generic RobotTools abstraction — the base contract every platform-specific tool set extends.
 
-Defines the platform-agnostic motion primitives the LLM planner can call
+Defines the platform-agnostic motion primitives an agent can call
 (forward/back/left/right/rotate/waypoint/navigate_to_object/localize_object) plus
 the @tool registry used by execute() to dispatch ToolCall steps. Subclasses
 (UAVTools, future MobileRobotTools, ...) implement the actuation backend by
@@ -10,11 +10,11 @@ providing _navigate_to_waypoint, _hold_position, and stop_safely.
 from __future__ import annotations
 
 import math
-import time
+import threading
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
-from peace.exceptions import SafetyViolationError
+from peace.exceptions import SafetyViolationError, ToolInterrupted
 from peace.nodes.memory import MemoryNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 
@@ -60,7 +60,7 @@ def _collect_tools(cls: type) -> dict[str, Callable]:
 
 
 class RobotTools(ABC):
-    """Abstract base for platform-specific tool sets exposed to the LLM planner.
+    """Abstract base for platform-specific tool sets exposed to an agent.
 
     Concrete subclasses (e.g. ``UAVTools``) own the actuation backend and
     register additional ``@tool`` methods for capabilities unique to their
@@ -86,6 +86,7 @@ class RobotTools(ABC):
         self._memory = memory
         self._constraint_svc = constraint_svc
         self._settings = settings
+        self._interrupted = threading.Event()
 
     def __init_subclass__(cls, **kwargs) -> None:
         """Merge inherited and freshly-decorated @tool methods into cls._tools."""
@@ -101,6 +102,8 @@ class RobotTools(ABC):
             return f"ERROR: Unknown tool '{tool_name}'"
         try:
             return fn(self, **arguments)
+        except ToolInterrupted:
+            return f"Interrupted: '{tool_name}' stopped before completion"
         except TypeError as e:
             return f"ERROR: Bad arguments for '{tool_name}': {e}"
         except Exception as e:
@@ -108,12 +111,27 @@ class RobotTools(ABC):
 
     @classmethod
     def tool_names(cls) -> list[str]:
-        """Names of every LLM-callable tool on this robot (including inherited).
-
-        TODO: drive ``peace/system_prompts/language.txt`` generation from this
-        registry so the prompt and the dispatch table stay in sync.
-        """
+        """Names of every LLM-callable tool on this robot (including inherited)."""
         return list(cls._tools.keys())
+
+    # ── Interruption ──────────────────────────────────────────────────────────
+
+    def interrupt(self) -> None:
+        """Make the running tool, and every later one, return "Interrupted" at its next wait."""
+        self._interrupted.set()
+
+    def clear_interrupt(self) -> None:
+        """Let tools run to completion again."""
+        self._interrupted.clear()
+
+    def _wait(self, seconds: float) -> None:
+        """Sleep for seconds inside a tool.
+
+        Raises:
+            ToolInterrupted: As soon as `interrupt` is called, or at once if it already was.
+        """
+        if self._interrupted.wait(seconds):
+            raise ToolInterrupted
 
     # ── Generic motion primitives (concrete; expressed via abstract hooks) ────
 
@@ -186,7 +204,7 @@ class RobotTools(ABC):
         for i in range(1, num_steps + 1):
             yaw_deg = start_yaw_deg + i * step_deg
             self._hold_position(pos_x, pos_y, pos_z, math.radians(yaw_deg))
-            time.sleep(self.SCAN_SETTLE_TIME)
+            self._wait(self.SCAN_SETTLE_TIME)
 
         state_after = self._memory.get_robot_state()
         return f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°"
@@ -302,7 +320,7 @@ class RobotTools(ABC):
             yaw_deg = start_yaw_deg + i * step_deg
             yaw_rad = math.radians(yaw_deg)
             self._hold_position(hold_x, hold_y, hold_z, yaw_rad)
-            time.sleep(self.SCAN_SETTLE_TIME)
+            self._wait(self.SCAN_SETTLE_TIME)
 
             objects = self._memory.get_world_model().objects
             self._node.get_logger().info(
@@ -321,7 +339,7 @@ class RobotTools(ABC):
                     f"rotating to bearing={bearing_deg:.1f}°"
                 )
                 self._hold_position(hold_x, hold_y, hold_z, bearing_rad)
-                time.sleep(self.SCAN_SETTLE_TIME)
+                self._wait(self.SCAN_SETTLE_TIME)
                 return f"Found '{label}' at yaw={bearing_deg:.1f}°"
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
