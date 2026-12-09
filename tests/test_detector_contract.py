@@ -7,7 +7,6 @@ coordinates of the frame; adding a detector means adding one factory.
 
 import json
 import logging
-import math
 import sys
 import types
 from collections.abc import Callable
@@ -23,7 +22,7 @@ from peace.perception.pipeline import PerceptionPipeline
 from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import SceneDescription
 from peace.system_prompts import get_vlm_detector_prompt
-from tests.synthetic_scene import CAPTURE_TIME, DEPTH_M, FOCAL, HEIGHT, POSE, WIDTH, frames
+from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, POSE, WIDTH, frames
 
 THRESHOLD = 0.5
 
@@ -218,10 +217,10 @@ def test_depth_projection_yields_expected_world_positions(contract_scene):
     # Tolerance absorbs a pixel of box quantisation (about 0.05 m at 10 m, focal 200 px).
     assert by_label["person"].depth_valid
     assert by_label["person"].world_pos == pytest.approx([1.0, 12.0, 5.0], abs=0.1)
-    # Car 45 degrees right of the optical axis (pixel offset == focal length).
-    offset = DEPTH_M / math.sqrt(2)
+    # Car 45 degrees right of the optical axis (pixel offset == focal length): depth is along
+    # the axis, so 10 m ahead (north) and 10 m to the right (east).
     assert by_label["car"].depth_valid
-    assert by_label["car"].world_pos == pytest.approx([1.0 - offset, 2.0 + offset, 5.0], abs=0.1)
+    assert by_label["car"].world_pos == pytest.approx([11.0, 12.0, 5.0], abs=0.1)
     assert not by_label["bench"].depth_valid
 
 

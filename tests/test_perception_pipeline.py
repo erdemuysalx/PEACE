@@ -1,6 +1,5 @@
 """PerceptionPipeline: (color frame, depth frame, pose) -> SceneDescription, without ROS."""
 
-import math
 import subprocess
 import sys
 
@@ -45,11 +44,11 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     assert person.depth_meters == pytest.approx(DEPTH_M)
     assert person.world_pos == pytest.approx([1.0, 12.0, 5.0])
 
-    # Car 45 degrees right of the axis (pixel offset == focal length).
+    # Car 45 degrees right of the axis (pixel offset == focal length): depth is along the
+    # optical axis, so 10 m ahead (north) and 10 m to the right (east).
     car = by_label["car"]
-    offset = DEPTH_M / math.sqrt(2)
     assert car.depth_valid
-    assert car.world_pos == pytest.approx([1.0 - offset, 2.0 + offset, 5.0])
+    assert car.world_pos == pytest.approx([11.0, 12.0, 5.0])
 
     # Bench: no depth return behind it.
     bench = by_label["bench"]

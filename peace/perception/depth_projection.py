@@ -87,8 +87,7 @@ class DepthProjectionService:
                 continue
 
             obj_depth = float(np.median(valid))
-            angle = self._pixel_to_angle(cx_px)
-            world_x, world_y = self._to_world(obj_depth, angle, pose)
+            world_x, world_y = self._to_world(obj_depth, cx_px, pose)
 
             result.append(
                 LocalizedObject(
@@ -103,14 +102,11 @@ class DepthProjectionService:
 
     # ── Internal geometry helpers ────────────────────────────────────────────
 
-    def _pixel_to_angle(self, pixel_x: int) -> float:
-        """Convert pixel x-coordinate to horizontal angle using pinhole model."""
-        return math.atan2(pixel_x - self.cx, self.fx)
-
-    def _to_world(self, depth: float, angle: float, pose: Pose) -> tuple[float, float]:
-        """Transform camera-frame depth + angle to world ENU coordinates."""
-        rel_x = depth * math.cos(angle)
-        rel_y = depth * math.sin(angle)
+    def _to_world(self, depth: float, pixel_x: int, pose: Pose) -> tuple[float, float]:
+        """Transform a depth (along the optical axis) at a pixel column to world ENU coordinates."""
+        rel_x = depth
+        # Body frame y points left, image x grows to the right.
+        rel_y = -depth * (pixel_x - self.cx) / self.fx
         world_x = pose.x + rel_x * math.cos(pose.heading) - rel_y * math.sin(pose.heading)
         world_y = pose.y + rel_x * math.sin(pose.heading) + rel_y * math.cos(pose.heading)
         return world_x, world_y
