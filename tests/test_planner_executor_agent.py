@@ -1,6 +1,7 @@
 """Seam 1: the Agent contract, driven through PlannerExecutorAgent with fakes."""
 
 import json
+import re
 import threading
 
 import pytest
@@ -33,9 +34,11 @@ class FakeLlm:
     def __init__(self, *responses) -> None:
         self.responses = list(responses)
         self.messages: list[list[dict]] = []
+        self.formats: list = []
 
     def chat(self, messages: list[dict], *, format=None, num_predict_override=None) -> str:
         self.messages.append(messages)
+        self.formats.append(format)
         response = self.responses.pop(0)
         if callable(response):
             response = response()
@@ -150,6 +153,24 @@ def test_happy_path_completes_and_reports_executed_steps(make_agent):
     ((system, user),) = llm.messages
     assert system == {"role": "system", "content": _SYSTEM_PROMPT}
     assert user["content"].startswith("take off and land\n\nPosition: (0.00m, 0.00m, 5.00m)")
+
+
+def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent):
+    from peace.system_prompts import PLANNER_EXECUTOR_SYSTEM_PROMPT
+
+    llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
+    agent = make_agent(llm, FakeTools("ERROR: Object 'car' not found", "Landed"))
+
+    agent.run("fly to the car")
+
+    assert agent.mission.replan_count == 1
+    # Ollama's grammar enforces schema key order; an example in another order makes the model loop.
+    examples = re.findall(r"```json\n(.*?)```", PLANNER_EXECUTOR_SYSTEM_PROMPT, re.DOTALL)
+    assert len(examples) == 2
+    for example in examples:
+        keys = re.findall(r'^  "(\w+)":', example, re.MULTILINE)
+        for plan_format in llm.formats:
+            assert list(plan_format["properties"]) == keys
 
 
 def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
