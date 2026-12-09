@@ -3,7 +3,8 @@
 import concurrent.futures
 import logging
 import threading
-import uuid
+
+from pydantic import BaseModel, Field
 
 from peace.agent.agent import Agent
 from peace.llm import LlmClient
@@ -17,6 +18,14 @@ logger = logging.getLogger(__name__)
 
 class _Cancelled(Exception):
     """Raised before a step or a language model call, or during the call, once cancelled."""
+
+
+class _PlanResponse(BaseModel):
+    """The language model's structured-output plan: only the fields it writes, in prompt order."""
+
+    reasoning: str = Field(..., description="Step-by-step thinking that led to this plan")
+    steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
+    safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
 class PlannerExecutorAgent(Agent):
@@ -154,18 +163,18 @@ class PlannerExecutorAgent(Agent):
         except Exception as e:
             logger.error(f"Replanning failed: {type(e).__name__}: {e}")
             return None
-        new_plan.user_query = new_plan.user_query or plan.user_query
+        new_plan.user_query = plan.user_query
         logger.info(f"[REPLAN REASONING] {new_plan.reasoning}")
         logger.info(f"Replanned mission: {len(new_plan.steps)} step(s)")
         return new_plan
 
     def _request_plan(self, user_message: str) -> MissionPlan:
-        """Ask the language model for a MissionPlan and stamp it with a fresh plan id.
+        """Ask the language model for a plan and wrap it in a MissionPlan with a fresh plan id.
 
         Raises:
             _Cancelled: Once `cancel` was called; an abandoned call ends in the background.
             InferenceError: If the language model call fails.
-            pydantic.ValidationError: If the answer is not a valid MissionPlan.
+            pydantic.ValidationError: If the answer is not a valid plan.
         """
         self._raise_if_cancelled()
         messages = [
@@ -177,7 +186,7 @@ class PlannerExecutorAgent(Agent):
         def call() -> None:
             try:
                 answer.set_result(
-                    self._llm.chat(messages=messages, format=MissionPlan.model_json_schema())
+                    self._llm.chat(messages=messages, format=_PlanResponse.model_json_schema())
                 )
             except Exception as e:
                 answer.set_exception(e)
@@ -189,9 +198,12 @@ class PlannerExecutorAgent(Agent):
                 break
             except concurrent.futures.TimeoutError:
                 self._raise_if_cancelled()
-        plan = MissionPlan.model_validate_json(raw)
-        plan.plan_id = str(uuid.uuid4())
-        return plan
+        response = _PlanResponse.model_validate_json(raw)
+        return MissionPlan(
+            steps=response.steps,
+            reasoning=response.reasoning,
+            safety_checks=response.safety_checks,
+        )
 
     def _raise_if_cancelled(self) -> None:
         """Raise _Cancelled once `cancel` was called."""
