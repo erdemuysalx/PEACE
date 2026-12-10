@@ -51,6 +51,10 @@ _DEPTH_CAMERA = CameraIntrinsics(
     height=_DEPTH_HEIGHT,
 )
 
+# Optical centre of both x500_depth camera sensors relative to the body origin, in metres
+# (forward, left, up): camera_link (0.12, 0.03, 0.242) plus the sensor pose inside it.
+_CAMERA_OFFSET = (0.132, 0.0, 0.261)
+
 
 class PerceptionNode(Node):
     """
@@ -83,7 +87,7 @@ class PerceptionNode(Node):
         self._img_lock = threading.Lock()
 
         # ── Pose state ───────────────────────────────────────────────────────
-        self._pose = Pose(x=0.0, y=0.0, z=0.0, heading=0.0)
+        self._pose = Pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, heading=0.0)
         self._pose_lock = threading.Lock()
 
         # ── Single-slot thread pool (one inference running at a time) ────────
@@ -105,6 +109,7 @@ class PerceptionNode(Node):
             height=_DEFAULT_HEIGHT,
             min_depth=self.settings.min_depth,
             max_depth=self.settings.max_depth,
+            camera_offset=_CAMERA_OFFSET,
         )
         self._pipeline = PerceptionPipeline(
             self._detector, self._depth_svc, self.settings.detector_confidence_threshold
@@ -263,13 +268,15 @@ class PerceptionNode(Node):
             self.get_logger().error(f"Depth image error: {e}")
 
     def _odom_cb(self, msg: Odometry) -> None:
-        """Cache the current drone pose for localizing objects."""
-        quat = msg.pose.pose.orientation
-        siny_cosp = 2.0 * (quat.w * quat.z + quat.x * quat.y)
-        cosy_cosp = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z)
+        """Cache the current drone pose (position and ZYX orientation) for localizing objects."""
+        q = msg.pose.pose.orientation
+        roll = math.atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+        # Clamped so rounding at +-90 deg pitch can't leave asin's domain.
+        pitch = math.asin(max(-1.0, min(1.0, 2.0 * (q.w * q.y - q.z * q.x))))
+        heading = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         position = msg.pose.pose.position
         pose = Pose(
-            x=position.x, y=position.y, z=position.z, heading=math.atan2(siny_cosp, cosy_cosp)
+            x=position.x, y=position.y, z=position.z, roll=roll, pitch=pitch, heading=heading
         )
         with self._pose_lock:
             self._pose = pose

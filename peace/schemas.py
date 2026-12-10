@@ -36,11 +36,18 @@ class LocalizedObject(Object):
 
 
 class Pose(BaseModel):
-    """Drone pose used to localize a frame: position in the local ENU frame and heading."""
+    """Drone pose used to localize a frame: position in the local ENU frame and orientation.
+
+    The ZYX orientation rotates the forward-left-up body frame into ENU: heading about up,
+    then pitch about the body's left axis (positive = nose down), then roll about its forward
+    axis (positive = right side down).
+    """
 
     x: float = Field(..., description="Position x in the local ENU frame (metres)")
     y: float = Field(..., description="Position y in the local ENU frame (metres)")
     z: float = Field(..., description="Position z in the local ENU frame (metres)")
+    roll: float = Field(..., description="Roll in radians")
+    pitch: float = Field(..., description="Pitch in radians")
     heading: float = Field(..., description="Yaw in radians")
 
 

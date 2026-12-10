@@ -65,13 +65,31 @@ def register_depth(
     return registered
 
 
+def _body_point_to_enu(point: np.ndarray, pose: Pose) -> list[float]:
+    """Map a forward-left-up body-frame point to the local ENU frame at `pose`.
+
+    The body frame is rotated by heading, then pitch, then roll, and offset by the position.
+    """
+    cr, sr = math.cos(pose.roll), math.sin(pose.roll)
+    cp, sp = math.cos(pose.pitch), math.sin(pose.pitch)
+    ch, sh = math.cos(pose.heading), math.sin(pose.heading)
+    rotation = np.array(
+        [
+            [ch * cp, ch * sp * sr - sh * cr, ch * sp * cr + sh * sr],
+            [sh * cp, sh * sp * sr + ch * cr, sh * sp * cr - ch * sr],
+            [-sp, cp * sr, cp * cr],
+        ]
+    )
+    return (np.array([pose.x, pose.y, pose.z]) + rotation @ point).tolist()
+
+
 class DepthProjectionService:
     """
     Localizes Objects from image space in the local ENU frame.
 
-    Uses the pinhole camera model and a depth image to calculate the distance
-    to each detected object, then transforms to the world (ENU) frame using
-    the drone's current pose.
+    Uses the pinhole camera model and a depth image to find the 3D point behind each box
+    centre, then transforms it to the world (ENU) frame using the camera's mount offset and
+    the drone's pose (position and full orientation).
     """
 
     def __init__(
@@ -84,8 +102,22 @@ class DepthProjectionService:
         height: int,
         min_depth: float = 0.1,
         max_depth: float = 100.0,
+        camera_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
-        """Store camera intrinsics and depth filtering parameters."""
+        """Store camera intrinsics, depth filtering parameters and the camera mount offset.
+
+        Args:
+            fx: Focal length along image x, in pixels.
+            fy: Focal length along image y, in pixels.
+            cx: Principal point x, in pixels.
+            cy: Principal point y, in pixels.
+            width: Image width, in pixels.
+            height: Image height, in pixels.
+            min_depth: Depths at or below this (metres) are ignored.
+            max_depth: Depths at or above this (metres) are ignored.
+            camera_offset: Camera optical centre relative to the body origin, in metres
+                (forward, left, up).
+        """
         self.fx = fx
         self.fy = fy
         self.cx = cx
@@ -94,6 +126,7 @@ class DepthProjectionService:
         self.height = height
         self.min_depth = min_depth
         self.max_depth = max_depth
+        self.camera_offset = np.array(camera_offset, dtype=float)
 
     def update_intrinsics(
         self, fx: float, fy: float, cx: float, cy: float, width: int, height: int
@@ -146,26 +179,31 @@ class DepthProjectionService:
                 continue
 
             obj_depth = float(np.median(valid))
-            world_x, world_y = self._to_world(obj_depth, cx_px, pose)
-
             result.append(
                 LocalizedObject(
                     **base,
                     depth_meters=obj_depth,
-                    world_pos=[world_x, world_y, pose.z],
+                    world_pos=self._to_world(obj_depth, cx_px, cy_px, pose),
                     depth_valid=True,
                 )
             )
 
         return result
 
+    def camera_position(self, pose: Pose) -> list[float]:
+        """Return the camera's optical centre [x, y, z] in the local ENU frame at `pose`."""
+        return _body_point_to_enu(self.camera_offset, pose)
+
     # ── Internal geometry helpers ────────────────────────────────────────────
 
-    def _to_world(self, depth: float, pixel_x: int, pose: Pose) -> tuple[float, float]:
-        """Transform a depth (along the optical axis) at a pixel column to world ENU coordinates."""
-        rel_x = depth
-        # Body frame y points left, image x grows to the right.
-        rel_y = -depth * (pixel_x - self.cx) / self.fx
-        world_x = pose.x + rel_x * math.cos(pose.heading) - rel_y * math.sin(pose.heading)
-        world_y = pose.y + rel_x * math.sin(pose.heading) + rel_y * math.cos(pose.heading)
-        return world_x, world_y
+    def _to_world(self, depth: float, pixel_x: int, pixel_y: int, pose: Pose) -> list[float]:
+        """Transform a depth (along the optical axis) at a pixel to world ENU coordinates."""
+        # Body left and up point against image x (right) and image y (down).
+        ray = np.array(
+            [
+                depth,
+                -depth * (pixel_x - self.cx) / self.fx,
+                -depth * (pixel_y - self.cy) / self.fy,
+            ]
+        )
+        return _body_point_to_enu(self.camera_offset + ray, pose)
