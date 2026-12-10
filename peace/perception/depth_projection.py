@@ -3,8 +3,66 @@
 import math
 
 import numpy as np
+from pydantic import BaseModel
 
 from peace.schemas import LocalizedObject, Object, Pose
+
+# Half the side of the square depth window sampled around a box centre (25x25 px).
+_DEPTH_WINDOW_HALF = 12
+
+
+class CameraIntrinsics(BaseModel):
+    """Pinhole intrinsics of a camera, in pixels, and its image size."""
+
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    width: int
+    height: int
+
+
+def register_depth(
+    depth_img: np.ndarray, depth_camera: CameraIntrinsics, color_camera: CameraIntrinsics
+) -> np.ndarray:
+    """Resample a depth frame into the colour camera's geometry.
+
+    Each colour pixel gets the depth pixel (nearest neighbour) on the same viewing ray. Assumes
+    co-located cameras with parallel optical axes, so planar depth values carry over unchanged.
+
+    Args:
+        depth_img: Depth frame in the depth camera's geometry, shape (depth height, depth width).
+        depth_camera: Intrinsics of the depth camera.
+        color_camera: Intrinsics of the colour camera.
+
+    Returns:
+        A float32 depth frame of shape (colour height, colour width); NaN where the colour
+        pixel's ray falls outside the depth frame.
+
+    Raises:
+        ValueError: If the depth frame's size differs from `depth_camera`'s.
+    """
+    if depth_img.shape[:2] != (depth_camera.height, depth_camera.width):
+        raise ValueError(
+            f"Depth frame is {depth_img.shape[1]}x{depth_img.shape[0]}, "
+            f"expected {depth_camera.width}x{depth_camera.height}"
+        )
+    cols = np.arange(color_camera.width)
+    rows = np.arange(color_camera.height)
+    depth_cols = np.floor(
+        (cols - color_camera.cx) / color_camera.fx * depth_camera.fx + depth_camera.cx + 0.5
+    ).astype(int)
+    depth_rows = np.floor(
+        (rows - color_camera.cy) / color_camera.fy * depth_camera.fy + depth_camera.cy + 0.5
+    ).astype(int)
+    in_cols = (depth_cols >= 0) & (depth_cols < depth_img.shape[1])
+    in_rows = (depth_rows >= 0) & (depth_rows < depth_img.shape[0])
+
+    registered = np.full((color_camera.height, color_camera.width), np.nan, dtype=np.float32)
+    registered[np.ix_(in_rows, in_cols)] = depth_img[
+        np.ix_(depth_rows[in_rows], depth_cols[in_cols])
+    ]
+    return registered
 
 
 class DepthProjectionService:
@@ -71,10 +129,11 @@ class DepthProjectionService:
             cx_px = (x1 + x2) // 2
             cy_px = (y1 + y2) // 2
 
-            # Sample a small patch around the bbox centre for robustness
+            # Median over a window centred on the box centre, for robustness to single pixels.
+            top, bottom = cy_px - _DEPTH_WINDOW_HALF, cy_px + _DEPTH_WINDOW_HALF + 1
+            left, right = cx_px - _DEPTH_WINDOW_HALF, cx_px + _DEPTH_WINDOW_HALF + 1
             patch = depth_img[
-                max(0, cy_px - 5) : min(self.height, cy_px + 20),
-                max(0, cx_px - 5) : min(self.width, cx_px + 20),
+                max(0, top) : min(self.height, bottom), max(0, left) : min(self.width, right)
             ]
             valid = patch[(patch > self.min_depth) & (patch < self.max_depth)]
 

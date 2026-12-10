@@ -1,13 +1,23 @@
 """PerceptionNode delegates inference to PerceptionPipeline and publishes its result."""
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.schemas import SceneDescription
-from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
+from peace.schemas import Object, SceneDescription
+from tests.synthetic_scene import (
+    CAPTURE_TIME,
+    DEPTH_M,
+    FOCAL,
+    HEIGHT,
+    OBJECTS,
+    POSE,
+    WIDTH,
+    frames,
+)
 
 
 def _perception_node(monkeypatch, detector, **settings):
@@ -96,6 +106,75 @@ class _DeferredWorkerPool:
     def run(self) -> None:
         fn, args = self.job
         fn(*args)
+
+
+def _odometry(x: float, y: float, z: float, heading: float) -> SimpleNamespace:
+    """A level odometry message at (x, y, z) with the given heading (yaw about up)."""
+    return SimpleNamespace(
+        pose=SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=y, z=z),
+                orientation=SimpleNamespace(
+                    x=0.0, y=0.0, z=math.sin(heading / 2), w=math.cos(heading / 2)
+                ),
+            )
+        )
+    )
+
+
+# Depth camera geometry from the x500_depth OakD-Lite SDF: 640x480, hfov 1.274 rad, square pixels.
+_DEPTH_FX = 320 / math.tan(1.274 / 2)
+
+
+def test_depth_frame_of_another_size_is_rejected_not_misregistered(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+
+    node._depth_img_cb(
+        SimpleNamespace(img=np.full((240, 320), DEPTH_M, dtype=np.float32), encoding="32FC1")
+    )
+
+    assert node._depth_img is None
+    error = node.get_logger().error.call_args.args[0]
+    assert "Depth frame is 320x240, expected 640x480" in error
+
+
+def test_depth_is_read_along_the_viewing_ray_of_each_colour_pixel(
+    ros_stubs, monkeypatch, fake_detector
+):
+    # Colour camera (camera_info): 640x480, f=200. Box centre (420, 300) looks along the
+    # normalized ray (0.5, 0.3), which the depth camera sees at pixel (320 + 0.5 f_d, 240 + 0.3 f_d)
+    # = (536.3, 369.8). Only that region holds the object's 6 m; the same pixel indices (420, 300)
+    # hold the 10 m background, so reading depth without registration gives 10 m.
+    off_axis = Object(id=0, label="person", bbox=[400, 280, 440, 320], confidence=0.9)
+    # Box centre (520, 240) looks along (1.0, 0.0), i.e. depth column 752, outside the depth frame.
+    out_of_view = Object(id=1, label="car", bbox=[500, 220, 540, 260], confidence=0.9)
+    node = _perception_node(monkeypatch, fake_detector([off_axis, out_of_view]))
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    color, _ = frames()
+    depth = np.full((480, 640), DEPTH_M, dtype=np.float32)
+    depth[340:400, 500:580] = 6.0
+    assert 340 <= 240 + 0.3 * _DEPTH_FX < 400 and 500 <= 320 + 0.5 * _DEPTH_FX < 580
+
+    node._color_img_cb(SimpleNamespace(img=color))
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    deferred.run()
+
+    published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
+    scene = SceneDescription.model_validate_json(published.data)
+    person, car = scene.objects
+    # 6 m ahead (north) and 6 * 100 / 200 = 3 m right (east) of the drone at (1, 2, 5).
+    assert person.depth_valid
+    assert person.depth_meters == pytest.approx(6.0)
+    assert person.world_pos == pytest.approx([4.0, 8.0, 5.0])
+    assert not car.depth_valid
+    assert car.depth_meters is None
+    assert car.world_pos == [0.0, 0.0, 0.0]
 
 
 def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(

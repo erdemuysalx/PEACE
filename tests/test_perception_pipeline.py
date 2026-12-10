@@ -62,6 +62,21 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     assert scene.img_res == [WIDTH, HEIGHT]
 
 
+def test_depth_is_sampled_symmetrically_around_the_box_centre(fake_detector):
+    color, depth = frames()
+    # Background 5 m further away, only below and right of the person's box centre (320, 240),
+    # inside the region a down-right-biased patch (rows/cols centre-5..centre+20) would cover.
+    depth[240:260, 320:340] = DEPTH_M + 5.0
+    person = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.9)
+
+    (localized,) = (
+        _pipeline(fake_detector([person])).describe_scene(color, depth, POSE, CAPTURE_TIME).objects
+    )
+
+    assert localized.depth_meters == pytest.approx(DEPTH_M)
+    assert localized.world_pos == pytest.approx([1.0, 12.0, 5.0])
+
+
 def test_sub_threshold_objects_are_dropped_and_ids_renumbered(fake_detector):
     color, depth = frames()
 
