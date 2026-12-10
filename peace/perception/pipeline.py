@@ -63,6 +63,6 @@ class PerceptionPipeline:
             timestamp=captured_at,
             summary=f"{num_valid} object(s) with valid depth",
             objects=localized,
-            camera_pos=[pose.x, pose.y, pose.z],
+            camera_pos=self._depth_service.camera_position(pose),
             img_res=[color_img.shape[1], color_img.shape[0]],
         )

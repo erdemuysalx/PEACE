@@ -1,13 +1,23 @@
 """PerceptionNode delegates inference to PerceptionPipeline and publishes its result."""
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.schemas import SceneDescription
-from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, OBJECTS, POSE, WIDTH, frames
+from peace.schemas import Object, SceneDescription
+from tests.synthetic_scene import (
+    CAPTURE_TIME,
+    DEPTH_M,
+    FOCAL,
+    HEIGHT,
+    OBJECTS,
+    POSE,
+    WIDTH,
+    frames,
+)
 
 
 def _perception_node(monkeypatch, detector, **settings):
@@ -96,6 +106,125 @@ class _DeferredWorkerPool:
     def run(self) -> None:
         fn, args = self.job
         fn(*args)
+
+
+def _odometry(
+    x: float, y: float, z: float, heading: float, roll: float = 0.0, pitch: float = 0.0
+) -> SimpleNamespace:
+    """An odometry message at (x, y, z) with the given ZYX orientation (heading about up)."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(heading / 2), math.sin(heading / 2)
+    return SimpleNamespace(
+        pose=SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=x, y=y, z=z),
+                orientation=SimpleNamespace(
+                    x=sr * cp * cy - cr * sp * sy,
+                    y=cr * sp * cy + sr * cp * sy,
+                    z=cr * cp * sy - sr * sp * cy,
+                    w=cr * cp * cy + sr * sp * sy,
+                ),
+            )
+        )
+    )
+
+
+# Depth camera geometry from the x500_depth OakD-Lite SDF: 640x480, hfov 1.274 rad, square pixels.
+_DEPTH_FX = 320 / math.tan(1.274 / 2)
+
+
+def test_depth_frame_of_another_size_is_rejected_not_misregistered(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+
+    node._depth_img_cb(
+        SimpleNamespace(img=np.full((240, 320), DEPTH_M, dtype=np.float32), encoding="32FC1")
+    )
+
+    assert node._depth_img is None
+    error = node.get_logger().error.call_args.args[0]
+    assert "Depth frame is 320x240, expected 640x480" in error
+
+
+def test_depth_is_read_along_the_viewing_ray_of_each_colour_pixel(
+    ros_stubs, monkeypatch, fake_detector
+):
+    # Colour camera (camera_info): 640x480, f=200. Box centre (420, 300) looks along the
+    # normalized ray (0.5, 0.3), which the depth camera sees at pixel (320 + 0.5 f_d, 240 + 0.3 f_d)
+    # = (536.3, 369.8). Only that region holds the object's 6 m; the same pixel indices (420, 300)
+    # hold the 10 m background, so reading depth without registration gives 10 m.
+    off_axis = Object(id=0, label="person", bbox=[400, 280, 440, 320], confidence=0.9)
+    # Box centre (520, 240) looks along (1.0, 0.0), i.e. depth column 752, outside the depth frame.
+    out_of_view = Object(id=1, label="car", bbox=[500, 220, 540, 260], confidence=0.9)
+    node = _perception_node(monkeypatch, fake_detector([off_axis, out_of_view]))
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    color, _ = frames()
+    depth = np.full((480, 640), DEPTH_M, dtype=np.float32)
+    depth[340:400, 500:580] = 6.0
+    assert 340 <= 240 + 0.3 * _DEPTH_FX < 400 and 500 <= 320 + 0.5 * _DEPTH_FX < 580
+
+    node._color_img_cb(SimpleNamespace(img=color))
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    deferred.run()
+
+    published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
+    scene = SceneDescription.model_validate_json(published.data)
+    person, car = scene.objects
+    # Camera ray (6, -3, -1.8) forward/left/up (row 300 is 60 px below the axis: 6 * 60 / 200)
+    # plus the x500_depth optical centre (0.132, 0, 0.261) = (6.132, -3, -1.539); heading north
+    # puts it 3 m east, 6.132 m north and 1.539 m below the drone at (1, 2, 5).
+    assert person.depth_valid
+    assert person.depth_meters == pytest.approx(6.0)
+    assert person.world_pos == pytest.approx([4.0, 8.132, 3.461])
+    assert not car.depth_valid
+    assert car.depth_meters is None
+    assert car.world_pos == [0.0, 0.0, 0.0]
+
+
+# The x500_depth optical centre (0.132, 0, 0.261) forward/left/up plus the person's 10 m on the
+# optical axis gives the body point (10.132, 0, 0.261). c = cos 30 = 0.8660, s = sin 30 = 0.5.
+@pytest.mark.parametrize(
+    ("roll", "pitch", "expected", "expected_camera"),
+    [
+        # Nose down: (f, u) -> (f c + u s, -f s + u c); person (8.905, -4.840), camera
+        # (0.245, 0.160); heading north.
+        (0.0, 30.0, [1.0, 10.905, 0.160], [1.0, 2.245, 5.160]),
+        # Right side down: (l, u) -> (l c - u s, l s + u c) = (-0.1305, 0.226) for both.
+        (30.0, 0.0, [1.1305, 12.132, 5.226], [1.1305, 2.132, 5.226]),
+    ],
+)
+def test_odometry_orientation_is_used_to_localize_objects(
+    ros_stubs, monkeypatch, fake_detector, roll, pitch, expected, expected_camera
+):
+    person = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.9)
+    node = _perception_node(monkeypatch, fake_detector([person]))
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    color, _ = frames()
+    depth = np.full((480, 640), DEPTH_M, dtype=np.float32)
+
+    node._color_img_cb(SimpleNamespace(img=color))
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    node._odom_cb(
+        _odometry(
+            POSE.x, POSE.y, POSE.z, POSE.heading, roll=math.radians(roll), pitch=math.radians(pitch)
+        )
+    )
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    deferred.run()
+
+    published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
+    scene = SceneDescription.model_validate_json(published.data)
+    (localized,) = scene.objects
+    assert localized.depth_meters == pytest.approx(DEPTH_M)
+    assert localized.world_pos == pytest.approx(expected, abs=1e-3)
+    assert scene.camera_pos == pytest.approx(expected_camera, abs=1e-3)
 
 
 def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
