@@ -23,12 +23,15 @@ from std_msgs.msg import Header
 
 from peace.exceptions import SafetyViolationError, RobotError
 from peace.nodes.observation import ObservationNode
-from peace.platforms.robot_tools import RobotTools, tool
+from peace.platforms.robot_tools import CONTROL_DISABLED, RobotTools, tool
+from peace.schemas import ToolResult
 
 # Setpoint streaming constants (PX4-specific)
 _STREAM_RATE: float = 10.0               # Hz
 _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode switch)
 _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
+_LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
+_LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
 
 
 class UAVTools(RobotTools):
@@ -36,9 +39,9 @@ class UAVTools(RobotTools):
     UAV tool set. Owns MAVROS infrastructure and exposes flight-specific tools
     on top of the generic RobotTools primitives.
 
-    Each tool method returns a descriptive string (success or failure reason).
+    Each tool method returns a ToolResult (ok flag plus success or failure message).
     When ACTION_ENABLE_CONTROL=False all control methods return immediately with
-    a descriptive message and never call any MAVROS service.
+    a successful dry-run message and never call any MAVROS service.
     """
 
     def __init__(self, node, observation: ObservationNode, constraint_svc, settings) -> None:
@@ -83,10 +86,10 @@ class UAVTools(RobotTools):
     # ── UAV-specific tools ────────────────────────────────────────────────────
 
     @tool
-    def up(self, dist: float = 0.5) -> str:
+    def up(self, dist: float = 0.5) -> ToolResult:
         """Move up dist metres."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z + dist
@@ -94,43 +97,42 @@ class UAVTools(RobotTools):
                                           tolerance=0.3, label=f"Moved up {dist}m")
 
     @tool
-    def down(self, dist: float = 0.5) -> str:
+    def down(self, dist: float = 0.5) -> ToolResult:
         """Move down dist metres."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
-        tz = max(self._settings.action_min_altitude, state.position_z - dist)
+        tz = state.position_z - dist
         return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
                                           tolerance=0.3, label=f"Moved down {dist}m")
 
     @tool
-    def arm(self) -> str:
+    def arm(self) -> ToolResult:
         """Arm the drone motors."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         if not self._set_arm(True):
-            return "ERROR: Arming failed"
-        return "Armed successfully"
+            return ToolResult(ok=False, message="ERROR: Arming failed")
+        return ToolResult(ok=True, message="Armed successfully")
 
     @tool
-    def disarm(self) -> str:
+    def disarm(self) -> ToolResult:
         """Disarm the drone motors."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         if not self._set_arm(False):
-            return "ERROR: Disarming failed"
-        return "Disarmed successfully"
+            return ToolResult(ok=False, message="ERROR: Disarming failed")
+        return ToolResult(ok=True, message="Disarmed successfully")
 
     @tool
-    def takeoff(self, height: float = 3.0) -> str:
-        """Arm the drone and climb to height metres."""
+    def takeoff(self, height: float = 3.0) -> ToolResult:
+        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
 
-        target_z = max(self._settings.action_min_altitude,
-                       min(self._settings.action_max_altitude, height))
+        target_z, clamp_note = self._clamp_altitude(height)
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
         self._start_position_stream(state.position_x, state.position_y, target_z,
@@ -138,31 +140,40 @@ class UAVTools(RobotTools):
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
         if not self._set_mode("OFFBOARD"):
-            return "ERROR: Failed to switch to OFFBOARD mode for takeoff"
+            return ToolResult(
+                ok=False, message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+            )
 
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
         # so the cached state.armed sampled before the OFFBOARD switch may be stale.
         state_pre_arm = self._observation.get_robot_state()
         if not state_pre_arm.armed:
             if not self._set_arm(True):
-                return "ERROR: Arming failed before takeoff"
+                self._hold_measured_position()
+                return ToolResult(ok=False, message="ERROR: Arming failed before takeoff")
 
         arrived = self._wait_for_arrival(
             state.position_x, state.position_y, target_z,
             tolerance=0.5,
             timeout=self._settings.action_command_timeout,
         )
-        state_after = self._observation.get_robot_state()
-        alt = state_after.position_z
+        if not arrived:
+            self._hold_measured_position()
+        alt = self._observation.get_robot_state().position_z
         if arrived:
-            return f"Takeoff complete. Altitude={alt:.1f}m"
-        return f"Takeoff timeout — current altitude={alt:.1f}m (target={target_z:.1f}m)"
+            parts = ["Takeoff complete", clamp_note, f"Altitude={alt:.1f}m"]
+        else:
+            parts = [
+                f"Takeoff timeout — current altitude={alt:.1f}m (target={target_z:.1f}m)",
+                clamp_note,
+            ]
+        return ToolResult(ok=arrived, message=". ".join(filter(None, parts)))
 
     @tool
-    def land(self, x: Optional[float] = None, y: Optional[float] = None) -> str:
+    def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
@@ -184,14 +195,13 @@ class UAVTools(RobotTools):
         self._stop_stream()
 
         if not self._set_mode("AUTO.LAND"):
-            return "ERROR: Failed to set AUTO.LAND mode"
+            return ToolResult(ok=False, message="ERROR: Failed to set AUTO.LAND mode")
 
-        # Touchdown timeout scales with altitude — PX4 default LAND descent rate is
-        # ~0.7 m/s, so a 28 m hover needs ~40 s before disarm. Add slack on top.
+        # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s before disarm.
         state_at_land = self._observation.get_robot_state()
         descent_budget = max(
             self._settings.action_command_timeout,
-            state_at_land.position_z / 0.7 + 10.0,
+            state_at_land.position_z / _LAND_DESCENT_RATE + _LAND_SLACK_S,
         )
         deadline = time.time() + descent_budget
 
@@ -201,16 +211,23 @@ class UAVTools(RobotTools):
         while time.time() < deadline:
             state_now = self._observation.get_robot_state()
             if not state_now.armed:
-                return (
-                    f"Landed at ({land_x:.1f},{land_y:.1f}), "
-                    f"altitude={state_now.position_z:.2f}m"
+                return ToolResult(
+                    ok=True,
+                    message=(
+                        f"Landed at ({land_x:.1f},{land_y:.1f}), "
+                        f"altitude={state_now.position_z:.2f}m"
+                    ),
                 )
             self._wait(0.2)
 
+        # AUTO.LAND keeps descending; a hold would need OFFBOARD and break off the landing.
         state_final = self._observation.get_robot_state()
-        return (
-            f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
-            f"at ({land_x:.1f},{land_y:.1f})"
+        return ToolResult(
+            ok=False,
+            message=(
+                f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
+                f"at ({land_x:.1f},{land_y:.1f})"
+            ),
         )
 
     # ── Abstract method implementations ──────────────────────────────────────
@@ -223,14 +240,13 @@ class UAVTools(RobotTools):
         yaw_rad: float,
         tolerance: float,
         label: str,
-    ) -> str:
-        """Stream setpoints, engage OFFBOARD, wait for arrival. Returns result string."""
-        # Constraint enforcement — clamp altitude, reject geofence violations
-        z = self._constraint_svc.clamp_altitude(z)
+    ) -> ToolResult:
+        """Stream setpoints, engage OFFBOARD, wait for arrival (see `RobotTools`)."""
+        z, clamp_note = self._clamp_altitude(z)
         try:
             self._constraint_svc.validate_position(x, y, z)
         except SafetyViolationError as e:
-            return f"ERROR: Safety violation — {e}"
+            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
         self._start_position_stream(x, y, z, yaw_rad)
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
@@ -239,14 +255,17 @@ class UAVTools(RobotTools):
         arrived = self._wait_for_arrival(
             x, y, z, tolerance=tolerance, timeout=self._settings.action_command_timeout
         )
+        if not arrived:
+            self._hold_measured_position()
         state = self._observation.get_robot_state()
         pos_str = (
             f"Position: ({state.position_x:.1f},{state.position_y:.1f},{state.position_z:.1f})m, "
             f"yaw={state.orientation_yaw:.0f}°, alt={state.position_z:.1f}m"
         )
-        if arrived:
-            return f"{label}. {pos_str}"
-        return f"{label} (arrival timeout). {pos_str}"
+        outcome = label if arrived else f"{label} (arrival timeout)"
+        return ToolResult(
+            ok=arrived, message=". ".join(filter(None, [outcome, clamp_note, pos_str]))
+        )
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
         """Command a hold setpoint. Idempotently engages OFFBOARD on first call."""

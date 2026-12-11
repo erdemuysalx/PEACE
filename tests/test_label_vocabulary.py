@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import RobotState, ToolResult, WorldModel
 from peace.system_prompts import get_planner_executor_system_prompt
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
@@ -49,7 +49,7 @@ def tools(ros_stubs):
 
         def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label):
             self.motion.append(("navigate", x, y, z))
-            return label
+            return ToolResult(ok=True, message=label)
 
         def _hold_position(self, x, y, z, yaw_rad):
             self.motion.append(("hold", x, y, z))
@@ -66,7 +66,7 @@ def test_unknown_label_errors_before_any_motion(tools, tool_name):
 
     result = robot.execute(tool_name, {"label": "human"})
 
-    assert result == "ERROR: 'human' is not in the label vocabulary"
+    assert result == ToolResult(ok=False, message="ERROR: 'human' is not in the label vocabulary")
     assert robot.motion == []
 
 
@@ -75,7 +75,8 @@ def test_localize_normalises_the_label(tools):
 
     result = robot.execute("localize_object", {"label": " Person "})
 
-    assert result.startswith("Found 'person'")
+    assert result.ok
+    assert result.message.startswith("Found 'person'")
 
 
 def test_navigate_normalises_the_label(tools):
@@ -83,5 +84,5 @@ def test_navigate_normalises_the_label(tools):
 
     result = robot.execute("navigate_to_object", {"label": "PERSON"})
 
-    assert result == "Approached 'person' to 2.0m"
+    assert result == ToolResult(ok=True, message="Approached 'person' to 2.0m")
     assert robot.motion == [("navigate", 8.0, 0.0, 0.0)]

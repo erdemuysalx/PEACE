@@ -31,7 +31,7 @@ class _PlanResponse(BaseModel):
 class PlannerExecutorAgent(Agent):
     """Agent that has the language model write a complete plan, then executes it step by step.
 
-    A step fails when its result contains "failed" or starts with "ERROR"; the
+    A step fails when its tool result is not ok, whatever its message says; the
     agent then asks for a revised plan for the remaining objectives, up to
     `max_replan_depth` times. Executed steps accumulate across plans, and every
     plan gets a fresh plan id while the Mission keeps its mission id.
@@ -94,8 +94,8 @@ class PlannerExecutorAgent(Agent):
         """Execute the plan's steps in order.
 
         Returns:
-            None when every step succeeded, else the failing step's result and the
-            steps completed before it.
+            None when every step succeeded, else the failed step's result message and
+            the steps completed before it.
 
         Raises:
             _Cancelled: Before a step, once `cancel` was called.
@@ -117,18 +117,20 @@ class PlannerExecutorAgent(Agent):
                 message=f"Step {i + 1}/{len(steps)}: {step.tool}", current_step=i + 1
             )
             result = self._tools.execute(step.tool, step.args)
-            logger.info(f"[STEP {i + 1}/{len(steps)}] {step.tool} -> {result}")
+            outcome = "ok" if result.ok else "FAILED"
+            logger.info(f"[STEP {i + 1}/{len(steps)}] {step.tool} -> {outcome}: {result.message}")
             self._append_executed_step(
                 ExecutedStep(
                     tool=step.tool,
                     args=step.args,
-                    result=result,
+                    ok=result.ok,
+                    result=result.message,
                     reasoning=step.reasoning,
                     plan_id=plan.plan_id,
                 )
             )
-            if "failed" in result.lower() or result.startswith("ERROR"):
-                return result, completed
+            if not result.ok:
+                return result.message, completed
             completed.append(step)
         return None
 

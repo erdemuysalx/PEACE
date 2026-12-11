@@ -2,7 +2,8 @@
 
 Defines the platform-agnostic motion primitives an agent can call
 (forward/back/left/right/rotate/waypoint/navigate_to_object/localize_object) plus
-the @tool registry used by execute() to dispatch ToolCall steps. Subclasses
+the @tool registry used by execute() to dispatch ToolCall steps. Every tool returns a
+ToolResult: an explicit ok flag plus the message the agent reads. Subclasses
 (UAVTools, future MobileRobotTools, ...) implement the actuation backend by
 providing _navigate_to_waypoint, _hold_position, and stop_safely.
 """
@@ -17,6 +18,7 @@ from typing import Callable, ClassVar, Optional
 from peace.exceptions import SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
+from peace.schemas import ToolResult
 
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
@@ -24,6 +26,9 @@ from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 _SCAN_SETTLE_TIME: float = 1.5      # seconds to settle at each yaw step
 _LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for object localisation
 _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
+
+# Dry-run mode commands nothing; it reports success so a mission runs end to end.
+CONTROL_DISABLED = ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
 
 
 def tool(fn: Callable) -> Callable:
@@ -38,11 +43,11 @@ def tool(fn: Callable) -> Callable:
     return fn
 
 
-def _vocabulary_error(label: str) -> str | None:
-    """Return the tool error for a normalised label outside the label vocabulary, else None."""
+def _vocabulary_error(label: str) -> ToolResult | None:
+    """Return the failed result for a normalised label outside the label vocabulary, else None."""
     if label in LABEL_VOCABULARY:
         return None
-    return f"ERROR: '{label}' is not in the label vocabulary"
+    return ToolResult(ok=False, message=f"ERROR: '{label}' is not in the label vocabulary")
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -95,19 +100,25 @@ class RobotTools(ABC):
 
     # ── Dispatch ──────────────────────────────────────────────────────────────
 
-    def execute(self, tool_name: str, arguments: dict) -> str:
-        """Dispatch an LLM ToolCall by name with the given keyword arguments."""
+    def execute(self, tool_name: str, arguments: dict) -> ToolResult:
+        """Dispatch an LLM ToolCall by name with the given keyword arguments.
+
+        Returns:
+            The tool's result; an unknown tool, bad arguments, an interruption or an
+            exception inside the tool become a failed result.
+        """
         fn = self._tools.get(tool_name)
         if fn is None:
-            return f"ERROR: Unknown tool '{tool_name}'"
+            return ToolResult(ok=False, message=f"ERROR: Unknown tool '{tool_name}'")
         try:
             return fn(self, **arguments)
         except ToolInterrupted:
-            return f"Interrupted: '{tool_name}' stopped before completion"
+            message = f"Interrupted: '{tool_name}' stopped before completion"
         except TypeError as e:
-            return f"ERROR: Bad arguments for '{tool_name}': {e}"
+            message = f"ERROR: Bad arguments for '{tool_name}': {e}"
         except Exception as e:
-            return f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
+            message = f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
+        return ToolResult(ok=False, message=message)
 
     @classmethod
     def tool_names(cls) -> list[str]:
@@ -133,13 +144,37 @@ class RobotTools(ABC):
         if self._interrupted.wait(seconds):
             raise ToolInterrupted
 
+    # ── Shared helpers for tools ──────────────────────────────────────────────
+
+    def _clamp_altitude(self, z: float) -> tuple[float, str]:
+        """Clamp z to the altitude limits.
+
+        Returns:
+            The clamped altitude and a note naming the clamp for the tool's message,
+            or an empty note when z was within the limits.
+        """
+        clamped = self._constraint_svc.clamp_altitude(z)
+        if clamped == z:
+            return z, ""
+        return clamped, f"Altitude clamped to {clamped:.1f} m (requested {z:.1f} m)"
+
+    def _hold_measured_position(self) -> None:
+        """Replace the setpoint with the measured position and heading, so the robot stops."""
+        state = self._observation.get_robot_state()
+        self._hold_position(
+            state.position_x,
+            state.position_y,
+            state.position_z,
+            math.radians(state.orientation_yaw),
+        )
+
     # ── Generic motion primitives (concrete; expressed via abstract hooks) ────
 
     @tool
-    def forward(self, dist: float = 0.5) -> str:
+    def forward(self, dist: float = 0.5) -> ToolResult:
         """Move forward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * dist
@@ -149,10 +184,10 @@ class RobotTools(ABC):
                                           label=f"Moved forward {dist}m")
 
     @tool
-    def backward(self, dist: float = 0.5) -> str:
+    def backward(self, dist: float = 0.5) -> ToolResult:
         """Move backward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * (-dist)
@@ -162,10 +197,10 @@ class RobotTools(ABC):
                                           label=f"Moved backward {dist}m")
 
     @tool
-    def left(self, dist: float = 0.5) -> str:
+    def left(self, dist: float = 0.5) -> ToolResult:
         """Move left dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = -math.sin(yaw_rad) * dist
@@ -175,10 +210,10 @@ class RobotTools(ABC):
                                           label=f"Moved left {dist}m")
 
     @tool
-    def right(self, dist: float = 0.5) -> str:
+    def right(self, dist: float = 0.5) -> ToolResult:
         """Move right dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.sin(yaw_rad) * dist
@@ -188,10 +223,10 @@ class RobotTools(ABC):
                                           label=f"Moved right {dist}m")
 
     @tool
-    def rotate(self, degrees: float) -> str:
+    def rotate(self, degrees: float) -> ToolResult:
         """Rotate by degrees relative to current heading (positive = counter-clockwise in ENU)."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         start_yaw_deg = state.orientation_yaw
         pos_x, pos_y, pos_z = state.position_x, state.position_y, state.position_z
@@ -207,7 +242,9 @@ class RobotTools(ABC):
             self._wait(self.SCAN_SETTLE_TIME)
 
         state_after = self._observation.get_robot_state()
-        return f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°"
+        return ToolResult(
+            ok=True, message=f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°"
+        )
 
     @tool
     def waypoint(
@@ -217,10 +254,10 @@ class RobotTools(ABC):
         z: Optional[float] = None,
         yaw: Optional[float] = None,
         tolerance: float = 0.5,
-    ) -> str:
+    ) -> ToolResult:
         """Fly/drive to an absolute ENU position (z=None keeps the current altitude)."""
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         if z is None:
             z = state.position_z
@@ -235,18 +272,20 @@ class RobotTools(ABC):
         stop_distance: float = 2.0,
         z: Optional[float] = None,
         tolerance: float = 0.5,
-    ) -> str:
+    ) -> ToolResult:
         """Move toward a detected object and stop stop_distance metres short."""
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         objects = self._observation.get_world_model().objects
         target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
         if target is None:
-            return f"ERROR: Object '{label}' not found or depth invalid"
+            return ToolResult(
+                ok=False, message=f"ERROR: Object '{label}' not found or depth invalid"
+            )
 
         obj_x, obj_y = target["world_x"], target["world_y"]
         alt = z if z is not None else state.position_z
@@ -257,7 +296,7 @@ class RobotTools(ABC):
             self._node.get_logger().info(
                 f"Already within {stop_distance}m of '{label}', skipping approach"
             )
-            return f"Already within {stop_distance}m of '{label}'"
+            return ToolResult(ok=True, message=f"Already within {stop_distance}m of '{label}'")
 
         scale = (dist - stop_distance) / dist
         ap_x = state.position_x + dx * scale
@@ -287,24 +326,25 @@ class RobotTools(ABC):
         x: Optional[float] = None,
         y: Optional[float] = None,
         z: Optional[float] = None,
-    ) -> str:
+    ) -> ToolResult:
         """Rotate in fine yaw steps until an object with this label appears in the world model."""
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
         if not self._settings.action_enable_control:
-            return "Control disabled (ACTION_ENABLE_CONTROL=False)"
+            return CONTROL_DISABLED
         state = self._observation.get_robot_state()
         hold_x = x if x is not None else state.position_x
         hold_y = y if y is not None else state.position_y
         hold_z = z if z is not None else state.position_z
+        clamp_note = ""
         if x is not None or y is not None or z is not None:
             # A given position moves the robot, so it gets the same checks as waypoint.
-            hold_z = self._constraint_svc.clamp_altitude(hold_z)
+            hold_z, clamp_note = self._clamp_altitude(hold_z)
             try:
                 self._constraint_svc.validate_position(hold_x, hold_y, hold_z)
             except SafetyViolationError as e:
-                return f"ERROR: Safety violation — {e}"
+                return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
         start_yaw_deg = state.orientation_yaw
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
@@ -340,10 +380,12 @@ class RobotTools(ABC):
                 )
                 self._hold_position(hold_x, hold_y, hold_z, bearing_rad)
                 self._wait(self.SCAN_SETTLE_TIME)
-                return f"Found '{label}' at yaw={bearing_deg:.1f}°"
+                message = f"Found '{label}' at yaw={bearing_deg:.1f}°"
+                return ToolResult(ok=True, message=". ".join(filter(None, [message, clamp_note])))
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
-        return f"ERROR: '{label}' not found after full 360° scan"
+        self._hold_measured_position()
+        return ToolResult(ok=False, message=f"ERROR: '{label}' not found after full 360° scan")
 
     # ── Abstract — actuation backend; subclass implements ────────────────────
 
@@ -356,8 +398,13 @@ class RobotTools(ABC):
         yaw_rad: float,
         tolerance: float,
         label: str,
-    ) -> str:
-        """Drive the platform to (x, y, z, yaw) and block until arrival or timeout."""
+    ) -> ToolResult:
+        """Drive the platform to (x, y, z, yaw) and block until arrival or timeout.
+
+        The altitude is clamped to the limits (named in the message) and the position
+        checked against the geofence first. On a timeout the platform holds at its
+        measured position and heading, and the result is failed.
+        """
 
     @abstractmethod
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:

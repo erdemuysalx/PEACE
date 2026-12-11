@@ -1,5 +1,12 @@
-"""UAVTools reads the flight mode from the Observation node for its OFFBOARD checks."""
+"""Tool seam: UAVTools with a real Observation node and constraint service, and a simulated drone.
 
+Only the MAVROS boundary is faked: `_SimDrone` is the rclpy node handed to UAVTools, so it
+receives every setpoint and mode/arming call, and answers through the Observation node's
+subscriptions the way MAVROS would.
+"""
+
+import concurrent.futures
+import math
 import threading
 import time
 from types import SimpleNamespace
@@ -8,7 +15,449 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
+from peace.schemas import LocalizedObject, SceneDescription, ToolResult
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
+
+_COMMAND_TIMEOUT = 0.5
+_TIMEOUT = 5.0
+
+
+class _PoseStamped:
+    """Real stand-in for geometry_msgs PoseStamped, so each setpoint keeps its own values."""
+
+    def __init__(self) -> None:
+        self.header = None
+        self.pose = SimpleNamespace(position=None, orientation=None)
+
+
+class _String:
+    def __init__(self, data: str = "") -> None:
+        self.data = data
+
+
+class _Client:
+    """MAVROS service client that answers at once through a handler."""
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
+
+    def wait_for_service(self, timeout_sec: float) -> bool:
+        return True
+
+    def call_async(self, request) -> concurrent.futures.Future:
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        future.set_result(self._handler(request))
+        return future
+
+
+class _SimDrone:
+    """The rclpy node UAVTools talks to, standing in for MAVROS and a drone.
+
+    An armed drone in OFFBOARD flies straight to each setpoint, but never further than
+    `reach` metres from its spawn point (an obstacle it can't pass), and turns to the
+    setpoint heading only if `turns`. AUTO.LAND puts it on the ground disarmed if `lands`.
+    """
+
+    def __init__(
+        self, observation, settings, *, reach=math.inf, turns=True, lands=True, arms=True
+    ) -> None:
+        self._observation = observation
+        self._settings = settings
+        self._reach = reach
+        self._turns = turns
+        self._lands = lands
+        self._arms = arms
+        self._lock = threading.Lock()
+        self.setpoints: list[tuple[float, float, float, float]] = []
+        self.modes: list[str] = []
+        self.mode = "AUTO.LOITER"
+        self.armed = False
+        self.pose = (0.0, 0.0, 0.0, 0.0)
+        self._start = self.pose
+
+    # rclpy.node.Node surface used by UAVTools.
+
+    def get_logger(self) -> MagicMock:
+        return MagicMock(name="logger")
+
+    def get_clock(self) -> MagicMock:
+        return MagicMock(name="clock")
+
+    def create_publisher(self, msg_type, topic: str, qos) -> SimpleNamespace:
+        assert topic == "/mavros/setpoint_position/local"
+        return SimpleNamespace(publish=self._setpoint)
+
+    def create_client(self, srv_type, name: str, callback_group=None) -> _Client:
+        handlers = {"/mavros/set_mode": self._set_mode, "/mavros/cmd/arming": self._arming}
+        return _Client(handlers.get(name, lambda _: SimpleNamespace(success=False)))
+
+    # Scenario control.
+
+    def spawn(self, x: float, y: float, z: float, yaw_deg: float, *, airborne: bool) -> None:
+        with self._lock:
+            self.pose = self._start = (x, y, z, yaw_deg)
+            self.armed = airborne
+            self.mode = "AUTO.LOITER" if airborne else "POSCTL"
+        self._report()
+
+    def setpoint_count(self) -> int:
+        with self._lock:
+            return len(self.setpoints)
+
+    def next_setpoint(self, after: int) -> tuple[float, float, float, float]:
+        """Wait for a setpoint published after the first `after` ones and return the latest."""
+        deadline = time.time() + _TIMEOUT
+        while self.setpoint_count() <= after:
+            assert time.time() < deadline, "no setpoint published"
+            time.sleep(0.01)
+        with self._lock:
+            return self.setpoints[-1]
+
+    # MAVROS side.
+
+    def _setpoint(self, msg: _PoseStamped) -> None:
+        p, q = msg.pose.position, msg.pose.orientation
+        yaw_deg = math.degrees(2.0 * math.atan2(q.z, q.w))
+        with self._lock:
+            self.setpoints.append((p.x, p.y, p.z, yaw_deg))
+            if self.mode != "OFFBOARD" or not self.armed:
+                return
+            sx, sy, sz, _ = self._start
+            dx, dy, dz = p.x - sx, p.y - sy, p.z - sz
+            scale = min(1.0, self._reach / max(math.sqrt(dx * dx + dy * dy + dz * dz), 1e-9))
+            yaw = yaw_deg if self._turns else self.pose[3]
+            self.pose = (sx + dx * scale, sy + dy * scale, sz + dz * scale, yaw)
+        self._report()
+
+    def _set_mode(self, request) -> SimpleNamespace:
+        with self._lock:
+            self.modes.append(request.custom_mode)
+            self.mode = request.custom_mode
+            if self.mode == "AUTO.LAND" and self._lands:
+                x, y, _, yaw = self.pose
+                self.pose = (x, y, 0.0, yaw)
+                self.armed = False
+        self._report()
+        return SimpleNamespace(mode_sent=True)
+
+    def _arming(self, request) -> SimpleNamespace:
+        if not self._arms:
+            return SimpleNamespace(success=False)
+        with self._lock:
+            self.armed = request.value
+        self._report()
+        return SimpleNamespace(success=True)
+
+    def _report(self) -> None:
+        with self._lock:
+            x, y, z, yaw_deg = self.pose
+            state = SimpleNamespace(mode=self.mode, armed=self.armed, connected=True)
+        half_yaw = math.radians(yaw_deg) / 2.0
+        odometry = SimpleNamespace(
+            pose=SimpleNamespace(
+                pose=SimpleNamespace(
+                    position=SimpleNamespace(x=x, y=y, z=z),
+                    orientation=SimpleNamespace(
+                        x=0.0, y=0.0, z=math.sin(half_yaw), w=math.cos(half_yaw)
+                    ),
+                )
+            ),
+            twist=SimpleNamespace(
+                twist=SimpleNamespace(linear=SimpleNamespace(x=0.0, y=0.0, z=0.0))
+            ),
+        )
+        self._observation.subscriptions[self._settings.topic_namespace + "/state"](state)
+        self._observation.subscriptions[self._settings.topic_odom](odometry)
+
+
+class _ToolSeam:
+    """UAVTools wired to a real Observation node, a real constraint service and a _SimDrone."""
+
+    def __init__(self, ros_stubs, monkeypatch, **drone) -> None:
+        ros_stubs["geometry_msgs.msg"].PoseStamped = _PoseStamped
+        ros_stubs["geometry_msgs.msg"].Point = SimpleNamespace
+        ros_stubs["geometry_msgs.msg"].Quaternion = SimpleNamespace
+        ros_stubs["mavros_msgs.srv"].SetMode = SimpleNamespace(Request=SimpleNamespace)
+        ros_stubs["mavros_msgs.srv"].CommandBool = SimpleNamespace(Request=SimpleNamespace)
+        from peace.nodes import observation
+        from peace.platforms import uav_tools
+
+        self.settings = PeaceSettings(
+            _env_file=None,
+            action_enable_control=True,
+            action_command_timeout=_COMMAND_TIMEOUT,
+            action_max_altitude=50.0,
+            action_min_altitude=0.5,
+            action_horizontal_limit=100.0,
+        )
+        monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
+        self.observation = observation.ObservationNode()
+        self.drone = _SimDrone(self.observation, self.settings, **drone)
+        self.tools = uav_tools.UAVTools(
+            node=self.drone,
+            observation=self.observation,
+            constraint_svc=ConstraintEnforcementService(
+                min_altitude=self.settings.action_min_altitude,
+                max_altitude=self.settings.action_max_altitude,
+                horizontal_limit=self.settings.action_horizontal_limit,
+            ),
+            settings=self.settings,
+        )
+
+    def scene(self, *objects: LocalizedObject) -> None:
+        description = SceneDescription(timestamp=time.time(), summary="", objects=list(objects))
+        scene_cb = self.observation.subscriptions[self.settings.topic_scene_description]
+        scene_cb(_String(description.model_dump_json()))
+
+    def measured(self) -> tuple[float, float, float, float]:
+        state = self.observation.get_robot_state()
+        return state.position_x, state.position_y, state.position_z, state.orientation_yaw
+
+
+@pytest.fixture
+def seam(ros_stubs, monkeypatch):
+    built: list[_ToolSeam] = []
+
+    def make(**drone) -> _ToolSeam:
+        built.append(_ToolSeam(ros_stubs, monkeypatch, **drone))
+        return built[-1]
+
+    yield make
+    for s in built:
+        s.tools.stop_safely()
+
+
+def _assert_pose(actual, expected) -> None:
+    assert actual == pytest.approx(expected, abs=1e-6)
+
+
+# ── Success and failure flags ─────────────────────────────────────────────────
+
+
+def test_a_reached_waypoint_succeeds_and_reports_the_measured_position(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 90.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 10.0, "y": -5.0})
+
+    assert result.ok
+    assert result.message == (
+        "Moved to waypoint (10.0,-5.0,5.0)m. Position: (10.0,-5.0,5.0)m, yaw=90°, alt=5.0m"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("waypoint", {"x": 10.0, "y": 0.0, "yaw": 0.0}),
+        ("forward", {"dist": 10.0}),
+        ("up", {"dist": 10.0}),
+    ],
+)
+def test_an_unreached_target_fails_and_holds_at_the_measured_position_and_heading(seam, tool, args):
+    s = seam(reach=4.0, turns=False)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0 if tool == "forward" else 90.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert "(arrival timeout)" in result.message
+    stopped = s.measured()
+    assert math.dist(stopped[:3], (0.0, 0.0, 5.0)) == pytest.approx(4.0)
+    _assert_pose(s.drone.next_setpoint(after=published), stopped)
+
+
+def test_a_takeoff_that_does_not_reach_its_altitude_fails_and_holds(seam):
+    s = seam(reach=1.0)
+    s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert result.message == "Takeoff timeout — current altitude=1.0m (target=5.0m)"
+    _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 1.0, 45.0))
+
+
+def test_a_takeoff_that_reaches_its_altitude_succeeds(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+
+    assert result.ok
+    assert result.message == "Takeoff complete. Altitude=5.0m"
+
+
+def test_a_takeoff_whose_arming_is_rejected_fails_and_holds_on_the_ground(seam):
+    s = seam(arms=False)
+    s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert result.message == "ERROR: Arming failed before takeoff"
+    _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 0.0, 45.0))
+
+
+def test_a_landing_without_touchdown_in_time_fails(seam, monkeypatch):
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_LAND_SLACK_S", 0.0)
+    s = seam(lands=False)
+    s.drone.spawn(0.0, 0.0, 0.5, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert not result.ok
+    assert result.message.startswith("Land timeout")
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
+def test_a_landing_with_touchdown_succeeds(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result.ok
+    assert result.message == "Landed at (0.0,0.0), altitude=0.00m"
+
+
+def test_a_rejected_arming_fails(seam):
+    s = seam(arms=False)
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("arm", {})
+
+    assert not result.ok
+    assert result.message == "ERROR: Arming failed"
+
+
+def test_a_missing_object_fails(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("navigate_to_object", {"label": "car"})
+
+    assert not result.ok
+    assert result.message == "ERROR: Object 'car' not found or depth invalid"
+
+
+def test_a_geofence_violation_fails_without_moving(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 150.0, "y": 0.0})
+
+    assert not result.ok
+    assert result.message.startswith("ERROR: Safety violation")
+    assert s.drone.setpoints == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "message"),
+    [
+        ("fly", {}, "ERROR: Unknown tool 'fly'"),
+        ("waypoint", {"x": 1.0}, "ERROR: Bad arguments for 'waypoint'"),
+        ("localize_object", {"label": 7}, "ERROR: 'localize_object' raised AttributeError"),
+    ],
+)
+def test_dispatch_errors_are_failed_results(seam, tool, args, message):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert not result.ok
+    assert result.message.startswith(message)
+
+
+def test_a_scan_that_finds_nothing_fails_and_holds_at_the_measured_position_and_heading(seam):
+    s = seam()
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(1.0, 2.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("localize_object", {"label": "car"})
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert result.message == "ERROR: 'car' not found after full 360° scan"
+    _assert_pose(s.drone.next_setpoint(after=published), s.measured())
+
+
+# ── Altitude clamp ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "airborne", "requested"),
+    [
+        ("up", {"dist": 60.0}, True, 65.0),
+        ("waypoint", {"x": 1.0, "y": 0.0, "z": 60.0}, True, 60.0),
+        ("navigate_to_object", {"label": "person", "z": 60.0}, True, 60.0),
+        ("takeoff", {"height": 60.0}, False, 60.0),
+    ],
+)
+def test_a_clamped_altitude_succeeds_and_names_the_clamp(seam, tool, args, airborne, requested):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0 if airborne else 0.0, 0.0, airborne=airborne)
+    s.scene(
+        LocalizedObject(
+            id=0,
+            label="person",
+            bbox=[10, 10, 50, 50],
+            confidence=0.9,
+            depth_meters=12.0,
+            world_pos=[12.0, 0.0, 0.0],
+            depth_valid=True,
+        )
+    )
+
+    result = s.tools.execute(tool, args)
+
+    assert result.ok
+    assert f"Altitude clamped to 50.0 m (requested {requested:.1f} m)" in result.message
+    assert s.measured()[2] == pytest.approx(50.0)
+
+
+def test_a_scan_at_a_clamped_altitude_names_the_clamp(seam):
+    s = seam()
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(
+        LocalizedObject(
+            id=0,
+            label="car",
+            bbox=[10, 10, 50, 50],
+            confidence=0.9,
+            depth_meters=12.0,
+            world_pos=[0.0, 12.0, 0.0],
+            depth_valid=True,
+        )
+    )
+
+    result = s.tools.execute("localize_object", {"label": "car", "z": 60.0})
+
+    assert result.ok
+    assert result.message == (
+        "Found 'car' at yaw=90.0°. Altitude clamped to 50.0 m (requested 60.0 m)"
+    )
+
+
+def test_an_unclamped_move_does_not_mention_a_clamp(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("up", {"dist": 10.0})
+
+    assert result.ok
+    assert "clamped" not in result.message
+
+
+# ── Interruption and safety stop ──────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -66,7 +515,7 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
     observation_node.subscriptions["/mavros/state"](
         SimpleNamespace(mode="OFFBOARD", armed=True, connected=True)
     )
-    results: list[str] = []
+    results: list[ToolResult] = []
     flight = threading.Thread(
         target=lambda: results.append(tools.execute("waypoint", {"x": 20.0, "y": 0.0, "z": 5.0}))
     )
@@ -79,6 +528,8 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
 
     assert not flight.is_alive()
     assert time.time() - started < 0.5
-    assert results == ["Interrupted: 'waypoint' stopped before completion"]
+    assert [(r.ok, r.message) for r in results] == [
+        (False, "Interrupted: 'waypoint' stopped before completion")
+    ]
     tools.stop_safely()
     assert modes == ["AUTO.LOITER"]

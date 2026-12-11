@@ -121,6 +121,13 @@ class MissionPlan(BaseModel):
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
+class ToolResult(BaseModel):
+    """Outcome of one tool call: whether it achieved its goal, and the message the agent reads."""
+
+    ok: bool = Field(..., description="True when the tool achieved what it was asked to do")
+    message: str = Field(..., description="What happened, in words the language model reads")
+
+
 MissionState = Literal["planning", "executing", "completed", "failed", "aborted"]
 TERMINAL_MISSION_STATES: frozenset[MissionState] = frozenset({"completed", "failed", "aborted"})
 
@@ -130,7 +137,8 @@ class ExecutedStep(BaseModel):
 
     tool: str
     args: dict = Field(default_factory=dict)
-    result: str
+    ok: bool = Field(..., description="The tool result's ok flag; False makes the agent replan")
+    result: str = Field(..., description="The tool result's message")
     reasoning: str = ""
     plan_id: str
 
