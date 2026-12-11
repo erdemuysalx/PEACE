@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from peace.exceptions import InferenceError
-from peace.perception.depth_projection import DepthProjectionService
+from peace.perception.depth_projection import CameraIntrinsics, DepthProjectionService
 from peace.perception.detectors import Detector, VlmDetector, YoloDetector
 from peace.perception.pipeline import PerceptionPipeline
 from peace.perception.vocabulary import LABEL_VOCABULARY
@@ -174,7 +174,9 @@ def make_detector(
 def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> SceneDescription:
     height, width = color.shape[:2]
     depth_service = DepthProjectionService(
-        fx=FOCAL, fy=FOCAL, cx=width / 2, cy=height / 2, width=width, height=height
+        CameraIntrinsics(
+            fx=FOCAL, fy=FOCAL, cx=width / 2, cy=height / 2, width=width, height=height
+        )
     )
     pipeline = PerceptionPipeline(detector, depth_service, confidence_threshold=THRESHOLD)
     return pipeline.describe_scene(color, depth, POSE, CAPTURE_TIME)
