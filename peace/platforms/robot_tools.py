@@ -158,6 +158,13 @@ class RobotTools(ABC):
             return z, ""
         return clamped, f"Altitude clamped to {clamped:.1f} m (requested {z:.1f} m)"
 
+    def _motion_refusal(self) -> ToolResult | None:
+        """Return the failed result a movement tool gives when the robot can't move now, else None.
+
+        The generic robot can always move; a platform overrides this (a UAV on the ground).
+        """
+        return None
+
     def _hold_measured_position(self) -> None:
         """Replace the setpoint with the measured position and heading, so the robot stops."""
         state = self._observation.get_robot_state()
@@ -175,6 +182,8 @@ class RobotTools(ABC):
         """Move forward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * dist
@@ -188,6 +197,8 @@ class RobotTools(ABC):
         """Move backward dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.cos(yaw_rad) * (-dist)
@@ -201,6 +212,8 @@ class RobotTools(ABC):
         """Move left dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = -math.sin(yaw_rad) * dist
@@ -214,6 +227,8 @@ class RobotTools(ABC):
         """Move right dist metres relative to current body heading."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         dx = math.sin(yaw_rad) * dist
@@ -227,6 +242,8 @@ class RobotTools(ABC):
         """Rotate by degrees relative to current heading (positive = counter-clockwise in ENU)."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         start_yaw_deg = state.orientation_yaw
         pos_x, pos_y, pos_z = state.position_x, state.position_y, state.position_z
@@ -258,6 +275,8 @@ class RobotTools(ABC):
         """Fly/drive to an absolute ENU position (z=None keeps the current altitude)."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         if z is None:
             z = state.position_z
@@ -279,6 +298,8 @@ class RobotTools(ABC):
             return error
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         objects = self._observation.get_world_model().objects
         target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
@@ -333,6 +354,8 @@ class RobotTools(ABC):
             return error
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         hold_x = x if x is not None else state.position_x
         hold_y = y if y is not None else state.position_y

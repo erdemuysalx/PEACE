@@ -55,7 +55,8 @@ class _SimDrone:
 
     An armed drone in OFFBOARD flies straight to each setpoint, but never further than
     `reach` metres from its spawn point (an obstacle it can't pass), and turns to the
-    setpoint heading only if `turns`. AUTO.LAND puts it on the ground disarmed if `lands`.
+    setpoint heading only if `turns`. AUTO.LAND puts it on the ground if `lands`, still armed
+    (PX4 disarms only seconds after touchdown). It reports being on the ground at altitude 0.
     """
 
     def __init__(
@@ -70,6 +71,7 @@ class _SimDrone:
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
         self.modes: list[str] = []
+        self.arming_calls: list[bool] = []
         self.mode = "AUTO.LOITER"
         self.armed = False
         self.pose = (0.0, 0.0, 0.0, 0.0)
@@ -93,10 +95,19 @@ class _SimDrone:
 
     # Scenario control.
 
-    def spawn(self, x: float, y: float, z: float, yaw_deg: float, *, airborne: bool) -> None:
+    def spawn(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw_deg: float,
+        *,
+        airborne: bool,
+        armed: bool | None = None,
+    ) -> None:
         with self._lock:
             self.pose = self._start = (x, y, z, yaw_deg)
-            self.armed = airborne
+            self.armed = airborne if armed is None else armed
             self.mode = "AUTO.LOITER" if airborne else "POSCTL"
         self._report()
 
@@ -136,11 +147,11 @@ class _SimDrone:
             if self.mode == "AUTO.LAND" and self._lands:
                 x, y, _, yaw = self.pose
                 self.pose = (x, y, 0.0, yaw)
-                self.armed = False
         self._report()
         return SimpleNamespace(mode_sent=True)
 
     def _arming(self, request) -> SimpleNamespace:
+        self.arming_calls.append(request.value)
         if not self._arms:
             return SimpleNamespace(success=False)
         with self._lock:
@@ -152,6 +163,8 @@ class _SimDrone:
         with self._lock:
             x, y, z, yaw_deg = self.pose
             state = SimpleNamespace(mode=self.mode, armed=self.armed, connected=True)
+        # mavros_msgs/ExtendedState landed_state: 1 = on ground, 2 = in air.
+        extended_state = SimpleNamespace(landed_state=1 if z <= 0.0 else 2)
         half_yaw = math.radians(yaw_deg) / 2.0
         odometry = SimpleNamespace(
             pose=SimpleNamespace(
@@ -168,6 +181,8 @@ class _SimDrone:
         )
         self._observation.subscriptions[self._settings.topic_namespace + "/state"](state)
         self._observation.subscriptions[self._settings.topic_odom](odometry)
+        topic = self._settings.topic_namespace + "/extended_state"
+        self._observation.subscriptions[topic](extended_state)
 
 
 class _ToolSeam:
@@ -316,7 +331,7 @@ def test_a_landing_without_touchdown_in_time_fails(seam, monkeypatch):
     assert s.drone.modes == ["AUTO.LAND"]
 
 
-def test_a_landing_with_touchdown_succeeds(seam):
+def test_a_landing_succeeds_at_touchdown_before_the_drone_disarms(seam):
     s = seam()
     s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
 
@@ -324,6 +339,7 @@ def test_a_landing_with_touchdown_succeeds(seam):
 
     assert result.ok
     assert result.message == "Landed at (0.0,0.0), altitude=0.00m"
+    assert s.observation.get_robot_state().armed
 
 
 def test_a_rejected_arming_fails(seam):
@@ -334,6 +350,72 @@ def test_a_rejected_arming_fails(seam):
 
     assert not result.ok
     assert result.message == "ERROR: Arming failed"
+
+
+def test_disarming_an_already_disarmed_drone_succeeds_without_an_arming_call(seam):
+    s = seam(arms=False)
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("disarm", {})
+
+    assert result == ToolResult(ok=True, message="Already disarmed")
+    assert s.drone.arming_calls == []
+
+
+def test_arming_on_the_ground_is_allowed(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("arm", {})
+
+    assert result == ToolResult(ok=True, message="Armed successfully")
+    assert s.drone.arming_calls == [True]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("forward", {}),
+        ("backward", {}),
+        ("left", {}),
+        ("right", {}),
+        ("up", {}),
+        ("down", {}),
+        ("rotate", {"degrees": 90.0}),
+        ("waypoint", {"x": 5.0, "y": 0.0, "z": 5.0}),
+        ("navigate_to_object", {"label": "person"}),
+        ("localize_object", {"label": "person"}),
+        ("land", {}),
+    ],
+)
+@pytest.mark.parametrize(("armed", "reason"), [(False, "disarmed"), (True, "on the ground")])
+def test_a_movement_on_the_ground_fails_at_once_without_commanding_anything(
+    seam, tool, args, armed, reason
+):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False, armed=armed)
+    s.scene(
+        LocalizedObject(
+            id=0,
+            label="person",
+            bbox=[10, 10, 50, 50],
+            confidence=0.9,
+            depth_meters=12.0,
+            world_pos=[12.0, 0.0, 0.0],
+            depth_valid=True,
+        )
+    )
+    started = time.time()
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        ok=False, message=f"ERROR: Not airborne ({reason}) — take off first"
+    )
+    assert time.time() - started < _COMMAND_TIMEOUT
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
 
 
 def test_a_missing_object_fails(seam):

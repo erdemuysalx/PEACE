@@ -90,6 +90,8 @@ class UAVTools(RobotTools):
         """Move up dist metres."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z + dist
@@ -101,6 +103,8 @@ class UAVTools(RobotTools):
         """Move down dist metres."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z - dist
@@ -118,9 +122,11 @@ class UAVTools(RobotTools):
 
     @tool
     def disarm(self) -> ToolResult:
-        """Disarm the drone motors."""
+        """Disarm the drone motors; succeed at once if they already are."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if not self._observation.get_robot_state().armed:
+            return ToolResult(ok=True, message="Already disarmed")
         if not self._set_arm(False):
             return ToolResult(ok=False, message="ERROR: Disarming failed")
         return ToolResult(ok=True, message="Disarmed successfully")
@@ -174,6 +180,8 @@ class UAVTools(RobotTools):
         """Land at the given position (current position if omitted) and wait for touchdown."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
+        if refusal := self._motion_refusal():
+            return refusal
         state = self._observation.get_robot_state()
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
@@ -197,7 +205,7 @@ class UAVTools(RobotTools):
         if not self._set_mode("AUTO.LAND"):
             return ToolResult(ok=False, message="ERROR: Failed to set AUTO.LAND mode")
 
-        # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s before disarm.
+        # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s to touch down.
         state_at_land = self._observation.get_robot_state()
         descent_budget = max(
             self._settings.action_command_timeout,
@@ -205,12 +213,10 @@ class UAVTools(RobotTools):
         )
         deadline = time.time() + descent_budget
 
-        # Wait for PX4's auto-disarm after touchdown. Don't fail just because the
-        # cached MAVROS mode hasn't caught up yet — the state callback runs at a
-        # finite rate and lags the set_mode service response by a few hundred ms.
+        # Succeed at touchdown; PX4 auto-disarms a few seconds later on its own.
         while time.time() < deadline:
             state_now = self._observation.get_robot_state()
-            if not state_now.armed:
+            if state_now.on_ground:
                 return ToolResult(
                     ok=True,
                     message=(
@@ -266,6 +272,17 @@ class UAVTools(RobotTools):
         return ToolResult(
             ok=arrived, message=". ".join(filter(None, [outcome, clamp_note, pos_str]))
         )
+
+    def _motion_refusal(self) -> ToolResult | None:
+        """Refuse movement while the drone is not airborne: disarmed or on the ground."""
+        state = self._observation.get_robot_state()
+        if not state.armed:
+            reason = "disarmed"
+        elif state.on_ground:
+            reason = "on the ground"
+        else:
+            return None
+        return ToolResult(ok=False, message=f"ERROR: Not airborne ({reason}) — take off first")
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
         """Command a hold setpoint. Idempotently engages OFFBOARD on first call."""

@@ -5,7 +5,7 @@ import math
 import threading
 import time
 
-from mavros_msgs.msg import State
+from mavros_msgs.msg import ExtendedState, State
 from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
@@ -16,6 +16,10 @@ from peace.core.config import get_settings
 from peace.memory import Memory
 from peace.schemas import RobotState, WorldModel
 
+# mavros_msgs/ExtendedState landed_state values; the message constants are unavailable in tests.
+_LANDED_STATE_UNDEFINED = 0
+_LANDED_STATE_ON_GROUND = 1
+
 
 class ObservationNode(Node):
     """
@@ -23,6 +27,7 @@ class ObservationNode(Node):
 
     Subscribes to:
       - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
+      - TOPIC_NAMESPACE/extended_state — whether the vehicle is on the ground
       - TOPIC_ODOM               — position, velocity and orientation
       - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
 
@@ -72,6 +77,13 @@ class ObservationNode(Node):
             callback_group=reentrant_cb,
         )
         self.create_subscription(
+            ExtendedState,
+            self.settings.topic_namespace + "/extended_state",
+            self._extended_state_cb,
+            best_effort_qos,
+            callback_group=reentrant_cb,
+        )
+        self.create_subscription(
             Odometry,
             self.settings.topic_odom,
             self._odom_cb,
@@ -105,6 +117,16 @@ class ObservationNode(Node):
         if mode != self._prev_mode:
             self.get_logger().info(f"Mode: {self._prev_mode} -> {mode}")
             self._prev_mode = mode
+
+    def _extended_state_cb(self, msg: ExtendedState) -> None:
+        """Update whether the vehicle is on the ground; an undefined landed state is unknown."""
+        if msg.landed_state == _LANDED_STATE_UNDEFINED:
+            on_ground = None
+        else:
+            on_ground = msg.landed_state == _LANDED_STATE_ON_GROUND
+        with self._lock:
+            self._robot_state.timestamp = time.time()
+            self._robot_state.on_ground = on_ground
 
     def _odom_cb(self, msg: Odometry) -> None:
         """Update position, velocity and orientation."""
