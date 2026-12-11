@@ -208,7 +208,7 @@ class PeaceSettings(BaseSettings):
     )
     action_horizontal_limit: float = Field(
         default=500.0,
-        description="Maximum horizontal distance from home in meters (±x and ±y)",
+        description="Maximum horizontal distance from the Origin in meters (±x and ±y)",
     )
     action_command_timeout: float = Field(
         default=30.0,

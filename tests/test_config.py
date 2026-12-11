@@ -1,5 +1,7 @@
 """PeaceSettings: detector selection and the single confidence threshold."""
 
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -113,3 +115,12 @@ def test_memory_settings_are_read_from_the_env_file(tmp_path):
 def test_rejects_a_memory_window_below_one(tmp_path):
     with pytest.raises(ValidationError, match="greater than or equal to 1"):
         _settings_from(tmp_path, ["MEMORY_WINDOW=0"])
+
+
+def test_descriptions_name_the_origin_not_home():
+    descriptions = {name: f.description for name, f in PeaceSettings.model_fields.items()}
+
+    assert not [
+        name for name, text in descriptions.items() if re.search(r"\bhome\b", text, re.IGNORECASE)
+    ]
+    assert "Origin" in descriptions["action_horizontal_limit"]

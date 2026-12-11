@@ -30,7 +30,7 @@ from peace.platforms import UAVTools
 from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, WorldModel
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 from peace.services.mission_logger_service import MissionLoggerService
-from peace.system_prompts import PLANNER_EXECUTOR_SYSTEM_PROMPT
+from peace.system_prompts import get_planner_executor_system_prompt
 
 _STATUS_POLL_PERIOD = 0.1  # seconds
 
@@ -110,7 +110,11 @@ class AgentNode(Node):
             llm=self.llm,
             observation=self.observation,
             tools=self.tools,
-            system_prompt=PLANNER_EXECUTOR_SYSTEM_PROMPT,
+            system_prompt=get_planner_executor_system_prompt(
+                max_altitude=self.settings.action_max_altitude,
+                min_altitude=self.settings.action_min_altitude,
+                horizontal_limit=self.settings.action_horizontal_limit,
+            ),
             max_replan_depth=self.settings.agent_max_replan_depth,
             memory=self.memory,
         )
