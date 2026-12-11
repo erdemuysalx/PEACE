@@ -28,16 +28,12 @@ from peace.perception.pipeline import PerceptionPipeline
 from peace.schemas import LocalizedObject, Pose
 from peace.system_prompts import get_vlm_detector_prompt
 
-# Default camera intrinsics — overridden from /camera/color/camera_info
-_DEFAULT_FX = 1397.2236
-_DEFAULT_FY = 1397.2236
-_DEFAULT_CX = 960.0
-_DEFAULT_CY = 540.0
-_DEFAULT_WIDTH = 1920
-_DEFAULT_HEIGHT = 1080
+# Colour camera defaults, replaced from /camera/color/camera_info.
+_DEFAULT_COLOR_CAMERA = CameraIntrinsics(
+    fx=1397.2236, fy=1397.2236, cx=960.0, cy=540.0, width=1920, height=1080
+)
 
-# Depth camera (x500_depth OakD-Lite SDF: 640x480, hfov 1.274 rad, square pixels); no
-# camera_info is published for it.
+# x500_depth OakD-Lite SDF depth camera (no camera_info): 640x480, hfov 1.274 rad, square pixels.
 _DEPTH_WIDTH = 640
 _DEPTH_HEIGHT = 480
 _DEPTH_HFOV = 1.274
@@ -51,8 +47,7 @@ _DEPTH_CAMERA = CameraIntrinsics(
     height=_DEPTH_HEIGHT,
 )
 
-# Optical centre of both x500_depth camera sensors relative to the body origin, in metres
-# (forward, left, up): camera_link (0.12, 0.03, 0.242) plus the sensor pose inside it.
+# Optical centre of both x500_depth sensors (camera_link + sensor pose), body FLU in metres.
 _CAMERA_OFFSET = (0.132, 0.0, 0.261)
 
 
@@ -101,12 +96,7 @@ class PerceptionNode(Node):
 
         # ── Services ─────────────────────────────────────────────────────────
         self._depth_svc = DepthProjectionService(
-            fx=_DEFAULT_FX,
-            fy=_DEFAULT_FY,
-            cx=_DEFAULT_CX,
-            cy=_DEFAULT_CY,
-            width=_DEFAULT_WIDTH,
-            height=_DEFAULT_HEIGHT,
+            camera=_DEFAULT_COLOR_CAMERA,
             min_depth=self.settings.min_depth,
             max_depth=self.settings.max_depth,
             camera_offset=_CAMERA_OFFSET,
@@ -223,19 +213,14 @@ class PerceptionNode(Node):
         """Update depth service with camera intrinsics from CameraInfo."""
         K = msg.k
         self._depth_svc.update_intrinsics(
-            fx=K[0],
-            fy=K[4],
-            cx=K[2],
-            cy=K[5],
-            width=msg.width,
-            height=msg.height,
+            CameraIntrinsics(fx=K[0], fy=K[4], cx=K[2], cy=K[5], width=msg.width, height=msg.height)
         )
 
     def _color_img_cb(self, msg: Image) -> None:
         """Convert and store the latest BGR color image, resizing to intrinsic resolution."""
         try:
             img = self._bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
-            w, h = self._depth_svc.width, self._depth_svc.height
+            w, h = self._depth_svc.camera.width, self._depth_svc.camera.height
             if img.shape[1] != w or img.shape[0] != h:
                 img = cv2.resize(img, (w, h))
             with self._img_lock:
@@ -256,11 +241,9 @@ class PerceptionNode(Node):
                 img = self._bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
                 scale = 0.001
 
-            svc = self._depth_svc
-            color_camera = CameraIntrinsics(
-                fx=svc.fx, fy=svc.fy, cx=svc.cx, cy=svc.cy, width=svc.width, height=svc.height
+            registered = register_depth(
+                img.astype(np.float32) * scale, _DEPTH_CAMERA, self._depth_svc.camera
             )
-            registered = register_depth(img.astype(np.float32) * scale, _DEPTH_CAMERA, color_camera)
 
             with self._img_lock:
                 self._depth_img = registered

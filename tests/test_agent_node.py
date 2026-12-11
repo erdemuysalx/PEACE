@@ -359,6 +359,22 @@ def _context_after_flight(harness: _Harness) -> str:
     return user["content"].removeprefix("Fly to the car\n\n")
 
 
+def test_system_prompt_states_the_configured_limits(harness):
+    h = harness(action_max_altitude=30.0, action_min_altitude=1.5, action_horizontal_limit=100.0)
+    h.llm.responses = [_plan()]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((system, _),) = h.llm.messages
+    assert system["role"] == "system"
+    assert (
+        "- Maximum altitude: 30 m\n"
+        "- Minimum altitude: 1.5 m\n"
+        "- Geofence: ±100 m in x and y from the Origin\n"
+    ) in system["content"]
+
+
 def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):
     context = _context_after_flight(harness(memory_enable=True))
 

@@ -4,10 +4,14 @@ import math
 
 import numpy as np
 
+from peace.perception.depth_projection import CameraIntrinsics
 from peace.schemas import Object, Pose
 
 WIDTH, HEIGHT = 640, 480
 FOCAL = 200.0
+CAMERA = CameraIntrinsics(
+    fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
+)
 DEPTH_M = 10.0
 POSE = Pose(x=1.0, y=2.0, z=5.0, roll=0.0, pitch=0.0, heading=math.pi / 2)
 CAPTURE_TIME = 1_700_000_000.0

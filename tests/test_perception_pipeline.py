@@ -11,9 +11,9 @@ from peace.perception.depth_projection import DepthProjectionService
 from peace.perception.pipeline import PerceptionPipeline
 from peace.schemas import Object
 from tests.synthetic_scene import (
+    CAMERA,
     CAPTURE_TIME,
     DEPTH_M,
-    FOCAL,
     HEIGHT,
     OBJECTS,
     POSE,
@@ -25,9 +25,7 @@ DEFAULT_THRESHOLD = 0.5
 
 
 def _pipeline(detector, threshold: float = DEFAULT_THRESHOLD) -> PerceptionPipeline:
-    depth_service = DepthProjectionService(
-        fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
-    )
+    depth_service = DepthProjectionService(CAMERA)
     return PerceptionPipeline(detector, depth_service, confidence_threshold=threshold)
 
 
@@ -65,8 +63,7 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
 
 def test_depth_is_sampled_symmetrically_around_the_box_centre(fake_detector):
     color, depth = frames()
-    # Background 5 m further away, only below and right of the person's box centre (320, 240),
-    # inside the region a down-right-biased patch (rows/cols centre-5..centre+20) would cover.
+    # Background 5 m behind, only in the lower-right quarter around the box centre (320, 240).
     depth[240:260, 320:340] = DEPTH_M + 5.0
     person = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.9)
 
@@ -80,8 +77,7 @@ def test_depth_is_sampled_symmetrically_around_the_box_centre(fake_detector):
 
 def test_object_elevation_comes_from_its_pixel_row(fake_detector):
     color, depth = frames()
-    # Box centres 100 px above and below the optical axis (cy 240) at 10 m depth, focal 200:
-    # 10 * 100 / 200 = 5 m above and below the camera at z 5.
+    # Centres 100 px above/below cy at 10 m, focal 200: 10 * 100 / 200 = 5 m off z 5.
     above = Object(id=0, label="person", bbox=[300, 120, 340, 160], confidence=0.9)
     below = Object(id=1, label="car", bbox=[300, 320, 340, 360], confidence=0.9)
 
@@ -96,18 +92,8 @@ def test_object_elevation_comes_from_its_pixel_row(fake_detector):
 
 def test_camera_offset_moves_objects_and_the_camera_position(fake_detector):
     color, depth = frames()
-    # Camera 0.5 m forward, 0.2 m left and 0.3 m up of the body origin. Heading north: forward
-    # is +y, left is -x. The camera sits at (1 - 0.2, 2 + 0.5, 5 + 0.3); the person on its axis
-    # 10 m further north.
-    depth_service = DepthProjectionService(
-        fx=FOCAL,
-        fy=FOCAL,
-        cx=WIDTH / 2,
-        cy=HEIGHT / 2,
-        width=WIDTH,
-        height=HEIGHT,
-        camera_offset=(0.5, 0.2, 0.3),
-    )
+    # Offset (0.5, 0.2, 0.3) FLU, heading north (forward +y, left -x): camera (0.8, 2.5, 5.3).
+    depth_service = DepthProjectionService(CAMERA, camera_offset=(0.5, 0.2, 0.3))
     pipeline = PerceptionPipeline(
         fake_detector(OBJECTS), depth_service, confidence_threshold=DEFAULT_THRESHOLD
     )
@@ -119,10 +105,6 @@ def test_camera_offset_moves_objects_and_the_camera_position(fake_detector):
     assert person.world_pos == pytest.approx([0.8, 12.5, 5.3])
 
 
-# Body point of the person (on the axis) is (10, 0, 0) and of the car (45 deg right) is
-# (10, -10, 0), forward/left/up. The body-to-ENU rotation is heading(pitch(roll(p))), heading
-# north maps (f, l, u) to (-l, f, u) before adding the drone position (1, 2, 5). Positive pitch
-# is nose down, positive roll is right side down. c = cos 30 = 0.8660, s = sin 30 = 0.5.
 @pytest.mark.parametrize(
     ("roll", "pitch", "person_pos", "car_pos"),
     [
@@ -137,6 +119,13 @@ def test_camera_offset_moves_objects_and_the_camera_position(fake_detector):
 def test_objects_are_localized_with_the_full_orientation(
     fake_detector, roll, pitch, person_pos, car_pos
 ):
+    """Expected positions are hand-computed from the body points of person and car.
+
+    Person (on the axis) is (10, 0, 0) and car (45 deg right) is (10, -10, 0), forward/left/up.
+    Body to ENU is heading(pitch(roll(p))); heading north maps (f, l, u) to (-l, f, u) before
+    adding the drone position (1, 2, 5). Positive pitch is nose down, positive roll is right
+    side down. c = cos 30 = 0.8660, s = sin 30 = 0.5.
+    """
     color, depth = frames()
     pose = POSE.model_copy(update={"roll": math.radians(roll), "pitch": math.radians(pitch)})
 
@@ -205,9 +194,7 @@ def test_threshold_is_configurable(fake_detector):
 
 def test_depth_service_localizes_regardless_of_confidence():
     _, depth = frames()
-    service = DepthProjectionService(
-        fx=FOCAL, fy=FOCAL, cx=WIDTH / 2, cy=HEIGHT / 2, width=WIDTH, height=HEIGHT
-    )
+    service = DepthProjectionService(CAMERA)
     faint = Object(id=0, label="person", bbox=[300, 220, 340, 260], confidence=0.01)
 
     (localized,) = service.localize_objects([faint], depth, POSE)

@@ -7,9 +7,12 @@ import pytest
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import RobotState, WorldModel
-from peace.system_prompts import PLANNER_EXECUTOR_SYSTEM_PROMPT, _load
+from peace.system_prompts import get_planner_executor_system_prompt
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
+_PROMPT = get_planner_executor_system_prompt(
+    max_altitude=50.0, min_altitude=0.5, horizontal_limit=500.0
+)
 
 
 def test_vocabulary_is_coco_80():
@@ -20,17 +23,9 @@ def test_vocabulary_is_coco_80():
 
 def test_planner_executor_prompt_lists_every_label_and_the_synonym_instruction():
     for label in LABEL_VOCABULARY:
-        assert label in PLANNER_EXECUTOR_SYSTEM_PROMPT
-    assert "human -> person" in PLANNER_EXECUTOR_SYSTEM_PROMPT
-    assert "automobile -> car" in PLANNER_EXECUTOR_SYSTEM_PROMPT
-
-
-def test_planner_executor_prompt_only_fills_the_vocabulary_placeholder():
-    template = _load("planner_executor.txt")
-    assert template.count("{label_vocabulary}") == 1
-    assert PLANNER_EXECUTOR_SYSTEM_PROMPT == template.replace(
-        "{label_vocabulary}", ", ".join(LABEL_VOCABULARY)
-    )
+        assert label in _PROMPT
+    assert "human -> person" in _PROMPT
+    assert "automobile -> car" in _PROMPT
 
 
 @pytest.fixture

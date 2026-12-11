@@ -156,8 +156,11 @@ def test_happy_path_completes_and_reports_executed_steps(make_agent):
 
 
 def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent):
-    from peace.system_prompts import PLANNER_EXECUTOR_SYSTEM_PROMPT
+    from peace.system_prompts import get_planner_executor_system_prompt
 
+    prompt = get_planner_executor_system_prompt(
+        max_altitude=50.0, min_altitude=0.5, horizontal_limit=500.0
+    )
     llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
     agent = make_agent(llm, FakeTools("ERROR: Object 'car' not found", "Landed"))
 
@@ -165,7 +168,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
 
     assert agent.mission.replan_count == 1
     # Ollama's grammar enforces schema key order; an example in another order makes the model loop.
-    examples = re.findall(r"```json\n(.*?)```", PLANNER_EXECUTOR_SYSTEM_PROMPT, re.DOTALL)
+    examples = re.findall(r"```json\n(.*?)```", prompt, re.DOTALL)
     assert len(examples) == 2
     for example in examples:
         keys = re.findall(r'^  "(\w+)":', example, re.MULTILINE)

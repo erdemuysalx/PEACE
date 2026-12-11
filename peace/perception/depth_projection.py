@@ -94,12 +94,7 @@ class DepthProjectionService:
 
     def __init__(
         self,
-        fx: float,
-        fy: float,
-        cx: float,
-        cy: float,
-        width: int,
-        height: int,
+        camera: CameraIntrinsics,
         min_depth: float = 0.1,
         max_depth: float = 100.0,
         camera_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -107,37 +102,20 @@ class DepthProjectionService:
         """Store camera intrinsics, depth filtering parameters and the camera mount offset.
 
         Args:
-            fx: Focal length along image x, in pixels.
-            fy: Focal length along image y, in pixels.
-            cx: Principal point x, in pixels.
-            cy: Principal point y, in pixels.
-            width: Image width, in pixels.
-            height: Image height, in pixels.
+            camera: Intrinsics of the camera whose frame the boxes and depth image are in.
             min_depth: Depths at or below this (metres) are ignored.
             max_depth: Depths at or above this (metres) are ignored.
             camera_offset: Camera optical centre relative to the body origin, in metres
                 (forward, left, up).
         """
-        self.fx = fx
-        self.fy = fy
-        self.cx = cx
-        self.cy = cy
-        self.width = width
-        self.height = height
+        self.camera = camera
         self.min_depth = min_depth
         self.max_depth = max_depth
         self.camera_offset = np.array(camera_offset, dtype=float)
 
-    def update_intrinsics(
-        self, fx: float, fy: float, cx: float, cy: float, width: int, height: int
-    ) -> None:
-        """Update camera intrinsics (called when CameraInfo arrives)."""
-        self.fx = fx
-        self.fy = fy
-        self.cx = cx
-        self.cy = cy
-        self.width = width
-        self.height = height
+    def update_intrinsics(self, camera: CameraIntrinsics) -> None:
+        """Replace the camera intrinsics (called when CameraInfo arrives)."""
+        self.camera = camera
 
     def localize_objects(
         self, objects: list[Object], depth_img: np.ndarray, pose: Pose
@@ -155,6 +133,7 @@ class DepthProjectionService:
             when no valid depth was found behind the box.
         """
         result: list[LocalizedObject] = []
+        camera = self.camera
 
         for obj in objects:
             base = obj.model_dump()
@@ -166,7 +145,7 @@ class DepthProjectionService:
             top, bottom = cy_px - _DEPTH_WINDOW_HALF, cy_px + _DEPTH_WINDOW_HALF + 1
             left, right = cx_px - _DEPTH_WINDOW_HALF, cx_px + _DEPTH_WINDOW_HALF + 1
             patch = depth_img[
-                max(0, top) : min(self.height, bottom), max(0, left) : min(self.width, right)
+                max(0, top) : min(camera.height, bottom), max(0, left) : min(camera.width, right)
             ]
             valid = patch[(patch > self.min_depth) & (patch < self.max_depth)]
 
@@ -198,12 +177,13 @@ class DepthProjectionService:
 
     def _to_world(self, depth: float, pixel_x: int, pixel_y: int, pose: Pose) -> list[float]:
         """Transform a depth (along the optical axis) at a pixel to world ENU coordinates."""
+        camera = self.camera
         # Body left and up point against image x (right) and image y (down).
         ray = np.array(
             [
                 depth,
-                -depth * (pixel_x - self.cx) / self.fx,
-                -depth * (pixel_y - self.cy) / self.fy,
+                -depth * (pixel_x - camera.cx) / camera.fx,
+                -depth * (pixel_y - camera.cy) / camera.fy,
             ]
         )
         return _body_point_to_enu(self.camera_offset + ray, pose)

@@ -26,7 +26,7 @@ def _load_with_vocabulary(name: str) -> str:
 
 
 VLM_DETECTOR_PROMPT = _load_with_vocabulary("vlm_detector.txt")
-PLANNER_EXECUTOR_SYSTEM_PROMPT = _load_with_vocabulary("planner_executor.txt")
+_PLANNER_EXECUTOR_TEMPLATE = _load_with_vocabulary("planner_executor.txt")
 
 
 # HELPER FUNCTIONS
@@ -35,6 +35,28 @@ PLANNER_EXECUTOR_SYSTEM_PROMPT = _load_with_vocabulary("planner_executor.txt")
 def get_vlm_detector_prompt() -> str:
     """Return the VLM detector's prompt, with the label vocabulary filled in."""
     return VLM_DETECTOR_PROMPT
+
+
+def get_planner_executor_system_prompt(
+    *, max_altitude: float, min_altitude: float, horizontal_limit: float
+) -> str:
+    """
+    Return the planner-executor system prompt with the safety limits filled in.
+
+    Args:
+        max_altitude: Maximum altitude, in metres.
+        min_altitude: Minimum altitude, in metres.
+        horizontal_limit: Geofence half-width in x and y around the Origin, in metres.
+
+    Returns:
+        The prompt with the label vocabulary and every limit placeholder replaced.
+    """
+    # Same plain replacement as the vocabulary; :g renders 50.0 as "50" and 0.5 as "0.5".
+    return (
+        _PLANNER_EXECUTOR_TEMPLATE.replace("{max_altitude}", f"{max_altitude:g}")
+        .replace("{min_altitude}", f"{min_altitude:g}")
+        .replace("{horizontal_limit}", f"{horizontal_limit:g}")
+    )
 
 
 def _format_objects(objects: list) -> str:
