@@ -206,6 +206,11 @@ class _Harness:
             SimpleNamespace(mode=mode, armed=armed, connected=True)
         )
 
+    def extended_state(self, landed_state: int) -> None:
+        self.observation.subscriptions["/mavros/extended_state"](
+            SimpleNamespace(landed_state=landed_state)
+        )
+
     def odometry(self, x: float, y: float, z: float, yaw_deg: float) -> None:
         self.observation.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
 
@@ -343,6 +348,7 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
 def _fly(harness: _Harness) -> None:
     """Feed a 30 s flight into the Observation node, ending at t=130 s."""
     harness.mavros_state("OFFBOARD", True)
+    harness.extended_state(2)  # in air
     harness.odometry(0.0, 0.0, 5.0, 90.0)
     harness.sample_robot_state()
     # Detector inference takes 3 s, so delivery lags capture.
@@ -389,7 +395,7 @@ def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(
 
     assert context == (
         "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
-        "Flight Mode: OFFBOARD, Armed: True\n"
+        "Flight Mode: OFFBOARD, Armed: True, On Ground: False\n"
         "\n"
         "Detected Objects:\n"
         "1. car at (3.0m, 4.0m) - valid position, confidence=82%\n"
@@ -437,7 +443,7 @@ def test_context_has_no_history_blocks_when_memory_is_disabled(harness):
 
     assert context == (
         "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
-        "Flight Mode: OFFBOARD, Armed: True\n"
+        "Flight Mode: OFFBOARD, Armed: True, On Ground: False\n"
         "\n"
         "Detected Objects:\n"
         "1. car at (3.0m, 4.0m) - valid position, confidence=82%"

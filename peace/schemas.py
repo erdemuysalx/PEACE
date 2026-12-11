@@ -96,6 +96,11 @@ class RobotState(BaseModel):
     flight_mode: Optional[str] = Field(default=None, description="Current flight/operational mode")
     armed: bool = Field(default=False, description="True when vehicle is armed")
     connected: bool = Field(default=False, description="True when vehicle is connected")
+    on_ground: bool | None = Field(
+        default=None,
+        description="True when the flight controller reports the vehicle on the ground; "
+        "None until it reports",
+    )
 
 
 class ToolCall(BaseModel):

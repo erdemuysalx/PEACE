@@ -62,11 +62,18 @@ def _object(id_: int, label: str, world_pos: list[float]) -> LocalizedObject:
     )
 
 
-def test_subscribes_to_mavros_state_odometry_and_scene_descriptions(ros_stubs, monkeypatch):
+def test_subscribes_to_mavros_state_extended_state_odometry_and_scene_descriptions(
+    ros_stubs, monkeypatch
+):
     node = _observation_node(monkeypatch)
 
     assert node.node_name == "observation_node"
-    assert set(node.subscriptions) == {"/mavros/state", "/mavros/local_position/odom", _SCENE_TOPIC}
+    assert set(node.subscriptions) == {
+        "/mavros/state",
+        "/mavros/extended_state",
+        "/mavros/local_position/odom",
+        _SCENE_TOPIC,
+    }
 
 
 def test_takes_scene_descriptions_from_the_configured_scene_topic(ros_stubs, monkeypatch):
@@ -132,6 +139,32 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
     assert state.velocity_x == 0.5
     assert state.orientation_yaw == pytest.approx(90.0)
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
+
+
+def test_on_ground_is_unknown_until_the_extended_state_arrives(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch)
+
+    assert node.get_robot_state().on_ground is None
+
+
+# mavros_msgs/ExtendedState landed_state: 0 undefined, 1 on ground, 2 in air, 3 takeoff, 4 landing.
+@pytest.mark.parametrize(
+    ("landed_state", "on_ground"), [(0, None), (1, True), (2, False), (3, False), (4, False)]
+)
+def test_extended_state_tells_whether_the_robot_is_on_the_ground(
+    ros_stubs, monkeypatch, landed_state, on_ground
+):
+    node = _observation_node(monkeypatch)
+    clock = _FakeClock(100.0)
+    from peace.nodes import observation
+
+    monkeypatch.setattr(observation, "time", clock)
+
+    node.subscriptions["/mavros/extended_state"](SimpleNamespace(landed_state=landed_state))
+
+    state = node.get_robot_state()
+    assert state.on_ground is on_ground
+    assert state.timestamp == 100.0
 
 
 def test_records_one_robot_state_per_memory_interval_tick_capped_at_the_window(

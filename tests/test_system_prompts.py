@@ -2,9 +2,12 @@
 
 import re
 
+import pytest
+
 from peace.core.config import PeaceSettings
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.system_prompts import _load, get_planner_executor_system_prompt
+from peace.schemas import RobotState, WorldModel
+from peace.system_prompts import _load, build_context, get_planner_executor_system_prompt
 
 
 def _prompt(settings: PeaceSettings) -> str:
@@ -87,6 +90,22 @@ def test_coordinate_frame_is_measured_from_the_origin_and_launch_is_the_origin()
         "themselves."
     )
     assert not re.search(r"\bhome\b", prompt, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("on_ground", "shown"), [(True, "True"), (False, "False"), (None, "unknown")]
+)
+def test_robot_state_block_shows_whether_the_robot_is_on_the_ground(on_ground, shown):
+    robot_state = RobotState(
+        position_z=0.2, flight_mode="AUTO.LAND", armed=True, on_ground=on_ground
+    )
+
+    context = build_context(robot_state, WorldModel(), [], [], now=0.0)
+
+    assert context.split("\n\n")[0] == (
+        "Position: (0.00m, 0.00m, 0.20m), Yaw=0.0°\n"
+        f"Flight Mode: AUTO.LAND, Armed: True, On Ground: {shown}"
+    )
 
 
 def test_waypoint_altitude_is_optional():
