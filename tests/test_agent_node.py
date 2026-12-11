@@ -18,6 +18,7 @@ from peace.schemas import (
     LocalizedObject,
     RobotState,
     SceneDescription,
+    ToolResult,
     WorldModel,
 )
 from peace.system_prompts import build_context
@@ -46,12 +47,12 @@ class _FakeClock:
 class _Gate:
     """Blocks the call it wraps until released, and signals when the call has started."""
 
-    def __init__(self, result: str) -> None:
+    def __init__(self, result: ToolResult | str) -> None:
         self.result = result
         self.entered = threading.Event()
         self.release = threading.Event()
 
-    def __call__(self) -> str:
+    def __call__(self) -> ToolResult | str:
         self.entered.set()
         assert self.release.wait(_TIMEOUT)
         return self.result
@@ -77,7 +78,7 @@ class _FakeLlm:
 
 
 class _FakeTools:
-    """Tool set returning queued results (strings or callables) and counting safety stops."""
+    """Tool set returning queued results (ToolResults or callables) and counting safety stops."""
 
     def __init__(self, node, observation, constraint_svc, settings) -> None:
         self.observation = observation
@@ -85,7 +86,7 @@ class _FakeTools:
         self.calls: list[tuple[str, dict]] = []
         self.stops = 0
 
-    def execute(self, tool_name: str, arguments: dict) -> str:
+    def execute(self, tool_name: str, arguments: dict) -> ToolResult:
         self.calls.append((tool_name, arguments))
         result = self.results.pop(0)
         return result() if callable(result) else result
@@ -98,6 +99,14 @@ class _FakeTools:
 
     def clear_interrupt(self) -> None:
         pass
+
+
+def _ok(message: str) -> ToolResult:
+    return ToolResult(ok=True, message=message)
+
+
+def _failed(message: str) -> ToolResult:
+    return ToolResult(ok=False, message=message)
 
 
 def _plan(*steps: tuple[str, dict], reasoning: str = "because") -> str:
@@ -401,7 +410,7 @@ def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_histo
     h = harness(memory_enable=True, memory_window=1)
     _fly(h)
     h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
-    h.tools.results = ["ERROR: land failed", "Landed"]
+    h.tools.results = [_failed("ERROR: land failed"), _ok("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -449,14 +458,19 @@ def test_relative_times_round_to_whole_seconds():
 def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harness):
     h = harness(language_model="test-model", agent_max_replan_depth=2)
     planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
-    replanned = _Gate("Found 'car'")
+    replanned = _Gate(_ok("Found 'car'"))
 
-    def land() -> str:
+    def land() -> ToolResult:
         h.clock.now = 112.5
-        return "Landed"
+        return _ok("Landed")
 
     h.llm.responses = [planning, _plan(("localize_object", {"label": "car"}), ("land", {}))]
-    h.tools.results = ["Takeoff complete", "ERROR: Object 'car' not found", replanned, land]
+    h.tools.results = [
+        _ok("Takeoff complete"),
+        _failed("ERROR: Object 'car' not found"),
+        replanned,
+        land,
+    ]
 
     h.query(json.dumps({"query": "find the car", "metadata": {"prompt_id": "p1", "n": 3}}))
     assert planning.entered.wait(_TIMEOUT)
@@ -499,12 +513,18 @@ def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harn
         "land",
     ]
     assert steps[0]["plan_id"] == steps[1]["plan_id"] != steps[2]["plan_id"] == steps[3]["plan_id"]
+    assert [(s["ok"], s["result"]) for s in steps] == [
+        (True, "Takeoff complete"),
+        (False, "ERROR: Object 'car' not found"),
+        (True, "Found 'car'"),
+        (True, "Landed"),
+    ]
 
 
 def test_queries_and_statuses_use_the_configured_topics(harness):
     h = harness(topic_query="/x/query", topic_execution_status="/x/status")
     h.llm.responses = [_plan(("land", {}))]
-    h.tools.results = ["Landed"]
+    h.tools.results = [_ok("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -532,7 +552,7 @@ def test_failure_before_planning_publishes_failed_and_stops_safely(harness):
 
 def test_second_query_is_dropped_while_a_mission_runs(harness):
     h = harness()
-    gate = _Gate("Landed")
+    gate = _Gate(_ok("Landed"))
     h.llm.responses = [_plan(("land", {}))]
     h.tools.results = [gate]
 
@@ -563,9 +583,9 @@ def test_query_is_dropped_when_the_llm_is_unavailable(harness):
 
 def test_stop_mid_mission_interrupts_the_step_stops_safely_and_logs_aborted(harness):
     h = harness()
-    gate = _Gate("Interrupted: 'takeoff' stopped before completion")
+    gate = _Gate(_failed("Interrupted: 'takeoff' stopped before completion"))
     h.llm.responses = [_plan(("takeoff", {}), ("land", {}))]
-    h.tools.results = [gate, "Landed"]
+    h.tools.results = [gate, _ok("Landed")]
     h.tools.interrupt = gate.release.set
 
     h.query("take off and land")
@@ -592,7 +612,7 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
         return _plan(("takeoff", {}), ("land", {}))
 
     h.llm.responses = [slow_plan]
-    h.tools.results = ["Takeoff complete", "Landed"]
+    h.tools.results = [_ok("Takeoff complete"), _ok("Landed")]
     run = h.node.agent.run
     release = threading.Event()
 
@@ -629,7 +649,7 @@ def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):
 
     del h.node.agent.run
     h.llm.responses = [_plan(("land", {}))]
-    h.tools.results = ["Landed"]
+    h.tools.results = [_ok("Landed")]
     h.query("land")
     h.wait_until_terminal()
 
