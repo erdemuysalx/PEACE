@@ -25,6 +25,7 @@ from peace.exceptions import SafetyViolationError, RobotError
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import CONTROL_DISABLED, RobotTools, tool
 from peace.schemas import ToolResult
+from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
 _STREAM_RATE: float = 10.0               # Hz
@@ -177,7 +178,10 @@ class UAVTools(RobotTools):
 
     @tool
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
-        """Land at the given position (current position if omitted) and wait for touchdown."""
+        """Land at the given position (current position if omitted) and wait for touchdown.
+
+        Fails without landing if the move to (x, y) fails or the landing check refuses.
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -189,13 +193,26 @@ class UAVTools(RobotTools):
         # Use a horizontal tolerance to decide whether a re-position is needed —
         # exact float equality would force a redundant navigation step every time.
         horiz_err = math.hypot(land_x - state.position_x, land_y - state.position_y)
-        if horiz_err > 0.5:
-            self._navigate_to_waypoint(
+        if horiz_err > LANDING_SITE_TOLERANCE:
+            moved = self._navigate_to_waypoint(
                 land_x, land_y, state.position_z,
                 math.radians(state.orientation_yaw),
                 tolerance=0.5,
                 label="Navigating to landing position",
             )
+            if not moved.ok:
+                return moved
+
+        # Checked while the setpoint stream still holds the drone, so a refusal leaves it hovering.
+        before_landing = self._observation.get_robot_state()
+        try:
+            self._constraint_svc.validate_landing(
+                requested=None if x is None and y is None else (land_x, land_y),
+                position=(before_landing.position_x, before_landing.position_y),
+                objects=self._observation.get_world_model().objects,
+            )
+        except SafetyViolationError as e:
+            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
         # Stop the OFFBOARD setpoint stream BEFORE switching to AUTO.LAND so PX4
         # does not see a fresh /mavros/setpoint_position/local message arrive
