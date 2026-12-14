@@ -211,6 +211,11 @@ class _Harness:
             SimpleNamespace(landed_state=landed_state)
         )
 
+    def altitude(self, bottom_clearance: float) -> None:
+        self.observation.subscriptions["/mavros/altitude"](
+            SimpleNamespace(bottom_clearance=bottom_clearance)
+        )
+
     def odometry(self, x: float, y: float, z: float, yaw_deg: float) -> None:
         self.observation.subscriptions["/mavros/local_position/odom"](_odometry(x, y, z, yaw_deg))
 
@@ -350,11 +355,13 @@ def _fly(harness: _Harness) -> None:
     harness.mavros_state("OFFBOARD", True)
     harness.extended_state(2)  # in air
     harness.odometry(0.0, 0.0, 5.0, 90.0)
+    harness.altitude(5.02)
     harness.sample_robot_state()
     # Detector inference takes 3 s, so delivery lags capture.
     harness.scene(105.0, 108.0, [_object("person", 3.1, 4.0), _object("car", 10.2, -1.0)])
     harness.clock.now = 110.0
     harness.odometry(1.0, 0.0, 5.0, 90.0)
+    harness.altitude(3.01)  # over a 2 m obstacle
     harness.sample_robot_state()
     harness.scene(110.0, 113.0, [])
     harness.scene(115.0, 118.0, [_object("car", 3.0, 4.0, confidence=0.82)])
@@ -394,15 +401,15 @@ def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(
     context = _context_after_flight(harness(memory_enable=True))
 
     assert context == (
-        "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
+        "Position: (1.00m, 0.00m, 5.00m), Height Above Ground: 3.01m, Yaw=90.0°\n"
         "Flight Mode: OFFBOARD, Armed: True, On Ground: False\n"
         "\n"
         "Detected Objects:\n"
         "1. car at (3.0m, 4.0m) - valid position, confidence=82%\n"
         "\n"
         "--- Robot State History (oldest → newest) ---\n"
-        "t-30s  pos=(0.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
-        "t-20s  pos=(1.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
+        "t-30s  pos=(0.0,0.0,5.0)m  height_above_ground=5.0m  yaw=90°  mode=OFFBOARD  armed=True\n"
+        "t-20s  pos=(1.0,0.0,5.0)m  height_above_ground=3.0m  yaw=90°  mode=OFFBOARD  armed=True\n"
         "--- End of History ---\n"
         "\n"
         "--- World Model History (oldest → newest) ---\n"
@@ -427,7 +434,8 @@ def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_histo
         assert context.split("\n\n")[-2:] == [
             (
                 "--- Robot State History (oldest → newest) ---\n"
-                "t-20s  pos=(1.0,0.0,5.0)m  yaw=90°  mode=OFFBOARD  armed=True\n"
+                "t-20s  pos=(1.0,0.0,5.0)m  height_above_ground=3.0m  yaw=90°  mode=OFFBOARD  "
+                "armed=True\n"
                 "--- End of History ---"
             ),
             (
@@ -442,7 +450,7 @@ def test_context_has_no_history_blocks_when_memory_is_disabled(harness):
     context = _context_after_flight(harness(memory_enable=False))
 
     assert context == (
-        "Position: (1.00m, 0.00m, 5.00m), Yaw=90.0°\n"
+        "Position: (1.00m, 0.00m, 5.00m), Height Above Ground: 3.01m, Yaw=90.0°\n"
         "Flight Mode: OFFBOARD, Armed: True, On Ground: False\n"
         "\n"
         "Detected Objects:\n"

@@ -103,8 +103,47 @@ def test_robot_state_block_shows_whether_the_robot_is_on_the_ground(on_ground, s
     context = build_context(robot_state, WorldModel(), [], [], now=0.0)
 
     assert context.split("\n\n")[0] == (
-        "Position: (0.00m, 0.00m, 0.20m), Yaw=0.0°\n"
+        "Position: (0.00m, 0.00m, 0.20m), Height Above Ground: unknown, Yaw=0.0°\n"
         f"Flight Mode: AUTO.LAND, Armed: True, On Ground: {shown}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("height_above_ground", "shown"), [(1.234, "1.23m"), (0.0, "0.00m"), (None, "unknown")]
+)
+def test_robot_state_block_shows_height_above_ground_after_the_position(height_above_ground, shown):
+    # Altitude 6 m over a 4 m roof: height above ground is 2 m less than the altitude.
+    robot_state = RobotState(
+        position_x=1.0,
+        position_z=6.0,
+        height_above_ground=height_above_ground,
+        flight_mode="OFFBOARD",
+        armed=True,
+        on_ground=False,
+    )
+
+    context = build_context(robot_state, WorldModel(), [], [], now=0.0)
+
+    assert context.split("\n\n")[0] == (
+        f"Position: (1.00m, 0.00m, 6.00m), Height Above Ground: {shown}, Yaw=0.0°\n"
+        "Flight Mode: OFFBOARD, Armed: True, On Ground: False"
+    )
+
+
+def test_robot_state_history_rows_show_height_above_ground_or_unknown():
+    history = [
+        RobotState(timestamp=5.0, position_z=6.0, height_above_ground=2.04, flight_mode="OFFBOARD"),
+        RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD"),
+    ]
+
+    context = build_context(RobotState(), WorldModel(), history, [], now=10.0)
+
+    assert context.split("\n\n")[-1] == (
+        "--- Robot State History (oldest → newest) ---\n"
+        "t-5s  pos=(0.0,0.0,6.0)m  height_above_ground=2.0m  yaw=0°  mode=OFFBOARD  armed=False\n"
+        "t-2s  pos=(0.0,0.0,6.0)m  height_above_ground=unknown  yaw=0°  mode=OFFBOARD  "
+        "armed=False\n"
+        "--- End of History ---"
     )
 
 

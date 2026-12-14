@@ -5,7 +5,7 @@ import math
 import threading
 import time
 
-from mavros_msgs.msg import ExtendedState, State
+from mavros_msgs.msg import Altitude, ExtendedState, State
 from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
@@ -28,6 +28,7 @@ class ObservationNode(Node):
     Subscribes to:
       - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
       - TOPIC_NAMESPACE/extended_state — whether the vehicle is on the ground
+      - TOPIC_NAMESPACE/altitude — height above ground (`bottom_clearance`, from the rangefinder)
       - TOPIC_ODOM               — position, velocity and orientation
       - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
 
@@ -84,6 +85,13 @@ class ObservationNode(Node):
             callback_group=reentrant_cb,
         )
         self.create_subscription(
+            Altitude,
+            self.settings.topic_namespace + "/altitude",
+            self._altitude_cb,
+            best_effort_qos,
+            callback_group=reentrant_cb,
+        )
+        self.create_subscription(
             Odometry,
             self.settings.topic_odom,
             self._odom_cb,
@@ -127,6 +135,13 @@ class ObservationNode(Node):
         with self._lock:
             self._robot_state.timestamp = time.time()
             self._robot_state.on_ground = on_ground
+
+    def _altitude_cb(self, msg: Altitude) -> None:
+        """Update the height above ground from `bottom_clearance`; not finite means unknown."""
+        height = msg.bottom_clearance
+        with self._lock:
+            self._robot_state.timestamp = time.time()
+            self._robot_state.height_above_ground = height if math.isfinite(height) else None
 
     def _odom_cb(self, msg: Odometry) -> None:
         """Update position, velocity and orientation."""
