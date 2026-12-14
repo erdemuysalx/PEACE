@@ -69,6 +69,7 @@ class PerceptionNode(Node):
     job at a time to a single-worker thread pool, so slow detectors (VLM) never
     block ROS callbacks. Each job runs the PerceptionPipeline; the detector is
     chosen by settings.detector ("yolo" or "vlm") and must satisfy the Detector protocol.
+    Each scene is stamped with the capture time of its colour frame.
     """
 
     def __init__(self, detector: Detector | None = None) -> None:
@@ -78,6 +79,7 @@ class PerceptionNode(Node):
 
         # ── Image states ─────────────────────────────────────────────────────
         self._color_img: np.ndarray | None = None
+        self._color_captured_at: float = 0.0
         self._depth_img: np.ndarray | None = None
         self._img_lock = threading.Lock()
 
@@ -217,7 +219,9 @@ class PerceptionNode(Node):
         )
 
     def _color_img_cb(self, msg: Image) -> None:
-        """Convert and store the latest BGR color image, resizing to intrinsic resolution."""
+        """Store the latest colour frame as BGR at intrinsic resolution, with its capture time."""
+        # Capture time is the wall clock at receipt: camera stamps are sim time, odometry wall time.
+        captured_at = time.time()
         try:
             img = self._bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
             w, h = self._depth_svc.camera.width, self._depth_svc.camera.height
@@ -225,6 +229,7 @@ class PerceptionNode(Node):
                 img = cv2.resize(img, (w, h))
             with self._img_lock:
                 self._color_img = img
+                self._color_captured_at = captured_at
         except Exception as e:
             self.get_logger().error(f"Color image error: {e}")
 
@@ -279,10 +284,10 @@ class PerceptionNode(Node):
                 self.get_logger().warn("Images not available", throttle_duration_sec=5.0)
                 return
             color_img, depth_img = self._color_img.copy(), self._depth_img.copy()
+            captured_at = self._color_captured_at
 
         with self._pose_lock:
             pose = self._pose
-        captured_at = time.time()
 
         self._busy = True
         self._worker_pool.submit(self._run_inference, color_img, depth_img, pose, captured_at)

@@ -273,6 +273,32 @@ def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
     assert scene.timestamp == CAPTURE_TIME
 
 
+def test_scene_timestamp_is_the_capture_time_of_its_colour_frame_not_the_inference_tick(
+    ros_stubs, monkeypatch, fake_detector
+):
+    from peace.nodes import perception
+
+    clock = _Clock(CAPTURE_TIME)
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    monkeypatch.setattr(perception, "time", clock)
+    color, depth = frames()
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+
+    node._color_img_cb(SimpleNamespace(img=color))
+    clock.now += 0.4
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    clock.now += 0.3
+    node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
+    clock.now += 2.0
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    deferred.run()
+
+    published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
+    scene = SceneDescription.model_validate_json(published.data)
+    assert scene.timestamp == CAPTURE_TIME
+
+
 class _RecordingDetector:
     """Stand-in for YoloDetector / VlmDetector that records its constructor arguments."""
 

@@ -7,6 +7,7 @@ subscriptions the way MAVROS would.
 
 import concurrent.futures
 import math
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -219,8 +220,10 @@ class _ToolSeam:
             settings=self.settings,
         )
 
-    def scene(self, *objects: LocalizedObject) -> None:
-        description = SceneDescription(timestamp=time.time(), summary="", objects=list(objects))
+    def scene(self, *objects: LocalizedObject, age: float = 0.0) -> None:
+        description = SceneDescription(
+            timestamp=time.time() - age, summary="", objects=list(objects)
+        )
         scene_cb = self.observation.subscriptions[self.settings.topic_scene_description]
         scene_cb(_String(description.model_dump_json()))
 
@@ -536,6 +539,35 @@ def test_an_object_without_depth_cannot_be_approached(seam):
         ok=False, message="ERROR: Object 'person' not found or depth invalid"
     )
     assert s.drone.setpoints == []
+
+
+def test_an_object_last_seen_more_than_5_s_ago_is_refused_with_its_age(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 0.0), age=60.0)
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert not result.ok
+    match = re.fullmatch(
+        r"ERROR: Object 'person' was last seen (\d+\.\d) s ago \(limit 5 s\)", result.message
+    )
+    assert match, result.message
+    assert float(match.group(1)) == pytest.approx(60.0, abs=0.5)
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_an_object_last_seen_within_5_s_is_approached(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 0.0), age=3.0)
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert result.ok, result.message
+    assert result.message.startswith("Approached 'person' to 2.0m")
 
 
 def test_a_geofence_violation_fails_without_moving(seam):
