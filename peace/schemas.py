@@ -28,9 +28,9 @@ class LocalizedObject(Object):
     depth_meters: Optional[float] = Field(
         default=None, description="Distance to object in metres (None if invalid)"
     )
-    world_pos: list[float] = Field(
-        default_factory=list,
-        description="World position [x, y, z] in local ENU frame (metres)",
+    world_pos: list[float] | None = Field(
+        default=None,
+        description="World position [x, y, z] in local ENU frame (metres); None without depth",
     )
     depth_valid: bool = Field(default=False, description="True when depth measurement is reliable")
 

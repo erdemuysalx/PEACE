@@ -390,8 +390,17 @@ class RobotTools(ABC):
                 f"Localise step {i}/{self.LOCALIZE_STEPS}: yaw={yaw_deg:.1f}°, "
                 f"objects: {[o['label'] for o in objects]}"
             )
-            found = next((o for o in objects if o["label"] == label), None)
-            if found:
+            matches = [o for o in objects if o["label"] == label]
+            found = next((o for o in matches if o["depth_valid"]), matches[0] if matches else None)
+            if found is None:
+                continue
+            if not found["depth_valid"]:
+                # In view but without a position: keep facing it at this scan heading.
+                self._node.get_logger().info(
+                    f"Found '{label}' without a position at scan yaw={yaw_deg:.1f}°"
+                )
+                message = f"Found '{label}' (position uncertain)"
+            else:
                 bearing_rad = math.atan2(
                     found["world_y"] - hold_y, found["world_x"] - hold_x
                 )
@@ -404,7 +413,7 @@ class RobotTools(ABC):
                 self._hold_position(hold_x, hold_y, hold_z, bearing_rad)
                 self._wait(self.SCAN_SETTLE_TIME)
                 message = f"Found '{label}' at yaw={bearing_deg:.1f}°"
-                return ToolResult(ok=True, message=". ".join(filter(None, [message, clamp_note])))
+            return ToolResult(ok=True, message=". ".join(filter(None, [message, clamp_note])))
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()

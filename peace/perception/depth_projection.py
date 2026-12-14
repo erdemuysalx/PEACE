@@ -130,7 +130,7 @@ class DepthProjectionService:
 
         Returns:
             One LocalizedObject per input Object, in the same order; `depth_valid` is False
-            when no valid depth was found behind the box.
+            and `world_pos` None when no valid depth was found behind the box.
         """
         result: list[LocalizedObject] = []
         camera = self.camera
@@ -151,9 +151,7 @@ class DepthProjectionService:
 
             if len(valid) == 0:
                 result.append(
-                    LocalizedObject(
-                        **base, depth_meters=None, world_pos=[0.0, 0.0, 0.0], depth_valid=False
-                    )
+                    LocalizedObject(**base, depth_meters=None, world_pos=None, depth_valid=False)
                 )
                 continue
 

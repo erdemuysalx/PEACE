@@ -128,6 +128,27 @@ def test_scene_description_becomes_world_model_capped_at_world_model_max_objects
     ]
 
 
+def test_an_object_without_depth_keeps_its_world_position_empty(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch)
+    depthless = LocalizedObject(id=0, label="car", bbox=[10, 10, 50, 50], confidence=0.8)
+    scene = SceneDescription(timestamp=7.0, summary="", objects=[depthless])
+
+    node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data=scene.model_dump_json()))
+
+    assert node.get_world_model().objects == [
+        {
+            "id": 0,
+            "label": "car",
+            "confidence": 0.8,
+            "world_x": None,
+            "world_y": None,
+            "world_z": None,
+            "depth_meters": None,
+            "depth_valid": False,
+        }
+    ]
+
+
 def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatch):
     node = _observation_node(monkeypatch)
 

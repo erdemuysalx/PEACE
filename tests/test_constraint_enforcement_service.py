@@ -10,7 +10,7 @@ def _service() -> ConstraintEnforcementService:
     return ConstraintEnforcementService(min_altitude=0.5, max_altitude=50.0, horizontal_limit=100.0)
 
 
-def _object(label: str, x: float, y: float, *, depth_valid: bool = True) -> dict:
+def _object(label: str, x: float, y: float) -> dict:
     return {
         "id": 0,
         "label": label,
@@ -19,7 +19,7 @@ def _object(label: str, x: float, y: float, *, depth_valid: bool = True) -> dict
         "world_y": y,
         "world_z": 0.0,
         "depth_meters": 10.0,
-        "depth_valid": depth_valid,
+        "depth_valid": True,
     }
 
 
@@ -75,7 +75,16 @@ def test_the_keep_out_is_measured_from_the_requested_spot_when_there_is_one():
 
 
 def test_objects_without_a_position_are_ignored_by_the_keep_out():
-    depthless = _object("person", 0.0, 0.0, depth_valid=False)
+    depthless = {
+        "id": 0,
+        "label": "person",
+        "confidence": 0.9,
+        "world_x": None,
+        "world_y": None,
+        "world_z": None,
+        "depth_meters": None,
+        "depth_valid": False,
+    }
 
     _service().validate_landing(requested=None, position=(0.0, 0.0), objects=[depthless])
 

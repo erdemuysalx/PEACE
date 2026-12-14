@@ -65,15 +65,14 @@ def _format_objects(objects: list) -> str:
         return "No objects detected"
     lines = []
     for i, obj in enumerate(objects[:10], 1):
-        depth_status = (
-            "valid position"
+        position = (
+            f" at ({obj['world_x']:.1f}m, {obj['world_y']:.1f}m) - valid position"
             if obj.get("depth_valid", False)
-            else "position UNCERTAIN (depth sensor failure)"
+            else " - position UNCERTAIN (depth sensor failure)"
         )
         lines.append(
-            f"{i}. {obj.get('label', 'unknown')} at "
-            f"({obj.get('world_x', 0):.1f}m, {obj.get('world_y', 0):.1f}m) - "
-            f"{depth_status}, confidence={obj.get('confidence', 0):.0%}"
+            f"{i}. {obj.get('label', 'unknown')}{position}, "
+            f"confidence={obj.get('confidence', 0):.0%}"
         )
     return "\n".join(lines)
 
@@ -104,8 +103,9 @@ def _format_world_model_history(history: list[WorldModel], now: float) -> str:
     for snap in history:
         objects = (
             ", ".join(
-                f"{obj.get('label', 'unknown')} at "
-                f"({obj.get('world_x', 0):.1f}m, {obj.get('world_y', 0):.1f}m)"
+                f"{obj.get('label', 'unknown')} at ({obj['world_x']:.1f}m, {obj['world_y']:.1f}m)"
+                if obj.get("depth_valid", False)
+                else f"{obj.get('label', 'unknown')} (position UNCERTAIN)"
                 for obj in snap.objects
             )
             or "No objects detected"

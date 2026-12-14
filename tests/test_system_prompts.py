@@ -108,6 +108,48 @@ def test_robot_state_block_shows_whether_the_robot_is_on_the_ground(on_ground, s
     )
 
 
+_PERSON = {
+    "label": "person",
+    "confidence": 0.9,
+    "world_x": 3.0,
+    "world_y": 4.0,
+    "world_z": 0.0,
+    "depth_valid": True,
+}
+_DEPTHLESS_CAR = {
+    "label": "car",
+    "confidence": 0.8,
+    "world_x": None,
+    "world_y": None,
+    "world_z": None,
+    "depth_valid": False,
+}
+
+
+def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
+    world_model = WorldModel(timestamp=1.0, objects=[_PERSON, _DEPTHLESS_CAR])
+
+    context = build_context(RobotState(), world_model, [], [], now=1.0)
+
+    assert context.split("\n\n")[1] == (
+        "Detected Objects:\n"
+        "1. person at (3.0m, 4.0m) - valid position, confidence=90%\n"
+        "2. car - position UNCERTAIN (depth sensor failure), confidence=80%"
+    )
+
+
+def test_history_objects_without_depth_are_uncertain_and_have_no_coordinates():
+    past = WorldModel(timestamp=5.0, objects=[_PERSON, _DEPTHLESS_CAR])
+
+    context = build_context(RobotState(), WorldModel(), [], [past], now=10.0)
+
+    assert context.split("\n\n")[-1] == (
+        "--- World Model History (oldest → newest) ---\n"
+        "t-5s  person at (3.0m, 4.0m), car (position UNCERTAIN)\n"
+        "--- End of History ---"
+    )
+
+
 def test_waypoint_altitude_is_optional():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
