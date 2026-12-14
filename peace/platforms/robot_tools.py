@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
@@ -26,6 +27,8 @@ from peace.schemas import ToolResult
 _SCAN_SETTLE_TIME: float = 1.5      # seconds to settle at each yaw step
 _LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for object localisation
 _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
+
+_MAX_WORLD_MODEL_AGE_S: float = 5.0  # oldest world model (s since capture) navigate_to_object uses
 
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
@@ -301,11 +304,21 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        objects = self._observation.get_world_model().objects
+        world_model = self._observation.get_world_model()
+        objects = world_model.objects
         target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
         if target is None:
             return ToolResult(
                 ok=False, message=f"ERROR: Object '{label}' not found or depth invalid"
+            )
+        age = time.time() - world_model.timestamp
+        if age > _MAX_WORLD_MODEL_AGE_S:
+            return ToolResult(
+                ok=False,
+                message=(
+                    f"ERROR: Object '{label}' was last seen {age:.1f} s ago "
+                    f"(limit {_MAX_WORLD_MODEL_AGE_S:g} s)"
+                ),
             )
 
         obj_x, obj_y = target["world_x"], target["world_y"]

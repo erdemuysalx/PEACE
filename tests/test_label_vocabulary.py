@@ -1,5 +1,6 @@
 """Planner-executor prompt carries the label vocabulary; object tools reject labels outside it."""
 
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -40,7 +41,7 @@ def tools(ros_stubs):
                 node=MagicMock(name="node"),
                 observation=SimpleNamespace(
                     get_robot_state=RobotState,
-                    get_world_model=lambda: WorldModel(objects=objects),
+                    get_world_model=lambda: WorldModel(timestamp=time.time(), objects=objects),
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
                 settings=SimpleNamespace(action_enable_control=True),
