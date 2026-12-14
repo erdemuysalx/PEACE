@@ -342,6 +342,103 @@ def test_a_landing_succeeds_at_touchdown_before_the_drone_disarms(seam):
     assert s.observation.get_robot_state().armed
 
 
+# ── Landing constraints ───────────────────────────────────────────────────────
+
+
+def _person(x: float, y: float, *, depth_valid: bool = True) -> LocalizedObject:
+    return LocalizedObject(
+        id=0,
+        label="person",
+        bbox=[10, 10, 50, 50],
+        confidence=0.9,
+        depth_meters=12.0 if depth_valid else None,
+        world_pos=[x, y, 0.0] if depth_valid else [0.0, 0.0, 0.0],
+        depth_valid=depth_valid,
+    )
+
+
+def test_a_landing_whose_move_falls_short_fails_and_holds_without_landing(seam):
+    s = seam(reach=4.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert result.message.startswith("Navigating to landing position (arrival timeout)")
+    assert "AUTO.LAND" not in s.drone.modes
+    _assert_pose(s.drone.next_setpoint(after=published), s.measured())
+    assert s.measured()[2] == pytest.approx(5.0)
+
+
+def test_a_landing_outside_the_geofence_fails_without_commanding_anything(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": 150.0, "y": 0.0})
+
+    assert not result.ok
+    assert result.message.startswith("ERROR: Safety violation")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+
+
+def test_a_landing_here_near_an_object_is_refused_without_commanding_anything(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(2.0, 0.0))
+
+    result = s.tools.execute("land", {})
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            "ERROR: Safety violation — Landing keep-out violated: 'person' at (2.0, 0.0) is "
+            "2.0 m from the landing spot (0.0, 0.0); at least 3 m required"
+        ),
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_a_landing_at_a_spot_near_an_object_is_refused_and_the_drone_holds_there(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 1.0))
+
+    result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
+    published = s.drone.setpoint_count()
+
+    assert not result.ok
+    assert result.message.startswith("ERROR: Safety violation — Landing keep-out violated: ")
+    assert "AUTO.LAND" not in s.drone.modes
+    _assert_pose(s.drone.next_setpoint(after=published), (10.0, 0.0, 5.0, 0.0))
+    _assert_pose(s.measured(), (10.0, 0.0, 5.0, 0.0))
+
+
+def test_a_landing_spot_clear_of_objects_lands_even_when_the_drone_hovers_just_short_of_it(seam):
+    s = seam()
+    s.drone.spawn(10.4, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(13.1, 0.0))
+
+    result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
+
+    assert result == ToolResult(ok=True, message="Landed at (10.0,0.0), altitude=0.00m")
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
+def test_a_landing_clear_of_objects_ignores_objects_without_a_position(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(4.0, 0.0), _person(0.0, 0.0, depth_valid=False))
+
+    result = s.tools.execute("land", {})
+
+    assert result == ToolResult(ok=True, message="Landed at (0.0,0.0), altitude=0.00m")
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
 def test_a_rejected_arming_fails(seam):
     s = seam(arms=False)
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
