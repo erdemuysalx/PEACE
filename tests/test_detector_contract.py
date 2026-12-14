@@ -224,6 +224,7 @@ def test_depth_projection_yields_expected_world_positions(contract_scene):
     assert by_label["car"].depth_valid
     assert by_label["car"].world_pos == pytest.approx([11.0, 12.0, 5.0], abs=0.1)
     assert not by_label["bench"].depth_valid
+    assert by_label["bench"].world_pos is None
 
 
 def test_failing_detector_raises_inference_error(make_detector):

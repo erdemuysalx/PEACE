@@ -185,7 +185,7 @@ def test_depth_is_read_along_the_viewing_ray_of_each_colour_pixel(
     assert person.world_pos == pytest.approx([4.0, 8.132, 3.461])
     assert not car.depth_valid
     assert car.depth_meters is None
-    assert car.world_pos == [0.0, 0.0, 0.0]
+    assert car.world_pos is None
 
 
 @pytest.mark.parametrize(

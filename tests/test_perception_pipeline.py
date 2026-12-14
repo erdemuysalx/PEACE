@@ -53,7 +53,7 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     bench = by_label["bench"]
     assert not bench.depth_valid
     assert bench.depth_meters is None
-    assert bench.world_pos == [0.0, 0.0, 0.0]
+    assert bench.world_pos is None
 
     assert scene.timestamp == CAPTURE_TIME
     assert scene.summary == "2 object(s) with valid depth"
@@ -137,7 +137,7 @@ def test_objects_are_localized_with_the_full_orientation(
     assert car.world_pos == pytest.approx(car_pos, abs=1e-3)
     assert not bench.depth_valid
     assert bench.depth_meters is None
-    assert bench.world_pos == [0.0, 0.0, 0.0]
+    assert bench.world_pos is None
     assert scene.camera_pos == pytest.approx([1.0, 2.0, 5.0])
 
 

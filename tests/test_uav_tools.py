@@ -352,7 +352,7 @@ def _person(x: float, y: float, *, depth_valid: bool = True) -> LocalizedObject:
         bbox=[10, 10, 50, 50],
         confidence=0.9,
         depth_meters=12.0 if depth_valid else None,
-        world_pos=[x, y, 0.0] if depth_valid else [0.0, 0.0, 0.0],
+        world_pos=[x, y, 0.0] if depth_valid else None,
         depth_valid=depth_valid,
     )
 
@@ -525,6 +525,19 @@ def test_a_missing_object_fails(seam):
     assert result.message == "ERROR: Object 'car' not found or depth invalid"
 
 
+def test_an_object_without_depth_cannot_be_approached(seam):
+    s = seam()
+    s.drone.spawn(1.0, 2.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(0.0, 0.0, depth_valid=False))
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert result == ToolResult(
+        ok=False, message="ERROR: Object 'person' not found or depth invalid"
+    )
+    assert s.drone.setpoints == []
+
+
 def test_a_geofence_violation_fails_without_moving(seam):
     s = seam()
     s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
@@ -566,6 +579,35 @@ def test_a_scan_that_finds_nothing_fails_and_holds_at_the_measured_position_and_
     assert not result.ok
     assert result.message == "ERROR: 'car' not found after full 360° scan"
     _assert_pose(s.drone.next_setpoint(after=published), s.measured())
+
+
+def test_a_scan_that_finds_an_object_without_depth_holds_the_scan_heading_and_succeeds(seam):
+    s = seam()
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(1.0, 2.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(0.0, 0.0, depth_valid=False))
+
+    result = s.tools.execute("localize_object", {"label": "person"})
+    published = s.drone.setpoint_count()
+
+    assert result == ToolResult(ok=True, message="Found 'person' (position uncertain)")
+    # The first scan step faces 90 deg; turning toward the Origin would face -116.6 deg.
+    _assert_pose(s.drone.next_setpoint(after=published), (1.0, 2.0, 5.0, 90.0))
+
+
+def test_a_scan_prefers_an_object_with_a_position_over_one_without(seam):
+    s = seam()
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(0.0, 0.0, depth_valid=False), _person(0.0, -10.0))
+
+    result = s.tools.execute("localize_object", {"label": "person"})
+    published = s.drone.setpoint_count()
+
+    assert result == ToolResult(ok=True, message="Found 'person' at yaw=-90.0°")
+    _assert_pose(s.drone.next_setpoint(after=published), (0.0, 0.0, 5.0, -90.0))
 
 
 # ── Altitude clamp ────────────────────────────────────────────────────────────
