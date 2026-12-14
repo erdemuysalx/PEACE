@@ -62,7 +62,7 @@ def _object(id_: int, label: str, world_pos: list[float]) -> LocalizedObject:
     )
 
 
-def test_subscribes_to_mavros_state_extended_state_odometry_and_scene_descriptions(
+def test_subscribes_to_mavros_state_extended_state_altitude_odometry_and_scene_descriptions(
     ros_stubs, monkeypatch
 ):
     node = _observation_node(monkeypatch)
@@ -71,6 +71,7 @@ def test_subscribes_to_mavros_state_extended_state_odometry_and_scene_descriptio
     assert set(node.subscriptions) == {
         "/mavros/state",
         "/mavros/extended_state",
+        "/mavros/altitude",
         "/mavros/local_position/odom",
         _SCENE_TOPIC,
     }
@@ -186,6 +187,39 @@ def test_extended_state_tells_whether_the_robot_is_on_the_ground(
     state = node.get_robot_state()
     assert state.on_ground is on_ground
     assert state.timestamp == 100.0
+
+
+def test_height_above_ground_is_unknown_until_the_altitude_arrives(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch)
+
+    assert node.get_robot_state().height_above_ground is None
+
+
+def test_altitude_message_sets_the_height_above_ground(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch)
+    clock = _FakeClock(100.0)
+    from peace.nodes import observation
+
+    monkeypatch.setattr(observation, "time", clock)
+
+    node.subscriptions["/mavros/altitude"](SimpleNamespace(bottom_clearance=4.82))
+
+    state = node.get_robot_state()
+    assert state.height_above_ground == 4.82
+    assert state.timestamp == 100.0
+
+
+@pytest.mark.parametrize("reading", [math.nan, math.inf, -math.inf])
+def test_a_reading_that_is_not_finite_makes_height_above_ground_unknown(
+    ros_stubs, monkeypatch, reading
+):
+    node = _observation_node(monkeypatch)
+    altitude_cb = node.subscriptions["/mavros/altitude"]
+
+    altitude_cb(SimpleNamespace(bottom_clearance=4.82))
+    altitude_cb(SimpleNamespace(bottom_clearance=reading))
+
+    assert node.get_robot_state().height_above_ground is None
 
 
 def test_records_one_robot_state_per_memory_interval_tick_capped_at_the_window(

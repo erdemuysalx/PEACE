@@ -101,6 +101,11 @@ class RobotState(BaseModel):
         description="True when the flight controller reports the vehicle on the ground; "
         "None until it reports",
     )
+    height_above_ground: float | None = Field(
+        default=None,
+        description="Downward-rangefinder distance to the surface below (metres); "
+        "None without a finite reading",
+    )
 
 
 class ToolCall(BaseModel):

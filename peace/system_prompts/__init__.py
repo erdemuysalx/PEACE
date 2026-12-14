@@ -82,13 +82,21 @@ def _relative_time(timestamp: float, now: float) -> str:
     return f"t-{round(now - timestamp)}s"
 
 
+def _format_height_above_ground(height_above_ground: float | None, decimals: int) -> str:
+    """Render the height above ground in metres, or `unknown` without a reading."""
+    if height_above_ground is None:
+        return "unknown"
+    return f"{height_above_ground:.{decimals}f}m"
+
+
 def _format_robot_state_history(history: list[RobotState], now: float) -> str:
-    """Format robot-state snapshots as one row each: position, yaw, flight mode and armed."""
+    """Format robot-state snapshots as one row each: position, height above ground, yaw, mode."""
     lines = ["--- Robot State History (oldest → newest) ---"]
     for snap in history:
         lines.append(
             f"{_relative_time(snap.timestamp, now)}  "
             f"pos=({snap.position_x:.1f},{snap.position_y:.1f},{snap.position_z:.1f})m  "
+            f"height_above_ground={_format_height_above_ground(snap.height_above_ground, 1)}  "
             f"yaw={snap.orientation_yaw:.0f}°  "
             f"mode={snap.flight_mode or '?'}  "
             f"armed={snap.armed}"
@@ -116,11 +124,12 @@ def _format_world_model_history(history: list[WorldModel], now: float) -> str:
 
 
 def _format_robot_state_block(robot_state: RobotState) -> str:
-    """Format the robot state (position, orientation, flight status) into a compact block."""
+    """Format the robot state (position, height above ground, orientation, status) into a block."""
     on_ground = "unknown" if robot_state.on_ground is None else robot_state.on_ground
     return (
         f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, "
         f"{robot_state.position_z:.2f}m), "
+        f"Height Above Ground: {_format_height_above_ground(robot_state.height_above_ground, 2)}, "
         f"Yaw={robot_state.orientation_yaw:.1f}°\n"
         f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, Armed: {robot_state.armed}, "
         f"On Ground: {on_ground}"
