@@ -1292,6 +1292,129 @@ def test_with_a_speed_limit_a_path_across_a_no_fly_zone_is_still_refused(seam):
     assert s.drone.modes == []
 
 
+# ── Planner-chosen move speed ─────────────────────────────────────────────────
+
+# Each move starts at (0, 0, 10) facing east and ends 3 m away (the person is 5 m east and
+# navigate_to_object stops 2 m short of it).
+_SPEED_MOVES = [
+    ("forward", {"dist": 3.0}, (3.0, 0.0, 10.0)),
+    ("backward", {"dist": 3.0}, (-3.0, 0.0, 10.0)),
+    ("left", {"dist": 3.0}, (0.0, 3.0, 10.0)),
+    ("right", {"dist": 3.0}, (0.0, -3.0, 10.0)),
+    ("up", {"dist": 3.0}, (0.0, 0.0, 13.0)),
+    ("down", {"dist": 3.0}, (0.0, 0.0, 7.0)),
+    ("waypoint", {"x": 3.0, "y": 0.0}, (3.0, 0.0, 10.0)),
+    ("navigate_to_object", {"label": "person"}, (3.0, 0.0, 10.0)),
+]
+_SPEED_MOVE_IDS = [tool for tool, _, _ in _SPEED_MOVES]
+
+
+def _speed_seam(seam, max_speed: float | None) -> _ToolSeam:
+    s = seam(max_speed=max_speed)
+    s.drone.spawn(0.0, 0.0, 10.0, 0.0, airborne=True)
+    s.scene(_person(5.0, 0.0))
+    return s
+
+
+@pytest.mark.parametrize("max_speed", [None, 10.0], ids=["no-speed-limit", "speed-limit"])
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_move_with_a_speed_is_paced_at_that_speed(seam, tool, args, end, max_speed):
+    s = _speed_seam(seam, max_speed)
+
+    result = s.tools.execute(tool, {**args, "speed": 5.0})
+    setpoints = _settled_setpoints(s)
+
+    assert result.ok, result.message
+    assert "Speed clamped" not in result.message
+    # 5 m/s at the 10 Hz stream rate: 0.5 m per setpoint.
+    gaps = _gaps((0.0, 0.0, 10.0), setpoints)
+    assert max(gaps) == pytest.approx(0.5)
+    assert all(gap <= 0.5 + 1e-9 for gap in gaps)
+    _assert_pose(setpoints[-1], (*end, 0.0))
+
+
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_speed_above_the_limit_flies_at_the_limit_and_names_the_clamp(seam, tool, args, end):
+    s = _speed_seam(seam, max_speed=10.0)
+
+    result = s.tools.execute(tool, {**args, "speed": 50.0})
+    setpoints = _settled_setpoints(s)
+
+    assert result.ok, result.message
+    assert "Speed clamped to 10.0 m/s (requested 50.0 m/s) by the speed limit" in result.message
+    # 10 m/s at the 10 Hz stream rate: 1 m per setpoint.
+    gaps = _gaps((0.0, 0.0, 10.0), setpoints)
+    assert max(gaps) == pytest.approx(1.0)
+    assert all(gap <= 1.0 + 1e-9 for gap in gaps)
+    _assert_pose(setpoints[-1], (*end, 0.0))
+
+
+def test_the_speed_clamp_note_follows_the_altitude_clamp_note(seam):
+    s = seam(max_speed=10.0)
+    s.drone.spawn(0.0, 0.0, 45.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 1.0, "y": 0.0, "z": 60.0, "speed": 50.0})
+
+    assert result.ok, result.message
+    assert result.message.startswith(
+        "Moved to waypoint (1.0,0.0,60.0)m. "
+        "Altitude clamped to 50.0 m (requested 60.0 m) by the ceiling of 50 m above the Origin. "
+        "Speed clamped to 10.0 m/s (requested 50.0 m/s) by the speed limit. Position: "
+    )
+
+
+@pytest.mark.parametrize("speed", [0.0, -1.0, math.nan])
+@pytest.mark.parametrize("max_speed", [None, 10.0], ids=["no-speed-limit", "speed-limit"])
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_speed_of_zero_or_less_fails_without_commanding_anything(
+    seam, tool, args, end, max_speed, speed
+):
+    s = _speed_seam(seam, max_speed)
+
+    result = s.tools.execute(tool, {**args, "speed": speed})
+
+    assert result == ToolResult(
+        ok=False,
+        message=f"ERROR: Safety violation — Speed must be above 0 m/s (requested {speed:g} m/s)",
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_dry_run_with_a_speed_succeeds_without_commanding_anything(seam, tool, args, end):
+    s = _speed_seam(seam, max_speed=2.0)
+    s.settings.action_enable_control = False
+
+    result = s.tools.execute(tool, {**args, "speed": 1.0})
+
+    assert result == ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("takeoff", {}),
+        ("land", {}),
+        ("localize_object", {"label": "person"}),
+        ("rotate", {"degrees": 90.0}),
+    ],
+)
+def test_tools_without_a_speed_argument_reject_one_without_commanding_anything(seam, tool, args):
+    s = _speed_seam(seam, max_speed=2.0)
+
+    result = s.tools.execute(tool, {**args, "speed": 1.0})
+
+    assert not result.ok
+    assert result.message.startswith(f"ERROR: Bad arguments for '{tool}':")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+
+
 # ── Interruption and safety stop ──────────────────────────────────────────────
 
 

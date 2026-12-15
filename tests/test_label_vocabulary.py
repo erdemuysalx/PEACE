@@ -48,7 +48,7 @@ def tools(ros_stubs):
             )
             self.motion: list[tuple] = []
 
-        def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label):
+        def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label, speed):
             self.motion.append(("navigate", x, y, z))
             return ToolResult(ok=True, message=label)
 

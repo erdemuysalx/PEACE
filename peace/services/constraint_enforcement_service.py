@@ -160,9 +160,9 @@ class ConstraintEnforcementService:
             flight controller picks), and "speed limit" if the limit lowered the request, else "".
 
         Raises:
-            SafetyViolationError: The requested speed is 0 or less.
+            SafetyViolationError: The requested speed is 0 or less, or NaN.
         """
-        if requested is not None and requested <= 0.0:
+        if requested is not None and not requested > 0.0:
             raise SafetyViolationError(f"Speed must be above 0 m/s (requested {requested:g} m/s)")
         if self.max_speed is None:
             return requested, ""

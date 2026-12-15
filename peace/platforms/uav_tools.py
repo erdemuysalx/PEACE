@@ -114,8 +114,11 @@ class UAVTools(RobotTools):
     # ── UAV-specific tools ────────────────────────────────────────────────────
 
     @tool
-    def up(self, dist: float = 0.5) -> ToolResult:
-        """Move up dist metres."""
+    def up(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move up dist metres.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -123,12 +126,22 @@ class UAVTools(RobotTools):
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z + dist
-        return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
-                                          tolerance=0.3, label=f"Moved up {dist}m")
+        return self._navigate_to_waypoint(
+            state.position_x,
+            state.position_y,
+            tz,
+            yaw_rad,
+            tolerance=0.3,
+            label=f"Moved up {dist}m",
+            speed=speed,
+        )
 
     @tool
-    def down(self, dist: float = 0.5) -> ToolResult:
-        """Move down dist metres."""
+    def down(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move down dist metres.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -143,8 +156,15 @@ class UAVTools(RobotTools):
             )
         except SafetyViolationError as e:
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
-        return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
-                                          tolerance=0.3, label=f"Moved down {dist}m")
+        return self._navigate_to_waypoint(
+            state.position_x,
+            state.position_y,
+            tz,
+            yaw_rad,
+            tolerance=0.3,
+            label=f"Moved down {dist}m",
+            speed=speed,
+        )
 
     @tool
     def arm(self) -> ToolResult:
@@ -245,6 +265,7 @@ class UAVTools(RobotTools):
                 math.radians(state.orientation_yaw),
                 tolerance=0.5,
                 label="Navigating to landing position",
+                speed=None,
             )
             if not moved.ok:
                 return moved
@@ -309,12 +330,13 @@ class UAVTools(RobotTools):
         yaw_rad: float,
         tolerance: float,
         label: str,
+        speed: float | None,
     ) -> ToolResult:
         """Stream setpoints, engage OFFBOARD, wait for arrival (see `RobotTools`)."""
         move_start = self._observation.get_robot_state()
         try:
             z, clamp_note = self._clamp_altitude(z)
-            speed, _ = self._constraint_svc.clamp_speed(None)
+            speed, speed_note = self._clamp_speed(speed)
             self._constraint_svc.validate_position(
                 x, y, z, current=(move_start.position_x, move_start.position_y)
             )
@@ -350,7 +372,7 @@ class UAVTools(RobotTools):
         )
         return ToolResult(
             ok=outcome == "arrived",
-            message=". ".join(filter(None, [summary, clamp_note, pos_str])),
+            message=". ".join(filter(None, [summary, clamp_note, speed_note, pos_str])),
         )
 
     def _motion_refusal(self) -> ToolResult | None:

@@ -167,6 +167,23 @@ class RobotTools(ABC):
             return z, ""
         return clamped, f"Altitude clamped to {clamped:.1f} m (requested {z:.1f} m) by the {limit}"
 
+    def _clamp_speed(self, speed: float | None) -> tuple[float | None, str]:
+        """Cap a requested move speed by the Speed limit.
+
+        Returns:
+            The speed the move flies at in m/s (None = unpaced) and a note naming the clamp
+            for the tool's message, or an empty note when the request was within the limit.
+
+        Raises:
+            SafetyViolationError: speed is 0 or less.
+        """
+        clamped, limit = self._constraint_svc.clamp_speed(speed)
+        if not limit:
+            return clamped, ""
+        return clamped, (
+            f"Speed clamped to {clamped:.1f} m/s (requested {speed:.1f} m/s) by the {limit}"
+        )
+
     def _motion_refusal(self) -> ToolResult | None:
         """Return the failed result a movement tool gives when the robot can't move now, else None.
 
@@ -187,8 +204,11 @@ class RobotTools(ABC):
     # ── Generic motion primitives (concrete; expressed via abstract hooks) ────
 
     @tool
-    def forward(self, dist: float = 0.5) -> ToolResult:
-        """Move forward dist metres relative to current body heading."""
+    def forward(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move forward dist metres relative to current body heading.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -198,12 +218,16 @@ class RobotTools(ABC):
         dx = math.cos(yaw_rad) * dist
         dy = math.sin(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
-        return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
-                                          label=f"Moved forward {dist}m")
+        return self._navigate_to_waypoint(
+            tx, ty, tz, yaw_rad, tolerance=0.3, label=f"Moved forward {dist}m", speed=speed
+        )
 
     @tool
-    def backward(self, dist: float = 0.5) -> ToolResult:
-        """Move backward dist metres relative to current body heading."""
+    def backward(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move backward dist metres relative to current body heading.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -213,12 +237,16 @@ class RobotTools(ABC):
         dx = math.cos(yaw_rad) * (-dist)
         dy = math.sin(yaw_rad) * (-dist)
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
-        return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
-                                          label=f"Moved backward {dist}m")
+        return self._navigate_to_waypoint(
+            tx, ty, tz, yaw_rad, tolerance=0.3, label=f"Moved backward {dist}m", speed=speed
+        )
 
     @tool
-    def left(self, dist: float = 0.5) -> ToolResult:
-        """Move left dist metres relative to current body heading."""
+    def left(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move left dist metres relative to current body heading.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -228,12 +256,16 @@ class RobotTools(ABC):
         dx = -math.sin(yaw_rad) * dist
         dy = math.cos(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
-        return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
-                                          label=f"Moved left {dist}m")
+        return self._navigate_to_waypoint(
+            tx, ty, tz, yaw_rad, tolerance=0.3, label=f"Moved left {dist}m", speed=speed
+        )
 
     @tool
-    def right(self, dist: float = 0.5) -> ToolResult:
-        """Move right dist metres relative to current body heading."""
+    def right(self, dist: float = 0.5, speed: float | None = None) -> ToolResult:
+        """Move right dist metres relative to current body heading.
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -243,8 +275,9 @@ class RobotTools(ABC):
         dx = math.sin(yaw_rad) * dist
         dy = -math.cos(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
-        return self._navigate_to_waypoint(tx, ty, tz, yaw_rad, tolerance=0.3,
-                                          label=f"Moved right {dist}m")
+        return self._navigate_to_waypoint(
+            tx, ty, tz, yaw_rad, tolerance=0.3, label=f"Moved right {dist}m", speed=speed
+        )
 
     @tool
     def rotate(self, degrees: float) -> ToolResult:
@@ -280,8 +313,12 @@ class RobotTools(ABC):
         z: Optional[float] = None,
         yaw: Optional[float] = None,
         tolerance: float = 0.5,
+        speed: float | None = None,
     ) -> ToolResult:
-        """Fly/drive to an absolute ENU position (z=None keeps the current altitude)."""
+        """Fly/drive to an absolute ENU position (z=None keeps the current altitude).
+
+        speed is in m/s (None = fastest allowed).
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
@@ -290,8 +327,15 @@ class RobotTools(ABC):
         if z is None:
             z = state.position_z
         yaw_rad = math.radians(yaw) if yaw is not None else math.radians(state.orientation_yaw)
-        return self._navigate_to_waypoint(x, y, z, yaw_rad, tolerance=tolerance,
-                                          label=f"Moved to waypoint ({x:.1f},{y:.1f},{z:.1f})m")
+        return self._navigate_to_waypoint(
+            x,
+            y,
+            z,
+            yaw_rad,
+            tolerance=tolerance,
+            label=f"Moved to waypoint ({x:.1f},{y:.1f},{z:.1f})m",
+            speed=speed,
+        )
 
     @tool
     def navigate_to_object(
@@ -300,8 +344,12 @@ class RobotTools(ABC):
         stop_distance: float = 2.0,
         z: Optional[float] = None,
         tolerance: float = 0.5,
+        speed: float | None = None,
     ) -> ToolResult:
-        """Move toward a detected object and stop stop_distance metres short."""
+        """Move toward a detected object and stop stop_distance metres short.
+
+        speed is in m/s (None = fastest allowed).
+        """
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
@@ -347,8 +395,13 @@ class RobotTools(ABC):
             f"Approaching '{label}': stopping {stop_distance}m short at ({ap_x:.1f},{ap_y:.1f})"
         )
         result = self._navigate_to_waypoint(
-            ap_x, ap_y, alt, approach_yaw, tolerance=tolerance,
-            label=f"Approached '{label}' to {stop_distance}m"
+            ap_x,
+            ap_y,
+            alt,
+            approach_yaw,
+            tolerance=tolerance,
+            label=f"Approached '{label}' to {stop_distance}m",
+            speed=speed,
         )
 
         objects_after = self._observation.get_world_model().objects
@@ -451,14 +504,16 @@ class RobotTools(ABC):
         yaw_rad: float,
         tolerance: float,
         label: str,
+        speed: float | None,
     ) -> ToolResult:
         """Drive the platform to (x, y, z, yaw) and block until arrival or timeout.
 
-        The altitude is clamped to the minimum clearance and the ceiling (named in the
-        message) and the position checked against the geofence first; a descent while the
-        height above ground is unknown fails without moving. With a Speed limit the commanded
-        position advances toward the target at the limit, and the arrival wait grows with the
-        move's distance divided by its speed. On a timeout the platform holds
+        The altitude is clamped to the minimum clearance and the ceiling, and the speed (m/s,
+        None = fastest allowed) to the Speed limit, each clamp named in the message; then the
+        position is checked against the geofence. A descent while the height above ground is
+        unknown, or a speed of 0 or less, fails without moving. With a speed or a Speed limit
+        the commanded position advances toward the target at that speed, and the arrival wait
+        grows with the move's distance divided by its speed. On a timeout the platform holds
         at its measured position and heading, and the result is failed. A measured height
         above ground below the minimum clearance during the move stops it, climbs back to
         the minimum clearance at the current x/y, and fails the result.

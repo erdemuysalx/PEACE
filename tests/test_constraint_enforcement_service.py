@@ -51,7 +51,7 @@ def test_a_move_flies_at_the_requested_speed_capped_by_the_speed_limit(
 
 
 @pytest.mark.parametrize("max_speed", [None, 2.0], ids=["no-limit", "limit"])
-@pytest.mark.parametrize("requested", [0.0, -1.0])
+@pytest.mark.parametrize("requested", [0.0, -1.0, float("nan")])
 def test_a_requested_speed_of_zero_or_less_is_refused(max_speed, requested):
     with pytest.raises(SafetyViolationError) as error:
         _service(max_speed=max_speed).clamp_speed(requested)
