@@ -6,8 +6,13 @@ import pytest
 
 from peace.core.config import PeaceSettings
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import NoFlyZone, RobotState, WorldModel
 from peace.system_prompts import _load, build_context, get_planner_executor_system_prompt
+
+_ZONES = [
+    {"name": "private garden", "x": [-40, -20], "y": [0, 20]},
+    {"name": "military area", "x": [40.5, 60], "y": [-40, -20.25]},
+]
 
 
 def _prompt(settings: PeaceSettings) -> str:
@@ -15,6 +20,7 @@ def _prompt(settings: PeaceSettings) -> str:
         max_altitude=settings.action_max_altitude,
         min_clearance=settings.action_min_clearance,
         horizontal_limit=settings.action_horizontal_limit,
+        no_fly_zones=settings.geofence_no_fly_zones,
     )
 
 
@@ -53,14 +59,32 @@ def test_configured_limits_replace_the_defaults():
     assert '"altitude 5.0 m is within [1.5, 30] m limit"' in prompt
 
 
+def test_configured_no_fly_zones_are_listed_after_the_horizontal_geofence():
+    settings = PeaceSettings(_env_file=None, geofence_no_fly_zones=_ZONES)
+
+    prompt = _prompt(settings)
+
+    assert _section(prompt, "SAFETY LIMITS") == (
+        "- Ceiling: 50 m above the Origin and above the ground\n"
+        "- Minimum clearance: 0.5 m above the ground\n"
+        "- Geofence: ±500 m in x and y from the Origin\n"
+        '- No-fly zone "private garden": x -40 to -20 m, y 0 to 20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        '- No-fly zone "military area": x 40.5 to 60 m, y -40 to -20.25 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        "- Never plan a waypoint or takeoff height outside these limits"
+    )
+
+
 def test_only_the_placeholders_are_filled():
     template = _load("planner_executor.txt")
     assert template.count("{label_vocabulary}") == 1
+    assert template.count("{no_fly_zones}") == 1
     for placeholder in ("{max_altitude}", "{min_clearance}", "{horizontal_limit}"):
         assert placeholder in template
 
     prompt = get_planner_executor_system_prompt(
-        max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0
+        max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[]
     )
 
     assert prompt == (
@@ -68,7 +92,20 @@ def test_only_the_placeholders_are_filled():
         .replace("{max_altitude}", "50")
         .replace("{min_clearance}", "0.5")
         .replace("{horizontal_limit}", "500")
+        .replace("{no_fly_zones}", "")
     )
+
+
+@pytest.mark.parametrize("zones", [[], _ZONES], ids=["no-zones", "zones"])
+def test_no_placeholder_is_left_unreplaced(zones):
+    prompt = get_planner_executor_system_prompt(
+        max_altitude=50.0,
+        min_clearance=0.5,
+        horizontal_limit=500.0,
+        no_fly_zones=[NoFlyZone(**zone) for zone in zones],
+    )
+
+    assert re.findall(r"\{[a-z_]+\}", prompt) == []
 
 
 def test_coordinate_frame_is_measured_from_the_origin_and_launch_is_the_origin():

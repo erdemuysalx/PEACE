@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.exceptions import InferenceError
+from peace.exceptions import InferenceError, SafetyViolationError
 from peace.memory import Memory
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
@@ -82,6 +82,7 @@ class _FakeTools:
 
     def __init__(self, node, observation, constraint_svc, settings) -> None:
         self.observation = observation
+        self.constraint_svc = constraint_svc
         self.results: list = []
         self.calls: list[tuple[str, dict]] = []
         self.stops = 0
@@ -395,6 +396,45 @@ def test_system_prompt_states_the_configured_limits(harness):
         "- Minimum clearance: 1.5 m above the ground\n"
         "- Geofence: ±100 m in x and y from the Origin\n"
     ) in system["content"]
+
+
+def test_system_prompt_lists_the_configured_no_fly_zones_after_the_horizontal_geofence(harness):
+    h = harness(
+        geofence_no_fly_zones=[
+            {"name": "private garden", "x": [-40, -20], "y": [0, 20]},
+            {"name": "military area", "x": [40, 60], "y": [-40, -20]},
+        ]
+    )
+    h.llm.responses = [_plan()]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((system, _),) = h.llm.messages
+    assert (
+        "- Geofence: ±500 m in x and y from the Origin\n"
+        '- No-fly zone "private garden": x -40 to -20 m, y 0 to 20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        '- No-fly zone "military area": x 40 to 60 m, y -40 to -20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        "- Never plan a waypoint or takeoff height outside these limits\n"
+    ) in system["content"]
+
+
+def test_the_tools_constraint_service_refuses_targets_in_the_configured_no_fly_zones(harness):
+    h = harness(geofence_no_fly_zones=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}])
+
+    with pytest.raises(SafetyViolationError) as error:
+        h.tools.constraint_svc.validate_position(-30.0, 10.0, 5.0, current=(0.0, 0.0))
+
+    assert str(error.value) == (
+        "No-fly zone violated: target (-30.0, 10.0) is inside 'private garden' "
+        "(x -40 to -20 m, y 0 to 20 m)"
+    )
+
+
+def test_without_no_fly_zones_the_tools_constraint_service_allows_the_garden(harness):
+    harness().tools.constraint_svc.validate_position(-30.0, 10.0, 5.0, current=(0.0, 0.0))
 
 
 def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):

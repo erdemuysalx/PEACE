@@ -384,7 +384,9 @@ class RobotTools(ABC):
             # A given position moves the robot, so it gets the same checks as waypoint.
             try:
                 hold_z, clamp_note = self._clamp_altitude(hold_z)
-                self._constraint_svc.validate_position(hold_x, hold_y, hold_z)
+                self._constraint_svc.validate_position(
+                    hold_x, hold_y, hold_z, current=(state.position_x, state.position_y)
+                )
             except SafetyViolationError as e:
                 return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
         start_yaw_deg = state.orientation_yaw

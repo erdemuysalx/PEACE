@@ -12,7 +12,7 @@ from peace.system_prompts import get_planner_executor_system_prompt
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
 _PROMPT = get_planner_executor_system_prompt(
-    max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0
+    max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[]
 )
 
 

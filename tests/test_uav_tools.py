@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.schemas import LocalizedObject, SceneDescription, ToolResult
+from peace.schemas import LocalizedObject, NoFlyZone, SceneDescription, ToolResult
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 
 _COMMAND_TIMEOUT = 0.5
@@ -227,7 +227,9 @@ class _SimDrone:
 class _ToolSeam:
     """UAVTools wired to a real Observation node, a real constraint service and a _SimDrone."""
 
-    def __init__(self, ros_stubs, monkeypatch, **drone) -> None:
+    def __init__(
+        self, ros_stubs, monkeypatch, no_fly_zones: list[NoFlyZone] | None = None, **drone
+    ) -> None:
         ros_stubs["geometry_msgs.msg"].PoseStamped = _PoseStamped
         ros_stubs["geometry_msgs.msg"].Point = SimpleNamespace
         ros_stubs["geometry_msgs.msg"].Quaternion = SimpleNamespace
@@ -243,6 +245,7 @@ class _ToolSeam:
             action_max_altitude=50.0,
             action_min_clearance=0.5,
             action_horizontal_limit=100.0,
+            geofence_no_fly_zones=no_fly_zones or [],
         )
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
         self.observation = observation.ObservationNode()
@@ -254,6 +257,7 @@ class _ToolSeam:
                 min_clearance=self.settings.action_min_clearance,
                 max_altitude=self.settings.action_max_altitude,
                 horizontal_limit=self.settings.action_horizontal_limit,
+                no_fly_zones=self.settings.geofence_no_fly_zones,
             ),
             settings=self.settings,
         )
@@ -274,8 +278,8 @@ class _ToolSeam:
 def seam(ros_stubs, monkeypatch):
     built: list[_ToolSeam] = []
 
-    def make(**drone) -> _ToolSeam:
-        built.append(_ToolSeam(ros_stubs, monkeypatch, **drone))
+    def make(**kwargs) -> _ToolSeam:
+        built.append(_ToolSeam(ros_stubs, monkeypatch, **kwargs))
         return built[-1]
 
     yield make
@@ -617,6 +621,126 @@ def test_a_geofence_violation_fails_without_moving(seam):
     assert not result.ok
     assert result.message.startswith("ERROR: Safety violation")
     assert s.drone.setpoints == []
+
+
+_GARDEN = NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0))
+_GARDEN_REFUSAL = (
+    "ERROR: Safety violation — No-fly zone violated: target (-30.0, 10.0) is inside "
+    "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("waypoint", {"x": -30.0, "y": 10.0}),
+        ("localize_object", {"label": "person", "x": -30.0, "y": 10.0}),
+        ("land", {"x": -30.0, "y": 10.0}),
+    ],
+)
+def test_a_target_inside_a_no_fly_zone_is_refused_without_commanding_anything(seam, tool, args):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(ok=False, message=_GARDEN_REFUSAL)
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": -19.0, "y": 10.0})
+
+    assert result.ok, result.message
+    _assert_pose(s.measured()[:2], (-19.0, 10.0))
+
+
+_GARDEN_CROSSING = (
+    "ERROR: Safety violation — No-fly zone violated: path from (-10.0, 10.0) to (-50.0, 10.0) "
+    "crosses 'private garden' (x -40 to -20 m, y 0 to 20 m)"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "yaw_deg"),
+    [
+        ("waypoint", {"x": -50.0, "y": 10.0}, 0.0),
+        ("forward", {"dist": 40.0}, 180.0),
+        ("backward", {"dist": 40.0}, 0.0),
+        ("left", {"dist": 40.0}, 90.0),
+        ("right", {"dist": 40.0}, -90.0),
+        ("localize_object", {"label": "person", "x": -50.0, "y": 10.0}, 0.0),
+        ("land", {"x": -50.0, "y": 10.0}, 0.0),
+    ],
+)
+def test_a_path_across_a_no_fly_zone_is_refused_without_commanding_anything(
+    seam, tool, args, yaw_deg
+):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.drone.spawn(-10.0, 10.0, 5.0, yaw_deg, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(ok=False, message=_GARDEN_CROSSING)
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("person", "refusal"),
+    [
+        ((-30.0, 10.0), "target (-28.0, 10.0) is inside"),
+        ((-55.0, 10.0), "path from (-10.0, 10.0) to (-53.0, 10.0) crosses"),
+    ],
+    ids=["object-inside", "object-behind"],
+)
+def test_navigating_to_an_object_inside_or_behind_a_no_fly_zone_is_refused(seam, person, refusal):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-10.0, 10.0, 5.0, 180.0, airborne=True)
+    s.scene(_person(*person))
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            f"ERROR: Safety violation — No-fly zone violated: {refusal} "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.setpoints == []
+
+
+def test_a_detour_around_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-10.0, 10.0, 5.0, 180.0, airborne=True)
+
+    results = [
+        s.tools.execute("waypoint", {"x": -10.0, "y": 25.0}),
+        s.tools.execute("waypoint", {"x": -50.0, "y": 25.0}),
+        s.tools.execute("waypoint", {"x": -50.0, "y": 10.0}),
+    ]
+
+    assert all(r.ok for r in results), [r.message for r in results]
+    _assert_pose(s.measured()[:2], (-50.0, 10.0))
+
+
+def test_a_move_out_of_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-30.0, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": -10.0, "y": 10.0})
+
+    assert result.ok, result.message
+    _assert_pose(s.measured()[:2], (-10.0, 10.0))
 
 
 @pytest.mark.parametrize(
@@ -1008,7 +1132,7 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
         node=MagicMock(name="node"),
         observation=observation_node,
         constraint_svc=ConstraintEnforcementService(
-            min_clearance=1.0, max_altitude=50.0, horizontal_limit=500.0
+            min_clearance=1.0, max_altitude=50.0, horizontal_limit=500.0, no_fly_zones=[]
         ),
         settings=settings,
     )

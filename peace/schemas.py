@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
 
 class Object(BaseModel):
@@ -106,6 +106,51 @@ class RobotState(BaseModel):
         description="Distance straight down to the surface below (metres), from the downward "
         "rangefinder corrected by the tilt; None without a valid reading",
     )
+
+
+class NoFlyZone(BaseModel):
+    """A named, axis-aligned No-fly zone in the Local frame; it applies at every Altitude."""
+
+    name: str = Field(..., min_length=1, description="Why the zone exists, e.g. 'private garden'")
+    x: tuple[FiniteFloat, FiniteFloat] = Field(..., description="Lower and upper x bound (metres)")
+    y: tuple[FiniteFloat, FiniteFloat] = Field(..., description="Lower and upper y bound (metres)")
+
+    @model_validator(mode="after")
+    def _lower_bounds_below_upper(self) -> "NoFlyZone":
+        """Reject a zone whose lower bound is not below its upper bound on either axis."""
+        for axis, (lower, upper) in (("x", self.x), ("y", self.y)):
+            if lower >= upper:
+                raise ValueError(
+                    f"{axis} lower bound must be below the upper bound, got [{lower:g}, {upper:g}]"
+                )
+        return self
+
+    def contains(self, x: float, y: float) -> bool:
+        """Return True if (x, y) lies inside the zone or on its boundary."""
+        return self.x[0] <= x <= self.x[1] and self.y[0] <= y <= self.y[1]
+
+    def intersects(self, start: tuple[float, float], end: tuple[float, float]) -> bool:
+        """Return True if the segment from start to end touches the zone (boundary included)."""
+        # Liang-Barsky: clip the segment parameter t in [0, 1] against each axis slab.
+        t_enter, t_exit = 0.0, 1.0
+        for p0, p1, (lower, upper) in ((start[0], end[0], self.x), (start[1], end[1], self.y)):
+            delta = p1 - p0
+            if delta == 0.0:
+                if not lower <= p0 <= upper:
+                    return False
+                continue
+            t_lower, t_upper = sorted(((lower - p0) / delta, (upper - p0) / delta))
+            t_enter, t_exit = max(t_enter, t_lower), min(t_exit, t_upper)
+            if t_enter > t_exit:
+                return False
+        return True
+
+    def describe(self) -> str:
+        """Return the quoted name and the x/y bounds in metres, as refusals show them."""
+        return (
+            f"'{self.name}' (x {self.x[0]:g} to {self.x[1]:g} m, "
+            f"y {self.y[0]:g} to {self.y[1]:g} m)"
+        )
 
 
 class ToolCall(BaseModel):

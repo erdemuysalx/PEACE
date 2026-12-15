@@ -98,6 +98,7 @@ class AgentNode(Node):
             min_clearance=self.settings.action_min_clearance,
             max_altitude=self.settings.action_max_altitude,
             horizontal_limit=self.settings.action_horizontal_limit,
+            no_fly_zones=self.settings.geofence_no_fly_zones,
         )
         self.mission_logger = MissionLoggerService(
             output_dir=self.settings.log_output_dir,
@@ -114,6 +115,7 @@ class AgentNode(Node):
                 max_altitude=self.settings.action_max_altitude,
                 min_clearance=self.settings.action_min_clearance,
                 horizontal_limit=self.settings.action_horizontal_limit,
+                no_fly_zones=self.settings.geofence_no_fly_zones,
             ),
             max_replan_depth=self.settings.agent_max_replan_depth,
             memory=self.memory,
