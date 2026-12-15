@@ -1,14 +1,16 @@
 """Constraint enforcement service — validates positions, altitude limits and landings.
 
-Currently enforces safety constraints (geofence, minimum clearance and ceiling, landing
-site and keep-out). Designed as
+Currently enforces safety constraints (geofences: horizontal limit and No-fly zones;
+minimum clearance and ceiling; landing site and keep-out). Designed as
 the central entry point for additional constraint classes (mission, regulatory,
 operational) as PEACE evolves.
 """
 
 import math
+from collections.abc import Sequence
 
 from peace.exceptions import SafetyViolationError
+from peace.schemas import NoFlyZone
 
 LANDING_SITE_TOLERANCE: float = 0.5  # m, horizontal distance to the requested landing spot
 LANDING_KEEP_OUT: float = 3.0  # m, horizontal distance from the landing spot to any object
@@ -31,15 +33,20 @@ class ConstraintEnforcementService:
         min_clearance: float,
         max_altitude: float,
         horizontal_limit: float,
+        no_fly_zones: Sequence[NoFlyZone],
     ) -> None:
-        """Store the minimum clearance, the ceiling and the horizontal geofence from settings."""
+        """Store the minimum clearance, the ceiling and the Geofences from settings."""
         self.min_clearance = min_clearance
         self.max_altitude = max_altitude
         self.horizontal_limit = horizontal_limit
+        self.no_fly_zones = list(no_fly_zones)
 
     def validate_position(self, x: float, y: float, z: float) -> None:
         """
-        Raise SafetyViolationError if (x, y) violates the horizontal geofence.
+        Raise SafetyViolationError if (x, y) violates a Geofence.
+
+        The Geofences are the horizontal limit and every No-fly zone; a target on a zone's
+        boundary counts as inside, at every altitude.
 
         Altitude is treated as a soft constraint: callers must run the value
         through clamp_altitude() before validate_position(), so the minimum
@@ -50,6 +57,11 @@ class ConstraintEnforcementService:
                 f"Position ({x:.1f}, {y:.1f}) exceeds "
                 f"±{self.horizontal_limit}m geofence limit"
             )
+        for zone in self.no_fly_zones:
+            if zone.contains(x, y):
+                raise SafetyViolationError(
+                    f"No-fly zone violated: target ({x:.1f}, {y:.1f}) is inside {zone.describe()}"
+                )
 
     def require_height_above_ground(self, height_above_ground: float | None, action: str) -> None:
         """Refuse a descent or landing while the height above ground is unknown.

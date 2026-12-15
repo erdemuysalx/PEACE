@@ -10,6 +10,8 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from peace.schemas import NoFlyZone
+
 
 class PeaceSettings(BaseSettings):
     """
@@ -218,6 +220,14 @@ class PeaceSettings(BaseSettings):
     action_setpoint_stream_rate: float = Field(
         default=10.0,
         description="Setpoint streaming rate in Hz (must be >= 2 for OFFBOARD mode)",
+    )
+
+    # Geofence
+    geofence_no_fly_zones: list[NoFlyZone] = Field(
+        default_factory=list,
+        description="No-fly zones: named Geofences the drone may not enter at any Altitude, as a "
+        'JSON list of axis-aligned rectangles in the Local frame, e.g. [{"name": "private '
+        'garden", "x": [-40, -20], "y": [0, 20]}]',
     )
 
     # VALIDATORS & UTILITIES

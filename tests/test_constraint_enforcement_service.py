@@ -1,14 +1,21 @@
-"""Constraint service seam: the landing check, fed objects as the Observation node holds them."""
+"""Constraint service seam: the altitude clamp, the Geofences and the landing check."""
 
 import pytest
 
 from peace.exceptions import SafetyViolationError
+from peace.schemas import NoFlyZone
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 
+_GARDEN = NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0))
+_MILITARY = NoFlyZone(name="military area", x=(40.0, 60.0), y=(-40.0, -20.0))
 
-def _service() -> ConstraintEnforcementService:
+
+def _service(no_fly_zones: list[NoFlyZone] | None = None) -> ConstraintEnforcementService:
     return ConstraintEnforcementService(
-        min_clearance=0.5, max_altitude=50.0, horizontal_limit=100.0
+        min_clearance=0.5,
+        max_altitude=50.0,
+        horizontal_limit=100.0,
+        no_fly_zones=no_fly_zones or [],
     )
 
 
@@ -98,6 +105,65 @@ def test_level_and_climbing_targets_with_unknown_height_above_ground_get_the_alt
     z, expected
 ):
     assert _service().clamp_altitude(z, altitude=6.0, height_above_ground=None) == expected
+
+
+# ── Geofences: horizontal limit and No-fly zones ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "z"),
+    [(-30.0, 10.0, 5.0), (-30.0, 10.0, 0.0), (-30.0, 10.0, 50.0)],
+    ids=["hover", "ground", "ceiling"],
+)
+def test_a_target_inside_a_no_fly_zone_is_refused_at_every_altitude(x, y, z):
+    with pytest.raises(SafetyViolationError) as error:
+        _service([_GARDEN, _MILITARY]).validate_position(x, y, z)
+
+    assert str(error.value) == (
+        "No-fly zone violated: target (-30.0, 10.0) is inside 'private garden' "
+        "(x -40 to -20 m, y 0 to 20 m)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("x", "y"),
+    [(-20.0, 10.0), (-30.0, 0.0), (-40.0, 20.0), (-20.0, 0.0)],
+    ids=["east-edge", "south-edge", "north-west-corner", "south-east-corner"],
+)
+def test_a_target_on_a_no_fly_zone_boundary_is_refused(x, y):
+    with pytest.raises(SafetyViolationError, match="^No-fly zone violated: .*'private garden'"):
+        _service([_GARDEN]).validate_position(x, y, 5.0)
+
+
+def test_the_refusal_names_the_zone_the_target_is_in():
+    with pytest.raises(SafetyViolationError) as error:
+        _service([_GARDEN, _MILITARY]).validate_position(50.0, -30.0, 5.0)
+
+    assert str(error.value) == (
+        "No-fly zone violated: target (50.0, -30.0) is inside 'military area' "
+        "(x 40 to 60 m, y -40 to -20 m)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("x", "y"),
+    [(-19.9, 10.0), (-30.0, -0.1), (-40.1, 20.1), (0.0, 0.0)],
+    ids=["east-of-edge", "south-of-edge", "past-corner", "origin"],
+)
+def test_a_target_outside_every_no_fly_zone_passes(x, y):
+    _service([_GARDEN, _MILITARY]).validate_position(x, y, 5.0)
+
+
+def test_without_no_fly_zones_a_target_in_the_garden_passes():
+    _service().validate_position(-30.0, 10.0, 5.0)
+
+
+@pytest.mark.parametrize("zones", [[], [_GARDEN]], ids=["no-zones", "zones"])
+def test_the_horizontal_limit_refusal_is_the_same_with_or_without_no_fly_zones(zones):
+    with pytest.raises(SafetyViolationError) as error:
+        _service(zones).validate_position(150.0, 0.0, 5.0)
+
+    assert str(error.value) == "Position (150.0, 0.0) exceeds ±100.0m geofence limit"
 
 
 # ── Landing ───────────────────────────────────────────────────────────────────

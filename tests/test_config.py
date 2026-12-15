@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from peace.core.config import PeaceSettings
+from peace.schemas import NoFlyZone
 
 
 def _settings_from(tmp_path, lines: list[str]) -> PeaceSettings:
@@ -121,6 +122,52 @@ def test_memory_settings_are_read_from_the_env_file(tmp_path):
 def test_rejects_a_memory_window_below_one(tmp_path):
     with pytest.raises(ValidationError, match="greater than or equal to 1"):
         _settings_from(tmp_path, ["MEMORY_WINDOW=0"])
+
+
+def test_no_fly_zones_default_to_an_empty_list():
+    assert PeaceSettings(_env_file=None).geofence_no_fly_zones == []
+
+
+def test_no_fly_zones_are_read_from_a_json_list_in_the_env_file(tmp_path):
+    settings = _settings_from(
+        tmp_path,
+        [
+            (
+                'GEOFENCE_NO_FLY_ZONES=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}, '
+                '{"name": "military area", "x": [40, 60], "y": [-40, -20]}]'
+            )
+        ],
+    )
+
+    assert settings.geofence_no_fly_zones == [
+        NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0)),
+        NoFlyZone(name="military area", x=(40.0, 60.0), y=(-40.0, -20.0)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("zone", "message"),
+    [
+        ('{"x": [-40, -20], "y": [0, 20]}', "name\n  Field required"),
+        ('{"name": "", "x": [-40, -20], "y": [0, 20]}', "at least 1 character"),
+        ('{"name": "garden", "x": [-20, -40], "y": [0, 20]}', "x lower bound must be below"),
+        ('{"name": "garden", "x": [-40, -20], "y": [20, 20]}', "y lower bound must be below"),
+        ('{"name": "garden", "x": ["west", -20], "y": [0, 20]}', "unable to parse string"),
+        ('{"name": "garden", "x": [NaN, -20], "y": [0, 20]}', "Input should be a finite number"),
+    ],
+    ids=["missing-name", "empty-name", "reversed-x", "empty-y", "non-numeric", "nan"],
+)
+def test_rejects_a_malformed_no_fly_zone(tmp_path, zone, message):
+    with pytest.raises(ValidationError, match=message):
+        _settings_from(tmp_path, [f"GEOFENCE_NO_FLY_ZONES=[{zone}]"])
+
+
+def test_no_fly_zones_description_uses_the_glossary_terms():
+    description = PeaceSettings.model_fields["geofence_no_fly_zones"].description
+
+    assert "No-fly zone" in description
+    assert "Geofence" in description
+    assert "Altitude" in description
 
 
 def test_descriptions_name_the_origin_not_home():
