@@ -45,6 +45,33 @@ docker compose up -d
 
 This builds the image (ROS 2 Jazzy + Gazebo Harmonic + MAVROS + NoVNC) and mounts the project into `/root/peace` inside the container. The NoVNC interface is available at `http://localhost:6080`.
 
+#### PEACE world
+
+PEACE ships its own Gazebo world, [`sim/worlds/peace.sdf`](sim/worlds/peace.sdf). To fly in it, add this line to the `volumes:` of the `px4_sim` service in `docker-compose.yml`, which lays the file read-only over PX4's default world:
+
+```yaml
+      - ./sim/worlds/peace.sdf:/root/PX4-Autopilot/Tools/simulation/gz/worlds/default.sdf:ro
+```
+
+Then recreate the container with `docker compose up -d`. This stops any running SITL and discards the container's writable layer: PX4's SITL parameters and flight logs, and anything installed or edited inside the running container but not in the image (e.g. extra drone models, apt packages, bridge config). Check `docker container diff px4_sim` first. From then on, the usual `make px4_sitl gz_<model>` (e.g. `gz_x500_depth`) loads the PEACE world, and PX4's empty default world isn't available until the line is removed. The world's internal name stays `default`, so the camera bridge and `/world/default/...` services work unchanged. The container doesn't see later edits to the world file through this single-file mount (observed on Docker Desktop for macOS), so run `docker restart px4_sim` after editing it; a restart keeps the writable layer.
+
+The drone spawns at the Gazebo world's (0, 0), so Gazebo world coordinates equal PEACE's Local frame. On an earth-toned ground, the world contains:
+
+| Item | Gazebo model | Fuel model | Pose (x, y, yaw) |
+|---|---|---|---|
+| Person | `casual_female` | `OpenRobotics/Casual female` | (20, 20, 0) |
+| Car | `prius_hybrid` | `OpenRobotics/Prius Hybrid` | (0, -11.5, 90°), on the road heading east |
+| House | `house_1` | `OpenRobotics/House 1` | (-30, 30, 0) |
+| Water tower | `water_tower` | `OpenRobotics/Water tower` | (65, -30, 0) |
+| Private garden marking | `no_fly_zone_private_garden` | translucent green patch | x -40..-20, y 0..20 |
+| Military area marking | `no_fly_zone_military_area` | translucent red patch | x 40..60, y -40..-20 |
+| Road | `road` | dark grey strip with a white centre line | y -13..-7, along x |
+| Garden grass | `garden_grass` | texture of `OpenRobotics/Grass Plane` | x -40..-20, y 0..20 |
+| Garden fence | `garden_fence` | box and texture of `athackst/fence`, 1.83 m high | on the garden boundary |
+| Oak trees | `oak_tree_1`..`oak_tree_3` | `OpenRobotics/Oak tree` | (-36, -2.5), (-30, -2.5), (-24, -2.5), between garden and road |
+
+Gazebo downloads the Fuel models on first load. The two patches, the road and the grass are at most 1 cm thick and have no collision. The fence and the trees are solid obstacles (trees about 6.5 m tall). The road runs east-west, splitting the house and private garden (north) from the water tower and military area (south). The patches only show the no-fly zones. The enforced copy is `GEOFENCE_NO_FLY_ZONES` in `.env`, so edit both together. Only the person and the car have labels in the Label vocabulary, so the Detector reports only them as Objects.
+
 ### 3. Install inside the container
 
 ```bash
