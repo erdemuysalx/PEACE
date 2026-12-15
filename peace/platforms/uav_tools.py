@@ -33,6 +33,22 @@ _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode 
 _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
 _LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
+_PACED_SLACK_S: float = 10.0             # seconds added to a paced move's arrival wait
+
+
+def _paced_step(
+    current: tuple[float, float, float], target: tuple[float, float, float], max_step: float
+) -> tuple[float, float, float]:
+    """Return the point at most max_step metres from current along the straight line to target."""
+    distance = math.dist(current, target)
+    if distance <= max_step:
+        return target
+    fraction = max_step / distance
+    return (
+        current[0] + (target[0] - current[0]) * fraction,
+        current[1] + (target[1] - current[1]) * fraction,
+        current[2] + (target[2] - current[2]) * fraction,
+    )
 
 
 def _speed(state: RobotState) -> float:
@@ -65,6 +81,8 @@ class UAVTools(RobotTools):
         self._stream_thread: Optional[threading.Thread] = None
         self._stream_stop = threading.Event()
         self._stream_target: Optional[dict] = None
+        # The last published position; a paced stream advances from it.
+        self._stream_setpoint: tuple[float, float, float] | None = None
 
         best_effort_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -161,8 +179,10 @@ class UAVTools(RobotTools):
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
-        self._start_position_stream(state.position_x, state.position_y, target_z,
-                                    math.radians(state.orientation_yaw))
+        speed = self._constraint_svc.max_speed
+        self._start_position_stream(
+            state.position_x, state.position_y, target_z, math.radians(state.orientation_yaw), speed
+        )
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
         if not self._set_mode("OFFBOARD"):
@@ -182,7 +202,7 @@ class UAVTools(RobotTools):
         outcome, _ = self._wait_for_arrival(
             state.position_x, state.position_y, target_z,
             tolerance=0.5,
-            timeout=self._settings.action_command_timeout,
+            timeout=self._arrival_timeout(abs(target_z - state.position_z), speed),
         )
         arrived = outcome == "arrived"
         if not arrived:
@@ -294,13 +314,17 @@ class UAVTools(RobotTools):
         move_start = self._observation.get_robot_state()
         try:
             z, clamp_note = self._clamp_altitude(z)
+            speed, _ = self._constraint_svc.clamp_speed(None)
             self._constraint_svc.validate_position(
                 x, y, z, current=(move_start.position_x, move_start.position_y)
             )
         except SafetyViolationError as e:
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
-        self._start_position_stream(x, y, z, yaw_rad)
+        distance = math.dist(
+            (move_start.position_x, move_start.position_y, move_start.position_z), (x, y, z)
+        )
+        self._start_position_stream(x, y, z, yaw_rad, speed)
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
         self._ensure_offboard_and_armed()
@@ -309,7 +333,7 @@ class UAVTools(RobotTools):
             y,
             z,
             tolerance=tolerance,
-            timeout=self._settings.action_command_timeout,
+            timeout=self._arrival_timeout(distance, speed),
             move_start=move_start,
         )
         if outcome == "arrived":
@@ -341,8 +365,8 @@ class UAVTools(RobotTools):
         return ToolResult(ok=False, message=f"ERROR: Not airborne ({reason}) — take off first")
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
-        """Command a hold setpoint. Idempotently engages OFFBOARD on first call."""
-        self._start_position_stream(x, y, z, yaw_rad)
+        """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD."""
+        self._start_position_stream(x, y, z, yaw_rad, self._constraint_svc.max_speed)
         if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             self._wait(_OFFBOARD_PRESTREAM_DELAY)
             self._set_mode("OFFBOARD")
@@ -362,6 +386,16 @@ class UAVTools(RobotTools):
         if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             if not self._set_mode("OFFBOARD"):
                 raise RobotError("Failed to switch to OFFBOARD mode")
+
+    def _arrival_timeout(self, distance: float, speed: float | None) -> float:
+        """Return the arrival wait for a move of distance metres flown at speed (None = unpaced).
+
+        A paced move waits its flight time plus _PACED_SLACK_S, and never less than the
+        command timeout; an unpaced move waits the command timeout.
+        """
+        if speed is None:
+            return self._settings.action_command_timeout
+        return max(self._settings.action_command_timeout, distance / speed + _PACED_SLACK_S)
 
     def _wait_for_arrival(
         self,
@@ -441,7 +475,8 @@ class UAVTools(RobotTools):
             f"minimum clearance breached: height above ground "
             f"{breach.height_above_ground:.1f} m, below {self._constraint_svc.min_clearance:g} m"
         )
-        deadline = time.time() + self._settings.action_command_timeout
+        climb = abs(climb_z - breach.position_z)
+        deadline = time.time() + self._arrival_timeout(climb, self._constraint_svc.max_speed)
         while time.time() < deadline:
             state = self._observation.get_robot_state()
             height = state.height_above_ground
@@ -456,8 +491,15 @@ class UAVTools(RobotTools):
 
     # ── Setpoint streaming ────────────────────────────────────────────────────
 
-    def _start_position_stream(self, x: float, y: float, z: float, yaw: float) -> None:
-        """Stream PoseStamped setpoints toward (x, y, z, yaw) at 10 Hz.
+    def _start_position_stream(
+        self, x: float, y: float, z: float, yaw: float, speed: float | None
+    ) -> None:
+        """Stream PoseStamped setpoints toward (x, y, z, yaw) at the stream rate.
+
+        With a speed (m/s), each tick advances the published position from the last one toward
+        the target by at most speed / stream rate along the straight line; a fresh stream starts
+        from the measured position. Without one, every tick publishes the target. Yaw is never
+        paced.
 
         If the worker thread is already running, the new target is swapped in
         under the lock and picked up on the next tick — this avoids tearing
@@ -465,10 +507,13 @@ class UAVTools(RobotTools):
         localize_object() loops.
         """
         with self._lock:
-            self._stream_target = {"x": x, "y": y, "z": z, "yaw": yaw}
+            self._stream_target = {"x": x, "y": y, "z": z, "yaw": yaw, "speed": speed}
             already_running = (
                 self._stream_thread is not None and self._stream_thread.is_alive()
             )
+            if not already_running:
+                state = self._observation.get_robot_state()
+                self._stream_setpoint = (state.position_x, state.position_y, state.position_z)
         if already_running:
             return
         self._stream_stop.clear()
@@ -490,10 +535,19 @@ class UAVTools(RobotTools):
         period = 1.0 / self._settings.action_setpoint_stream_rate
         while not self._stream_stop.is_set():
             tick = time.time()
+            setpoint = None
             with self._lock:
                 target = self._stream_target
-            if target:
-                self._publish_setpoint(target["x"], target["y"], target["z"], target["yaw"])
+                if target:
+                    position = (target["x"], target["y"], target["z"])
+                    if target["speed"] is not None:
+                        position = _paced_step(
+                            self._stream_setpoint, position, target["speed"] * period
+                        )
+                    self._stream_setpoint = position
+                    setpoint = (*position, target["yaw"])
+            if setpoint:
+                self._publish_setpoint(*setpoint)
             elapsed = time.time() - tick
             remaining = period - elapsed
             if remaining > 0:

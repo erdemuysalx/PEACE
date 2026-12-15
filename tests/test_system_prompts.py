@@ -21,6 +21,7 @@ def _prompt(settings: PeaceSettings) -> str:
         min_clearance=settings.action_min_clearance,
         horizontal_limit=settings.action_horizontal_limit,
         no_fly_zones=settings.geofence_no_fly_zones,
+        max_speed=settings.action_max_speed,
     )
 
 
@@ -76,15 +77,39 @@ def test_configured_no_fly_zones_are_listed_after_the_horizontal_geofence():
     )
 
 
+@pytest.mark.parametrize(("max_speed", "shown"), [(2.0, "2"), (0.75, "0.75")])
+def test_a_configured_speed_limit_is_listed_after_the_geofences(max_speed, shown):
+    settings = PeaceSettings(
+        _env_file=None, geofence_no_fly_zones=_ZONES[:1], action_max_speed=max_speed
+    )
+
+    prompt = _prompt(settings)
+
+    assert _section(prompt, "SAFETY LIMITS") == (
+        "- Ceiling: 50 m above the Origin and above the ground\n"
+        "- Minimum clearance: 0.5 m above the ground\n"
+        "- Geofence: ±500 m in x and y from the Origin\n"
+        '- No-fly zone "private garden": x -40 to -20 m, y 0 to 20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        f"- Speed limit: {shown} m/s\n"
+        "- Never plan a waypoint or takeoff height outside these limits"
+    )
+
+
 def test_only_the_placeholders_are_filled():
     template = _load("planner_executor.txt")
     assert template.count("{label_vocabulary}") == 1
     assert template.count("{no_fly_zones}") == 1
+    assert template.count("{speed_limit}") == 1
     for placeholder in ("{max_altitude}", "{min_clearance}", "{horizontal_limit}"):
         assert placeholder in template
 
     prompt = get_planner_executor_system_prompt(
-        max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[]
+        max_altitude=50.0,
+        min_clearance=0.5,
+        horizontal_limit=500.0,
+        no_fly_zones=[],
+        max_speed=None,
     )
 
     assert prompt == (
@@ -93,16 +118,19 @@ def test_only_the_placeholders_are_filled():
         .replace("{min_clearance}", "0.5")
         .replace("{horizontal_limit}", "500")
         .replace("{no_fly_zones}", "")
+        .replace("{speed_limit}", "")
     )
 
 
+@pytest.mark.parametrize("max_speed", [None, 2.0], ids=["no-speed-limit", "speed-limit"])
 @pytest.mark.parametrize("zones", [[], _ZONES], ids=["no-zones", "zones"])
-def test_no_placeholder_is_left_unreplaced(zones):
+def test_no_placeholder_is_left_unreplaced(zones, max_speed):
     prompt = get_planner_executor_system_prompt(
         max_altitude=50.0,
         min_clearance=0.5,
         horizontal_limit=500.0,
         no_fly_zones=[NoFlyZone(**zone) for zone in zones],
+        max_speed=max_speed,
     )
 
     assert re.findall(r"\{[a-z_]+\}", prompt) == []

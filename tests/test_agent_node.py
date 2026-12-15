@@ -437,6 +437,26 @@ def test_without_no_fly_zones_the_tools_constraint_service_allows_the_garden(har
     harness().tools.constraint_svc.validate_position(-30.0, 10.0, 5.0, current=(0.0, 0.0))
 
 
+def test_the_speed_limit_reaches_the_system_prompt_and_the_tools_constraint_service(harness):
+    h = harness(action_max_speed=2.5)
+    h.llm.responses = [_plan()]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((system, _),) = h.llm.messages
+    assert (
+        "- Geofence: ±500 m in x and y from the Origin\n"
+        "- Speed limit: 2.5 m/s\n"
+        "- Never plan a waypoint or takeoff height outside these limits\n"
+    ) in system["content"]
+    assert h.tools.constraint_svc.clamp_speed(None) == (2.5, "")
+
+
+def test_without_a_speed_limit_the_tools_constraint_service_leaves_moves_unpaced(harness):
+    assert harness().tools.constraint_svc.clamp_speed(None) == (None, "")
+
+
 def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):
     context = _context_after_flight(harness(memory_enable=True))
 

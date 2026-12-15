@@ -70,6 +70,17 @@ def test_min_clearance_defaults_to_half_a_metre_and_is_read_from_the_env_file(tm
     assert _settings_from(tmp_path, ["ACTION_MIN_CLEARANCE=1.5"]).action_min_clearance == 1.5
 
 
+def test_speed_limit_defaults_to_unset_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).action_max_speed is None
+    assert _settings_from(tmp_path, ["ACTION_MAX_SPEED=2.5"]).action_max_speed == 2.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1.5"])
+def test_rejects_a_speed_limit_of_zero_or_less(tmp_path, value):
+    with pytest.raises(ValidationError, match="greater than 0"):
+        _settings_from(tmp_path, [f"ACTION_MAX_SPEED={value}"])
+
+
 def test_world_model_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
     assert PeaceSettings(_env_file=None).world_model_max_objects == 10
     assert _settings_from(tmp_path, ["WORLD_MODEL_MAX_OBJECTS=3"]).world_model_max_objects == 3

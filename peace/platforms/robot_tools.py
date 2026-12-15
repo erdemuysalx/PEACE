@@ -456,7 +456,9 @@ class RobotTools(ABC):
 
         The altitude is clamped to the minimum clearance and the ceiling (named in the
         message) and the position checked against the geofence first; a descent while the
-        height above ground is unknown fails without moving. On a timeout the platform holds
+        height above ground is unknown fails without moving. With a Speed limit the commanded
+        position advances toward the target at the limit, and the arrival wait grows with the
+        move's distance divided by its speed. On a timeout the platform holds
         at its measured position and heading, and the result is failed. A measured height
         above ground below the minimum clearance during the move stops it, climbs back to
         the minimum clearance at the current x/y, and fails the result.
@@ -464,7 +466,10 @@ class RobotTools(ABC):
 
     @abstractmethod
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
-        """Command the platform to maintain (x, y, z, yaw). Idempotent."""
+        """Command the platform to maintain (x, y, z, yaw), moving there at most at the Speed limit.
+
+        Idempotent.
+        """
 
     @abstractmethod
     def stop_safely(self) -> None:

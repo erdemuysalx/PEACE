@@ -213,6 +213,12 @@ class PeaceSettings(BaseSettings):
         default=500.0,
         description="Maximum horizontal distance from the Origin in meters (±x and ±y)",
     )
+    action_max_speed: float | None = Field(
+        default=None,
+        gt=0,
+        description="Speed limit in m/s: highest speed, in any direction, of every move PEACE "
+        "commands (unset = the flight controller picks the speed)",
+    )
     action_command_timeout: float = Field(
         default=30.0,
         description="Timeout for command execution in seconds",
