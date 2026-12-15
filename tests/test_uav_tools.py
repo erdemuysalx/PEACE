@@ -661,6 +661,88 @@ def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
     _assert_pose(s.measured()[:2], (-19.0, 10.0))
 
 
+_GARDEN_CROSSING = (
+    "ERROR: Safety violation — No-fly zone violated: path from (-10.0, 10.0) to (-50.0, 10.0) "
+    "crosses 'private garden' (x -40 to -20 m, y 0 to 20 m)"
+)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "yaw_deg"),
+    [
+        ("waypoint", {"x": -50.0, "y": 10.0}, 0.0),
+        ("forward", {"dist": 40.0}, 180.0),
+        ("backward", {"dist": 40.0}, 0.0),
+        ("left", {"dist": 40.0}, 90.0),
+        ("right", {"dist": 40.0}, -90.0),
+        ("localize_object", {"label": "person", "x": -50.0, "y": 10.0}, 0.0),
+        ("land", {"x": -50.0, "y": 10.0}, 0.0),
+    ],
+)
+def test_a_path_across_a_no_fly_zone_is_refused_without_commanding_anything(
+    seam, tool, args, yaw_deg
+):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.drone.spawn(-10.0, 10.0, 5.0, yaw_deg, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(ok=False, message=_GARDEN_CROSSING)
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("person", "refusal"),
+    [
+        ((-30.0, 10.0), "target (-28.0, 10.0) is inside"),
+        ((-55.0, 10.0), "path from (-10.0, 10.0) to (-53.0, 10.0) crosses"),
+    ],
+    ids=["object-inside", "object-behind"],
+)
+def test_navigating_to_an_object_inside_or_behind_a_no_fly_zone_is_refused(seam, person, refusal):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-10.0, 10.0, 5.0, 180.0, airborne=True)
+    s.scene(_person(*person))
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            f"ERROR: Safety violation — No-fly zone violated: {refusal} "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.setpoints == []
+
+
+def test_a_detour_around_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-10.0, 10.0, 5.0, 180.0, airborne=True)
+
+    results = [
+        s.tools.execute("waypoint", {"x": -10.0, "y": 25.0}),
+        s.tools.execute("waypoint", {"x": -50.0, "y": 25.0}),
+        s.tools.execute("waypoint", {"x": -50.0, "y": 10.0}),
+    ]
+
+    assert all(r.ok for r in results), [r.message for r in results]
+    _assert_pose(s.measured()[:2], (-50.0, 10.0))
+
+
+def test_a_move_out_of_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-30.0, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": -10.0, "y": 10.0})
+
+    assert result.ok, result.message
+    _assert_pose(s.measured()[:2], (-10.0, 10.0))
+
+
 @pytest.mark.parametrize(
     ("tool", "args", "message"),
     [

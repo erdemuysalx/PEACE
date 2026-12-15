@@ -402,7 +402,7 @@ def test_the_tools_constraint_service_refuses_targets_in_the_configured_no_fly_z
     h = harness(geofence_no_fly_zones=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}])
 
     with pytest.raises(SafetyViolationError) as error:
-        h.tools.constraint_svc.validate_position(-30.0, 10.0, 5.0)
+        h.tools.constraint_svc.validate_position(-30.0, 10.0, 5.0, current=(0.0, 0.0))
 
     assert str(error.value) == (
         "No-fly zone violated: target (-30.0, 10.0) is inside 'private garden' "
@@ -411,7 +411,7 @@ def test_the_tools_constraint_service_refuses_targets_in_the_configured_no_fly_z
 
 
 def test_without_no_fly_zones_the_tools_constraint_service_allows_the_garden(harness):
-    harness().tools.constraint_svc.validate_position(-30.0, 10.0, 5.0)
+    harness().tools.constraint_svc.validate_position(-30.0, 10.0, 5.0, current=(0.0, 0.0))
 
 
 def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):

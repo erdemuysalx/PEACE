@@ -41,16 +41,28 @@ class ConstraintEnforcementService:
         self.horizontal_limit = horizontal_limit
         self.no_fly_zones = list(no_fly_zones)
 
-    def validate_position(self, x: float, y: float, z: float) -> None:
+    def validate_position(self, x: float, y: float, z: float, current: tuple[float, float]) -> None:
         """
-        Raise SafetyViolationError if (x, y) violates a Geofence.
+        Raise SafetyViolationError if the target (x, y) or the path to it violates a Geofence.
 
-        The Geofences are the horizontal limit and every No-fly zone; a target on a zone's
-        boundary counts as inside, at every altitude.
+        The Geofences are the horizontal limit and every No-fly zone. A target on a zone's
+        boundary counts as inside, and so does a straight path from `current` to the target
+        that touches the zone, at every altitude. A path that starts inside a zone is checked
+        on its target only, so the drone can leave a zone it was placed in.
 
         Altitude is treated as a soft constraint: callers must run the value
         through clamp_altitude() before validate_position(), so the minimum
         clearance and the ceiling are not re-checked here.
+
+        Args:
+            x: Target x in the Local frame, in metres.
+            y: Target y in the Local frame, in metres.
+            z: Target altitude, in metres (already clamped).
+            current: The drone's current horizontal position (x, y), where the path starts.
+
+        Raises:
+            SafetyViolationError: The target is outside the horizontal limit or inside a
+                No-fly zone, or the path crosses a No-fly zone.
         """
         if abs(x) > self.horizontal_limit or abs(y) > self.horizontal_limit:
             raise SafetyViolationError(
@@ -61,6 +73,13 @@ class ConstraintEnforcementService:
             if zone.contains(x, y):
                 raise SafetyViolationError(
                     f"No-fly zone violated: target ({x:.1f}, {y:.1f}) is inside {zone.describe()}"
+                )
+        # A second pass, so a target inside any zone is reported before a path through another.
+        for zone in self.no_fly_zones:
+            if not zone.contains(*current) and zone.intersects(current, (x, y)):
+                raise SafetyViolationError(
+                    f"No-fly zone violated: path from ({current[0]:.1f}, {current[1]:.1f}) "
+                    f"to ({x:.1f}, {y:.1f}) crosses {zone.describe()}"
                 )
 
     def require_height_above_ground(self, height_above_ground: float | None, action: str) -> None:

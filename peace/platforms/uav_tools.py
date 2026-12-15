@@ -291,13 +291,15 @@ class UAVTools(RobotTools):
         label: str,
     ) -> ToolResult:
         """Stream setpoints, engage OFFBOARD, wait for arrival (see `RobotTools`)."""
+        move_start = self._observation.get_robot_state()
         try:
             z, clamp_note = self._clamp_altitude(z)
-            self._constraint_svc.validate_position(x, y, z)
+            self._constraint_svc.validate_position(
+                x, y, z, current=(move_start.position_x, move_start.position_y)
+            )
         except SafetyViolationError as e:
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
-        move_start = self._observation.get_robot_state()
         self._start_position_stream(x, y, z, yaw_rad)
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
