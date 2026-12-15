@@ -12,7 +12,7 @@ from peace.system_prompts import get_planner_executor_system_prompt
 
 _PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
 _PROMPT = get_planner_executor_system_prompt(
-    max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[]
+    max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[], max_speed=None
 )
 
 
@@ -48,7 +48,7 @@ def tools(ros_stubs):
             )
             self.motion: list[tuple] = []
 
-        def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label):
+        def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label, speed):
             self.motion.append(("navigate", x, y, z))
             return ToolResult(ok=True, message=label)
 

@@ -44,6 +44,7 @@ def get_planner_executor_system_prompt(
     min_clearance: float,
     horizontal_limit: float,
     no_fly_zones: Sequence[NoFlyZone],
+    max_speed: float | None,
 ) -> str:
     """
     Return the planner-executor system prompt with the safety limits filled in.
@@ -54,6 +55,7 @@ def get_planner_executor_system_prompt(
         horizontal_limit: Geofence half-width in x and y around the Origin, in metres.
         no_fly_zones: No-fly zones, one line each after the horizontal Geofence; an empty list
             adds no line.
+        max_speed: Speed limit, in m/s, as a line after the Geofences; None adds no line.
 
     Returns:
         The prompt with the label vocabulary and every limit placeholder replaced.
@@ -64,6 +66,7 @@ def get_planner_executor_system_prompt(
         .replace("{min_clearance}", f"{min_clearance:g}")
         .replace("{horizontal_limit}", f"{horizontal_limit:g}")
         .replace("{no_fly_zones}", "".join(_format_no_fly_zone(zone) for zone in no_fly_zones))
+        .replace("{speed_limit}", _format_speed_limit(max_speed))
     )
 
 
@@ -74,6 +77,13 @@ def _format_no_fly_zone(zone: NoFlyZone) -> str:
         f"y {zone.y[0]:g} to {zone.y[1]:g} m, at every altitude; "
         "never plan a waypoint inside it or a straight path through it"
     )
+
+
+def _format_speed_limit(max_speed: float | None) -> str:
+    """Render the Speed limit as a prompt line with the newline before it, or "" without one."""
+    if max_speed is None:
+        return ""
+    return f"\n- Speed limit: {max_speed:g} m/s"
 
 
 def _format_objects(objects: list) -> str:

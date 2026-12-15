@@ -6,6 +6,7 @@ subscriptions the way MAVROS would.
 """
 
 import concurrent.futures
+import itertools
 import math
 import re
 import threading
@@ -228,7 +229,12 @@ class _ToolSeam:
     """UAVTools wired to a real Observation node, a real constraint service and a _SimDrone."""
 
     def __init__(
-        self, ros_stubs, monkeypatch, no_fly_zones: list[NoFlyZone] | None = None, **drone
+        self,
+        ros_stubs,
+        monkeypatch,
+        no_fly_zones: list[NoFlyZone] | None = None,
+        max_speed: float | None = None,
+        **drone,
     ) -> None:
         ros_stubs["geometry_msgs.msg"].PoseStamped = _PoseStamped
         ros_stubs["geometry_msgs.msg"].Point = SimpleNamespace
@@ -246,6 +252,7 @@ class _ToolSeam:
             action_min_clearance=0.5,
             action_horizontal_limit=100.0,
             geofence_no_fly_zones=no_fly_zones or [],
+            action_max_speed=max_speed,
         )
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
         self.observation = observation.ObservationNode()
@@ -258,6 +265,7 @@ class _ToolSeam:
                 max_altitude=self.settings.action_max_altitude,
                 horizontal_limit=self.settings.action_horizontal_limit,
                 no_fly_zones=self.settings.geofence_no_fly_zones,
+                max_speed=self.settings.action_max_speed,
             ),
             settings=self.settings,
         )
@@ -1084,6 +1092,329 @@ def test_level_and_climbing_moves_with_unknown_height_above_ground_proceed(seam,
     assert result.ok, result.message
 
 
+# ── Speed limit ───────────────────────────────────────────────────────────────
+
+
+def _gaps(start, setpoints) -> list[float]:
+    """Distances between consecutive setpoint positions, starting from the start position."""
+    points = [start] + [setpoint[:3] for setpoint in setpoints]
+    return [math.dist(a, b) for a, b in itertools.pairwise(points)]
+
+
+def _settled_setpoints(s: _ToolSeam) -> list[tuple[float, float, float, float]]:
+    """Wait until the commanded position stops changing, then return every setpoint so far."""
+    deadline = time.time() + _TIMEOUT
+    while True:
+        assert time.time() < deadline, "setpoint never settled"
+        before = s.drone.setpoints[-1][:3]
+        time.sleep(0.3)
+        if s.drone.setpoints[-1][:3] == before:
+            return list(s.drone.setpoints)
+
+
+def test_with_a_speed_limit_a_move_paces_its_setpoint_along_the_straight_line_from_the_drone(
+    seam,
+):
+    s = seam(max_speed=10.0)
+    s.drone.spawn(1.0, 2.0, 5.0, 0.0, airborne=True)
+    start, target = (1.0, 2.0, 5.0), (7.0, 10.0, 9.0)
+
+    result = s.tools.execute("waypoint", {"x": 7.0, "y": 10.0, "z": 9.0, "yaw": 90.0})
+    setpoints = list(s.drone.setpoints)
+
+    assert result.ok, result.message
+    # 10 m/s at the 10 Hz stream rate: at most 1 m per setpoint, over the 10.8 m move.
+    assert max(_gaps(start, setpoints)) <= 1.0 + 1e-9
+    assert len({setpoint[:3] for setpoint in setpoints}) == 11
+    direction = [(t - a) / math.dist(start, target) for a, t in zip(start, target)]
+    progress = []
+    for x, y, z, yaw in setpoints:
+        offset = [p - a for p, a in zip((x, y, z), start)]
+        along = sum(o * d for o, d in zip(offset, direction))
+        assert math.dist(offset, [along * d for d in direction]) == pytest.approx(0.0, abs=1e-9)
+        assert yaw == pytest.approx(90.0)
+        progress.append(along)
+    assert progress == sorted(progress)
+    _assert_pose(setpoints[-1], (*target, 90.0))
+
+
+def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
+    s = seam()
+    s.drone.spawn(1.0, 2.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 7.0, "y": 10.0, "z": 9.0, "yaw": 90.0})
+
+    assert result.ok, result.message
+    _assert_pose(s.drone.setpoints[0], (7.0, 10.0, 9.0, 90.0))
+
+
+@pytest.mark.parametrize(
+    ("drone", "spawn", "tool", "args", "ok", "end"),
+    [
+        ({}, (0.0, 0.0, 0.0, False), "takeoff", {"height": 5.0}, True, (0.0, 0.0, 5.0)),
+        ({}, (0.0, 0.0, 5.0, True), "land", {"x": 10.0, "y": 0.0}, True, (10.0, 0.0, 5.0)),
+        (
+            {},
+            (0.0, 0.0, 5.0, True),
+            "localize_object",
+            {"label": "person", "x": 10.0, "y": 0.0},
+            True,
+            (10.0, 0.0, 5.0),
+        ),
+        (
+            {"reach": 4.0},
+            (0.0, 0.0, 5.0, True),
+            "waypoint",
+            {"x": 10.0, "y": 0.0},
+            False,
+            (4.0, 0.0, 5.0),
+        ),
+        (
+            {"ground": _roof_between_x_4_and_8},
+            (0.0, 0.0, 5.0, True),
+            "waypoint",
+            {"x": 6.0, "y": 0.0},
+            False,
+            (None, 0.0, 5.5),
+        ),
+    ],
+    ids=[
+        "takeoff-climb",
+        "land-reposition",
+        "localize-reposition",
+        "hold-after-timeout",
+        "climb-after-breach",
+    ],
+)
+def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
+    seam, monkeypatch, drone, spawn, tool, args, ok, end
+):
+    s = seam(max_speed=10.0, **drone)
+    from peace.platforms import uav_tools
+
+    # A 1 s slack keeps the unreachable move's timeout short and the others' well above 0.5 s.
+    monkeypatch.setattr(uav_tools, "_PACED_SLACK_S", 1.0)
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    x, y, z, airborne = spawn
+    s.drone.spawn(x, y, z, 0.0, airborne=airborne)
+    s.scene(_person(10.0, 12.0))
+
+    result = s.tools.execute(tool, args)
+    setpoints = _settled_setpoints(s)
+
+    assert result.ok is ok, result.message
+    assert max(_gaps((x, y, z), setpoints)) <= 1.0 + 1e-9
+    for actual, expected in zip(setpoints[-1][:3], end):
+        if expected is not None:
+            assert actual == pytest.approx(expected)
+
+
+def test_a_paced_move_longer_than_the_command_timeout_still_arrives(seam):
+    s = seam(max_speed=5.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    started = time.time()
+
+    result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
+
+    assert result.ok, result.message
+    # 10 m at 5 m/s takes 2 s, four times the command timeout.
+    assert time.time() - started > 1.5
+    assert math.dist(s.measured()[:3], (10.0, 0.0, 5.0)) <= 0.5
+
+
+def test_a_paced_move_waits_its_distance_over_its_speed_plus_the_slack(seam, monkeypatch):
+    s = seam(max_speed=10.0, reach=4.0)
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_PACED_SLACK_S", 1.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    started = time.time()
+
+    result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
+    elapsed = time.time() - started
+
+    assert not result.ok
+    assert "(arrival timeout)" in result.message
+    # 10 m at 10 m/s plus 1 s slack: a 2 s wait after the 0.3 s OFFBOARD pre-stream.
+    assert 2.0 <= elapsed < 3.0
+
+
+def test_an_unpaced_move_keeps_the_fixed_command_timeout(seam):
+    s = seam(reach=4.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    started = time.time()
+
+    result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
+
+    assert not result.ok
+    assert time.time() - started < _COMMAND_TIMEOUT + 1.0
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("forward", {}),
+        ("backward", {}),
+        ("left", {}),
+        ("right", {}),
+        ("up", {}),
+        ("down", {}),
+        ("waypoint", {"x": 5.0, "y": 0.0}),
+        ("navigate_to_object", {"label": "person"}),
+        ("takeoff", {}),
+        ("land", {"x": 5.0, "y": 0.0}),
+        ("localize_object", {"label": "person", "x": 5.0, "y": 0.0}),
+    ],
+)
+def test_a_dry_run_with_a_speed_limit_succeeds_without_commanding_anything(seam, tool, args):
+    s = seam(max_speed=2.0)
+    s.settings.action_enable_control = False
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 0.0))
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_with_a_speed_limit_a_path_across_a_no_fly_zone_is_still_refused(seam):
+    s = seam(no_fly_zones=[_GARDEN], max_speed=2.0)
+    s.drone.spawn(-10.0, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": -50.0, "y": 10.0})
+
+    assert result == ToolResult(ok=False, message=_GARDEN_CROSSING)
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+
+
+# ── Planner-chosen move speed ─────────────────────────────────────────────────
+
+# Each move starts at (0, 0, 10) facing east and ends 3 m away (the person is 5 m east and
+# navigate_to_object stops 2 m short of it).
+_SPEED_MOVES = [
+    ("forward", {"dist": 3.0}, (3.0, 0.0, 10.0)),
+    ("backward", {"dist": 3.0}, (-3.0, 0.0, 10.0)),
+    ("left", {"dist": 3.0}, (0.0, 3.0, 10.0)),
+    ("right", {"dist": 3.0}, (0.0, -3.0, 10.0)),
+    ("up", {"dist": 3.0}, (0.0, 0.0, 13.0)),
+    ("down", {"dist": 3.0}, (0.0, 0.0, 7.0)),
+    ("waypoint", {"x": 3.0, "y": 0.0}, (3.0, 0.0, 10.0)),
+    ("navigate_to_object", {"label": "person"}, (3.0, 0.0, 10.0)),
+]
+_SPEED_MOVE_IDS = [tool for tool, _, _ in _SPEED_MOVES]
+
+
+def _speed_seam(seam, max_speed: float | None) -> _ToolSeam:
+    s = seam(max_speed=max_speed)
+    s.drone.spawn(0.0, 0.0, 10.0, 0.0, airborne=True)
+    s.scene(_person(5.0, 0.0))
+    return s
+
+
+@pytest.mark.parametrize("max_speed", [None, 10.0], ids=["no-speed-limit", "speed-limit"])
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_move_with_a_speed_is_paced_at_that_speed(seam, tool, args, end, max_speed):
+    s = _speed_seam(seam, max_speed)
+
+    result = s.tools.execute(tool, {**args, "speed": 5.0})
+    setpoints = _settled_setpoints(s)
+
+    assert result.ok, result.message
+    assert "Speed clamped" not in result.message
+    # 5 m/s at the 10 Hz stream rate: 0.5 m per setpoint.
+    gaps = _gaps((0.0, 0.0, 10.0), setpoints)
+    assert max(gaps) == pytest.approx(0.5)
+    assert all(gap <= 0.5 + 1e-9 for gap in gaps)
+    _assert_pose(setpoints[-1], (*end, 0.0))
+
+
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_speed_above_the_limit_flies_at_the_limit_and_names_the_clamp(seam, tool, args, end):
+    s = _speed_seam(seam, max_speed=10.0)
+
+    result = s.tools.execute(tool, {**args, "speed": 50.0})
+    setpoints = _settled_setpoints(s)
+
+    assert result.ok, result.message
+    assert "Speed clamped to 10.0 m/s (requested 50.0 m/s) by the speed limit" in result.message
+    # 10 m/s at the 10 Hz stream rate: 1 m per setpoint.
+    gaps = _gaps((0.0, 0.0, 10.0), setpoints)
+    assert max(gaps) == pytest.approx(1.0)
+    assert all(gap <= 1.0 + 1e-9 for gap in gaps)
+    _assert_pose(setpoints[-1], (*end, 0.0))
+
+
+def test_the_speed_clamp_note_follows_the_altitude_clamp_note(seam):
+    s = seam(max_speed=10.0)
+    s.drone.spawn(0.0, 0.0, 45.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 1.0, "y": 0.0, "z": 60.0, "speed": 50.0})
+
+    assert result.ok, result.message
+    assert result.message.startswith(
+        "Moved to waypoint (1.0,0.0,60.0)m. "
+        "Altitude clamped to 50.0 m (requested 60.0 m) by the ceiling of 50 m above the Origin. "
+        "Speed clamped to 10.0 m/s (requested 50.0 m/s) by the speed limit. Position: "
+    )
+
+
+@pytest.mark.parametrize("speed", [0.0, -1.0, math.nan])
+@pytest.mark.parametrize("max_speed", [None, 10.0], ids=["no-speed-limit", "speed-limit"])
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_speed_of_zero_or_less_fails_without_commanding_anything(
+    seam, tool, args, end, max_speed, speed
+):
+    s = _speed_seam(seam, max_speed)
+
+    result = s.tools.execute(tool, {**args, "speed": speed})
+
+    assert result == ToolResult(
+        ok=False,
+        message=f"ERROR: Safety violation — Speed must be above 0 m/s (requested {speed:g} m/s)",
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_dry_run_with_a_speed_succeeds_without_commanding_anything(seam, tool, args, end):
+    s = _speed_seam(seam, max_speed=2.0)
+    s.settings.action_enable_control = False
+
+    result = s.tools.execute(tool, {**args, "speed": 1.0})
+
+    assert result == ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("takeoff", {}),
+        ("land", {}),
+        ("localize_object", {"label": "person"}),
+        ("rotate", {"degrees": 90.0}),
+    ],
+)
+def test_tools_without_a_speed_argument_reject_one_without_commanding_anything(seam, tool, args):
+    s = _speed_seam(seam, max_speed=2.0)
+
+    result = s.tools.execute(tool, {**args, "speed": 1.0})
+
+    assert not result.ok
+    assert result.message.startswith(f"ERROR: Bad arguments for '{tool}':")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+
+
 # ── Interruption and safety stop ──────────────────────────────────────────────
 
 
@@ -1132,7 +1463,11 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
         node=MagicMock(name="node"),
         observation=observation_node,
         constraint_svc=ConstraintEnforcementService(
-            min_clearance=1.0, max_altitude=50.0, horizontal_limit=500.0, no_fly_zones=[]
+            min_clearance=1.0,
+            max_altitude=50.0,
+            horizontal_limit=500.0,
+            no_fly_zones=[],
+            max_speed=None,
         ),
         settings=settings,
     )

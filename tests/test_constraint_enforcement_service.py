@@ -1,4 +1,4 @@
-"""Constraint service seam: the altitude clamp, the Geofences and the landing check."""
+"""Constraint service seam: the altitude and speed clamps, the Geofences and the landing check."""
 
 import pytest
 
@@ -10,13 +10,53 @@ _GARDEN = NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0))
 _MILITARY = NoFlyZone(name="military area", x=(40.0, 60.0), y=(-40.0, -20.0))
 
 
-def _service(no_fly_zones: list[NoFlyZone] | None = None) -> ConstraintEnforcementService:
+def _service(
+    no_fly_zones: list[NoFlyZone] | None = None, max_speed: float | None = None
+) -> ConstraintEnforcementService:
     return ConstraintEnforcementService(
         min_clearance=0.5,
         max_altitude=50.0,
         horizontal_limit=100.0,
         no_fly_zones=no_fly_zones or [],
+        max_speed=max_speed,
     )
+
+
+# ── Speed limit ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("max_speed", "requested", "expected"),
+    [
+        (None, None, (None, "")),
+        (None, 7.5, (7.5, "")),
+        (2.0, None, (2.0, "")),
+        (2.0, 1.5, (1.5, "")),
+        (2.0, 2.0, (2.0, "")),
+        (2.0, 10.0, (2.0, "speed limit")),
+    ],
+    ids=[
+        "no-limit-no-request",
+        "no-limit-request",
+        "limit-no-request",
+        "limit-request-below",
+        "limit-request-at",
+        "limit-request-above",
+    ],
+)
+def test_a_move_flies_at_the_requested_speed_capped_by_the_speed_limit(
+    max_speed, requested, expected
+):
+    assert _service(max_speed=max_speed).clamp_speed(requested) == expected
+
+
+@pytest.mark.parametrize("max_speed", [None, 2.0], ids=["no-limit", "limit"])
+@pytest.mark.parametrize("requested", [0.0, -1.0, float("nan")])
+def test_a_requested_speed_of_zero_or_less_is_refused(max_speed, requested):
+    with pytest.raises(SafetyViolationError) as error:
+        _service(max_speed=max_speed).clamp_speed(requested)
+
+    assert str(error.value) == f"Speed must be above 0 m/s (requested {requested:g} m/s)"
 
 
 # ── Altitude pre-check: minimum clearance and ceiling ─────────────────────────

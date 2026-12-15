@@ -1,7 +1,7 @@
-"""Constraint enforcement service — validates positions, altitude limits and landings.
+"""Constraint enforcement service — validates positions, altitude, speed and landings.
 
 Currently enforces safety constraints (geofences: horizontal limit and No-fly zones;
-minimum clearance and ceiling; landing site and keep-out). Designed as
+minimum clearance and ceiling; Speed limit; landing site and keep-out). Designed as
 the central entry point for additional constraint classes (mission, regulatory,
 operational) as PEACE evolves.
 """
@@ -23,9 +23,9 @@ class ConstraintEnforcementService:
     Validates and clamps positions against configurable constraint limits.
 
     Raises SafetyViolationError for hard violations (position out of geofence, a descent
-    without a height above ground). Provides clamp_altitude() for soft violations
-    (altitude adjustments). The minimum clearance applies to the height above ground,
-    the ceiling to both the altitude and the height above ground.
+    without a height above ground). Provides clamp_altitude() and clamp_speed() for soft
+    violations (altitude and speed adjustments). The minimum clearance applies to the height
+    above ground, the ceiling to both the altitude and the height above ground.
     """
 
     def __init__(
@@ -34,12 +34,14 @@ class ConstraintEnforcementService:
         max_altitude: float,
         horizontal_limit: float,
         no_fly_zones: Sequence[NoFlyZone],
+        max_speed: float | None,
     ) -> None:
-        """Store the minimum clearance, the ceiling and the Geofences from settings."""
+        """Store the minimum clearance, the ceiling, the Geofences and the Speed limit."""
         self.min_clearance = min_clearance
         self.max_altitude = max_altitude
         self.horizontal_limit = horizontal_limit
         self.no_fly_zones = list(no_fly_zones)
+        self.max_speed = max_speed
 
     def validate_position(self, x: float, y: float, z: float, current: tuple[float, float]) -> None:
         """
@@ -146,6 +148,29 @@ class ConstraintEnforcementService:
         if z > ceiling:
             return ceiling, f"ceiling of {self.max_altitude:g} m above {reference}"
         return z, ""
+
+    def clamp_speed(self, requested: float | None) -> tuple[float | None, str]:
+        """Return the speed a move flies at: the requested speed capped by the Speed limit.
+
+        Args:
+            requested: The speed asked for the move, in m/s, or None for the fastest allowed.
+
+        Returns:
+            The speed in m/s, or None when neither a Speed limit nor a request bounds it (the
+            flight controller picks), and "speed limit" if the limit lowered the request, else "".
+
+        Raises:
+            SafetyViolationError: The requested speed is 0 or less, or NaN.
+        """
+        if requested is not None and not requested > 0.0:
+            raise SafetyViolationError(f"Speed must be above 0 m/s (requested {requested:g} m/s)")
+        if self.max_speed is None:
+            return requested, ""
+        if requested is None:
+            return self.max_speed, ""
+        if requested > self.max_speed:
+            return self.max_speed, "speed limit"
+        return requested, ""
 
     def is_breach(self, height_above_ground: float | None) -> bool:
         """Return True if a measured height above ground is below the minimum clearance."""
