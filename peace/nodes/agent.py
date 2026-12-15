@@ -95,7 +95,7 @@ class AgentNode(Node):
 
         # ── Services ─────────────────────────────────────────────────────────
         self.constraint_svc = ConstraintEnforcementService(
-            min_altitude=self.settings.action_min_altitude,
+            min_clearance=self.settings.action_min_clearance,
             max_altitude=self.settings.action_max_altitude,
             horizontal_limit=self.settings.action_horizontal_limit,
         )
@@ -112,7 +112,7 @@ class AgentNode(Node):
             tools=self.tools,
             system_prompt=get_planner_executor_system_prompt(
                 max_altitude=self.settings.action_max_altitude,
-                min_altitude=self.settings.action_min_altitude,
+                min_clearance=self.settings.action_min_clearance,
                 horizontal_limit=self.settings.action_horizontal_limit,
             ),
             max_replan_depth=self.settings.agent_max_replan_depth,
@@ -142,7 +142,8 @@ class AgentNode(Node):
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.language_model} | "
             f"control={'enabled' if self.settings.action_enable_control else 'disabled'} | "
-            f"alt=[{self.settings.action_min_altitude}, {self.settings.action_max_altitude}]m"
+            f"min clearance={self.settings.action_min_clearance}m | "
+            f"ceiling={self.settings.action_max_altitude}m"
         )
 
     def stop(self) -> None:

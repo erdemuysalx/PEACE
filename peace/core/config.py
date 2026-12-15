@@ -200,11 +200,12 @@ class PeaceSettings(BaseSettings):
     )
     action_max_altitude: float = Field(
         default=50.0,
-        description="Maximum altitude limit in meters",
+        description="Ceiling in meters, applied to both the altitude and the height above ground",
     )
-    action_min_altitude: float = Field(
+    action_min_clearance: float = Field(
         default=0.5,
-        description="Minimum altitude limit in meters",
+        description="Minimum clearance: lowest height above ground allowed outside a landing, "
+        "in meters",
     )
     action_horizontal_limit: float = Field(
         default=500.0,

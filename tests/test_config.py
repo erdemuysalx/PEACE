@@ -56,11 +56,17 @@ def test_rejects_unknown_detector(tmp_path):
         "AGENT_ENABLE_MEMORY=true",
         "AGENT_MEMORY_WINDOW=6",
         "AGENT_MEMORY_INTERVAL=5.0",
+        "ACTION_MIN_ALTITUDE=0.5",
     ],
 )
 def test_rejects_removed_keys(tmp_path, line):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _settings_from(tmp_path, [line])
+
+
+def test_min_clearance_defaults_to_half_a_metre_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).action_min_clearance == 0.5
+    assert _settings_from(tmp_path, ["ACTION_MIN_CLEARANCE=1.5"]).action_min_clearance == 1.5
 
 
 def test_world_model_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):

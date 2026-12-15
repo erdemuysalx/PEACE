@@ -1,7 +1,7 @@
 """Constraint enforcement service — validates positions, altitude limits and landings.
 
-Currently enforces safety constraints (geofence, altitude bounds, landing site and
-keep-out). Designed as
+Currently enforces safety constraints (geofence, minimum clearance and ceiling, landing
+site and keep-out). Designed as
 the central entry point for additional constraint classes (mission, regulatory,
 operational) as PEACE evolves.
 """
@@ -12,24 +12,28 @@ from peace.exceptions import SafetyViolationError
 
 LANDING_SITE_TOLERANCE: float = 0.5  # m, horizontal distance to the requested landing spot
 LANDING_KEEP_OUT: float = 3.0  # m, horizontal distance from the landing spot to any object
+DESCENT_TOLERANCE: float = 0.1  # m; a target this little below the altitude counts as level
+CLEARANCE_MARGIN: float = 0.2  # m above the minimum clearance for raised targets and climbs
 
 
 class ConstraintEnforcementService:
     """
     Validates and clamps positions against configurable constraint limits.
 
-    Raises SafetyViolationError for hard violations (position out of geofence).
-    Provides clamp_altitude() for soft violations (altitude adjustments).
+    Raises SafetyViolationError for hard violations (position out of geofence, a descent
+    without a height above ground). Provides clamp_altitude() for soft violations
+    (altitude adjustments). The minimum clearance applies to the height above ground,
+    the ceiling to both the altitude and the height above ground.
     """
 
     def __init__(
         self,
-        min_altitude: float,
+        min_clearance: float,
         max_altitude: float,
         horizontal_limit: float,
     ) -> None:
-        """Store altitude and horizontal geofence constraint bounds from settings."""
-        self.min_altitude = min_altitude
+        """Store the minimum clearance, the ceiling and the horizontal geofence from settings."""
+        self.min_clearance = min_clearance
         self.max_altitude = max_altitude
         self.horizontal_limit = horizontal_limit
 
@@ -38,8 +42,8 @@ class ConstraintEnforcementService:
         Raise SafetyViolationError if (x, y) violates the horizontal geofence.
 
         Altitude is treated as a soft constraint: callers must run the value
-        through clamp_altitude() before validate_position(), so the altitude
-        bounds are not re-checked here.
+        through clamp_altitude() before validate_position(), so the minimum
+        clearance and the ceiling are not re-checked here.
         """
         if abs(x) > self.horizontal_limit or abs(y) > self.horizontal_limit:
             raise SafetyViolationError(
@@ -47,9 +51,83 @@ class ConstraintEnforcementService:
                 f"±{self.horizontal_limit}m geofence limit"
             )
 
-    def clamp_altitude(self, z: float) -> float:
-        """Return altitude clamped to the safe range."""
-        return max(self.min_altitude, min(self.max_altitude, z))
+    def require_height_above_ground(self, height_above_ground: float | None, action: str) -> None:
+        """Refuse a descent or landing while the height above ground is unknown.
+
+        Args:
+            height_above_ground: The drone's current height above ground, None if unknown.
+            action: The refused action, for the message (e.g. "landing").
+
+        Raises:
+            SafetyViolationError: height_above_ground is None.
+        """
+        if height_above_ground is None:
+            raise SafetyViolationError(f"Height above ground unknown: {action} is refused")
+
+    def clamp_altitude(
+        self, z: float, altitude: float, height_above_ground: float | None
+    ) -> tuple[float, str]:
+        """Clamp a target altitude to the minimum clearance and the stricter ceiling.
+
+        The ground under the target is assumed as high as the ground under the drone now
+        (altitude minus height above ground). Targets less than CLEARANCE_MARGIN above the
+        minimum clearance are raised to that margin, so they don't end on the limit.
+
+        Args:
+            z: Target altitude, in metres above the Origin.
+            altitude: The drone's current altitude.
+            height_above_ground: The drone's current height above ground, None if unknown.
+                Without it only the ceiling above the Origin applies.
+
+        Returns:
+            The clamped altitude and the limit that clamped it, or "" if none did.
+
+        Raises:
+            SafetyViolationError: The height above ground is unknown and z is a descent
+                (more than DESCENT_TOLERANCE below the current altitude), or the minimum
+                clearance above the ground lies above the ceiling.
+        """
+        if height_above_ground is None:
+            if z < altitude - DESCENT_TOLERANCE:
+                self.require_height_above_ground(
+                    None, f"descending from {altitude:.1f} m to {z:.1f} m"
+                )
+            if z > self.max_altitude:
+                return self.max_altitude, f"ceiling of {self.max_altitude:g} m above the Origin"
+            return z, ""
+        ground = altitude - height_above_ground
+        if ground >= 0.0:
+            ceiling, reference = self.max_altitude, "the Origin"
+        else:
+            ceiling, reference = ground + self.max_altitude, "the ground"
+        if ground + self.min_clearance > ceiling:
+            raise SafetyViolationError(
+                f"Minimum clearance and ceiling conflict: {self.min_clearance:g} m above the "
+                f"ground at {ground:.1f} m is above the ceiling of {self.max_altitude:g} m "
+                f"above {reference}"
+            )
+        floor = min(self.recovery_altitude(altitude, height_above_ground), ceiling)
+        if z < floor:
+            return floor, (
+                f"minimum clearance of {self.min_clearance:g} m above the ground "
+                f"plus a {CLEARANCE_MARGIN:g} m margin"
+            )
+        if z > ceiling:
+            return ceiling, f"ceiling of {self.max_altitude:g} m above {reference}"
+        return z, ""
+
+    def is_breach(self, height_above_ground: float | None) -> bool:
+        """Return True if a measured height above ground is below the minimum clearance."""
+        return height_above_ground is not None and height_above_ground < self.min_clearance
+
+    def recovery_altitude(self, altitude: float, height_above_ground: float) -> float:
+        """Return the altitude CLEARANCE_MARGIN above the minimum clearance over the ground below.
+
+        Args:
+            altitude: The drone's current altitude.
+            height_above_ground: The drone's measured height above ground.
+        """
+        return altitude - height_above_ground + self.min_clearance + CLEARANCE_MARGIN
 
     def validate_landing(
         self,

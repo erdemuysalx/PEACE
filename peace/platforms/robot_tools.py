@@ -150,16 +150,22 @@ class RobotTools(ABC):
     # ── Shared helpers for tools ──────────────────────────────────────────────
 
     def _clamp_altitude(self, z: float) -> tuple[float, str]:
-        """Clamp z to the altitude limits.
+        """Clamp a target altitude to the minimum clearance and the ceiling, from the live state.
 
         Returns:
-            The clamped altitude and a note naming the clamp for the tool's message,
-            or an empty note when z was within the limits.
+            The clamped altitude and a note naming the clamp and its limit for the tool's
+            message, or an empty note when z was within the limits.
+
+        Raises:
+            SafetyViolationError: z is a descent while the height above ground is unknown.
         """
-        clamped = self._constraint_svc.clamp_altitude(z)
-        if clamped == z:
+        state = self._observation.get_robot_state()
+        clamped, limit = self._constraint_svc.clamp_altitude(
+            z, state.position_z, state.height_above_ground
+        )
+        if not limit:
             return z, ""
-        return clamped, f"Altitude clamped to {clamped:.1f} m (requested {z:.1f} m)"
+        return clamped, f"Altitude clamped to {clamped:.1f} m (requested {z:.1f} m) by the {limit}"
 
     def _motion_refusal(self) -> ToolResult | None:
         """Return the failed result a movement tool gives when the robot can't move now, else None.
@@ -376,8 +382,8 @@ class RobotTools(ABC):
         clamp_note = ""
         if x is not None or y is not None or z is not None:
             # A given position moves the robot, so it gets the same checks as waypoint.
-            hold_z, clamp_note = self._clamp_altitude(hold_z)
             try:
+                hold_z, clamp_note = self._clamp_altitude(hold_z)
                 self._constraint_svc.validate_position(hold_x, hold_y, hold_z)
             except SafetyViolationError as e:
                 return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
@@ -446,9 +452,12 @@ class RobotTools(ABC):
     ) -> ToolResult:
         """Drive the platform to (x, y, z, yaw) and block until arrival or timeout.
 
-        The altitude is clamped to the limits (named in the message) and the position
-        checked against the geofence first. On a timeout the platform holds at its
-        measured position and heading, and the result is failed.
+        The altitude is clamped to the minimum clearance and the ceiling (named in the
+        message) and the position checked against the geofence first; a descent while the
+        height above ground is unknown fails without moving. On a timeout the platform holds
+        at its measured position and heading, and the result is failed. A measured height
+        above ground below the minimum clearance during the move stops it, climbs back to
+        the minimum clearance at the current x/y, and fails the result.
         """
 
     @abstractmethod

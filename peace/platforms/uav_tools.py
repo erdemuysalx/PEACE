@@ -13,7 +13,7 @@ lives here; the Agent node injects the rclpy node, the Observation node and shar
 import math
 import threading
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
@@ -24,7 +24,7 @@ from std_msgs.msg import Header
 from peace.exceptions import SafetyViolationError, RobotError
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import CONTROL_DISABLED, RobotTools, tool
-from peace.schemas import ToolResult
+from peace.schemas import RobotState, ToolResult
 from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
@@ -33,6 +33,15 @@ _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode 
 _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
 _LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
+
+
+def _speed(state: RobotState) -> float:
+    """Return the measured speed in m/s; an unknown velocity component counts as zero."""
+    return math.sqrt(
+        (state.velocity_x or 0.0) ** 2
+        + (state.velocity_y or 0.0) ** 2
+        + (state.velocity_z or 0.0) ** 2
+    )
 
 
 class UAVTools(RobotTools):
@@ -109,6 +118,13 @@ class UAVTools(RobotTools):
         state = self._observation.get_robot_state()
         yaw_rad = math.radians(state.orientation_yaw)
         tz = state.position_z - dist
+        try:
+            self._constraint_svc.require_height_above_ground(
+                state.height_above_ground,
+                f"descending from {state.position_z:.1f} m to {tz:.1f} m",
+            )
+        except SafetyViolationError as e:
+            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
         return self._navigate_to_waypoint(state.position_x, state.position_y, tz, yaw_rad,
                                           tolerance=0.3, label=f"Moved down {dist}m")
 
@@ -139,7 +155,10 @@ class UAVTools(RobotTools):
             return CONTROL_DISABLED
         state = self._observation.get_robot_state()
 
-        target_z, clamp_note = self._clamp_altitude(height)
+        try:
+            target_z, clamp_note = self._clamp_altitude(height)
+        except SafetyViolationError as e:
+            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
         self._start_position_stream(state.position_x, state.position_y, target_z,
@@ -159,11 +178,13 @@ class UAVTools(RobotTools):
                 self._hold_measured_position()
                 return ToolResult(ok=False, message="ERROR: Arming failed before takeoff")
 
-        arrived = self._wait_for_arrival(
+        # No minimum-clearance monitor: a takeoff starts on the ground, below the minimum clearance.
+        outcome, _ = self._wait_for_arrival(
             state.position_x, state.position_y, target_z,
             tolerance=0.5,
             timeout=self._settings.action_command_timeout,
         )
+        arrived = outcome == "arrived"
         if not arrived:
             self._hold_measured_position()
         alt = self._observation.get_robot_state().position_z
@@ -180,13 +201,18 @@ class UAVTools(RobotTools):
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
-        Fails without landing if the move to (x, y) fails or the landing check refuses.
+        Fails without landing if the height above ground is unknown, the move to (x, y)
+        fails (the minimum-clearance monitor watches it) or the landing check refuses.
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
+        try:
+            self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
+        except SafetyViolationError as e:
+            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
 
@@ -265,29 +291,40 @@ class UAVTools(RobotTools):
         label: str,
     ) -> ToolResult:
         """Stream setpoints, engage OFFBOARD, wait for arrival (see `RobotTools`)."""
-        z, clamp_note = self._clamp_altitude(z)
         try:
+            z, clamp_note = self._clamp_altitude(z)
             self._constraint_svc.validate_position(x, y, z)
         except SafetyViolationError as e:
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
 
+        move_start = self._observation.get_robot_state()
         self._start_position_stream(x, y, z, yaw_rad)
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
         self._ensure_offboard_and_armed()
-        arrived = self._wait_for_arrival(
-            x, y, z, tolerance=tolerance, timeout=self._settings.action_command_timeout
+        outcome, reached = self._wait_for_arrival(
+            x,
+            y,
+            z,
+            tolerance=tolerance,
+            timeout=self._settings.action_command_timeout,
+            move_start=move_start,
         )
-        if not arrived:
+        if outcome == "arrived":
+            summary = label
+        elif outcome == "timeout":
             self._hold_measured_position()
+            summary = f"{label} (arrival timeout)"
+        else:
+            summary = f"{label} ({self._climb_to_minimum_clearance(reached)})"
         state = self._observation.get_robot_state()
         pos_str = (
             f"Position: ({state.position_x:.1f},{state.position_y:.1f},{state.position_z:.1f})m, "
             f"yaw={state.orientation_yaw:.0f}°, alt={state.position_z:.1f}m"
         )
-        outcome = label if arrived else f"{label} (arrival timeout)"
         return ToolResult(
-            ok=arrived, message=". ".join(filter(None, [outcome, clamp_note, pos_str]))
+            ok=outcome == "arrived",
+            message=". ".join(filter(None, [summary, clamp_note, pos_str])),
         )
 
     def _motion_refusal(self) -> ToolResult | None:
@@ -325,31 +362,95 @@ class UAVTools(RobotTools):
                 raise RobotError("Failed to switch to OFFBOARD mode")
 
     def _wait_for_arrival(
-        self, x: float, y: float, z: float, tolerance: float, timeout: float
-    ) -> bool:
+        self,
+        x: float,
+        y: float,
+        z: float,
+        tolerance: float,
+        timeout: float,
+        move_start: RobotState | None = None,
+    ) -> tuple[Literal["arrived", "timeout", "breach"], RobotState]:
         """Poll the Observation node until within tolerance and slowed down, or timeout.
 
-        Returns True on arrival. The speed check keeps the next step from starting
-        while the drone is still flying through the target: otherwise a following
-        land() touches down past it. An unknown velocity counts as zero.
+        The speed check keeps the next step from starting while the drone is still
+        flying through the target: otherwise a following land() touches down past it.
+        An unknown velocity counts as zero.
+
+        Args:
+            x: Target x, in metres.
+            y: Target y, in metres.
+            z: Target altitude, in metres.
+            tolerance: Arrival distance to the target, in metres.
+            timeout: Seconds to wait before giving up.
+            move_start: The robot state read before the move was commanded; given, the
+                minimum-clearance monitor ends the wait as "breach" when the measured height
+                above ground drops below the minimum clearance. The monitor arms once a reading
+                (from move_start on) is at or above the minimum clearance, so a move that starts
+                below it can climb.
+
+        Returns:
+            How the wait ended and the last robot state read.
         """
         deadline = time.time() + timeout
+        state = self._observation.get_robot_state()
+        monitor_armed = move_start is not None and (
+            move_start.height_above_ground is not None
+            and not self._constraint_svc.is_breach(move_start.height_above_ground)
+        )
         while time.time() < deadline:
             state = self._observation.get_robot_state()
+            if move_start is not None and state.height_above_ground is not None:
+                if not self._constraint_svc.is_breach(state.height_above_ground):
+                    monitor_armed = True
+                elif monitor_armed:
+                    return "breach", state
             dist = math.sqrt(
                 (state.position_x - x) ** 2
                 + (state.position_y - y) ** 2
                 + (state.position_z - z) ** 2
             )
-            speed = math.sqrt(
-                (state.velocity_x or 0.0) ** 2
-                + (state.velocity_y or 0.0) ** 2
-                + (state.velocity_z or 0.0) ** 2
-            )
-            if dist <= tolerance and speed <= _ARRIVAL_MAX_SPEED:
-                return True
+            if dist <= tolerance and _speed(state) <= _ARRIVAL_MAX_SPEED:
+                return "arrived", state
             self._wait(0.2)
-        return False
+        return "timeout", state
+
+    def _climb_to_minimum_clearance(self, breach: RobotState) -> str:
+        """Climb above the minimum clearance at the breach's x/y and heading.
+
+        The setpoint is the constraint service's recovery altitude (minimum clearance plus a
+        margin over the ground at the breach). The climb counts as done once the measured
+        height above ground is back at or above the minimum clearance and the drone has slowed
+        down, so the next step doesn't start while it still coasts from the interrupted move.
+
+        Args:
+            breach: The robot state whose height above ground breached the minimum clearance.
+
+        Returns:
+            The note for the failed tool result, naming the breach and the climb.
+        """
+        assert breach.height_above_ground is not None  # a breach is a measured reading
+        climb_z = self._constraint_svc.recovery_altitude(
+            breach.position_z, breach.height_above_ground
+        )
+        self._hold_position(
+            breach.position_x, breach.position_y, climb_z, math.radians(breach.orientation_yaw)
+        )
+        breached = (
+            f"minimum clearance breached: height above ground "
+            f"{breach.height_above_ground:.1f} m, below {self._constraint_svc.min_clearance:g} m"
+        )
+        deadline = time.time() + self._settings.action_command_timeout
+        while time.time() < deadline:
+            state = self._observation.get_robot_state()
+            height = state.height_above_ground
+            cleared = height is not None and not self._constraint_svc.is_breach(height)
+            if cleared and _speed(state) <= _ARRIVAL_MAX_SPEED:
+                return (
+                    f"{breached}; climbed back at altitude {state.position_z:.1f} m, "
+                    f"height above ground {height:.1f} m"
+                )
+            self._wait(0.2)
+        return f"{breached}; climb to altitude {climb_z:.1f} m timed out"
 
     # ── Setpoint streaming ────────────────────────────────────────────────────
 

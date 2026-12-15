@@ -57,11 +57,26 @@ class _SimDrone:
     An armed drone in OFFBOARD flies straight to each setpoint, but never further than
     `reach` metres from its spawn point (an obstacle it can't pass), and turns to the
     setpoint heading only if `turns`. AUTO.LAND puts it on the ground if `lands`, still armed
-    (PX4 disarms only seconds after touchdown). It reports being on the ground at altitude 0.
+    (PX4 disarms only seconds after touchdown); with a `touchdown_delay` it first hangs 0.2 m
+    above the ground, in the air, for that long. `ground(x, y)` is the altitude of the surface
+    below; the drone reports being on the ground at or below it, and its rangefinder reports
+    the height above ground (NaN, as MAVROS does, without a `rangefinder`). It reports a
+    velocity of `speed` m/s east (0 by default).
     """
 
     def __init__(
-        self, observation, settings, *, reach=math.inf, turns=True, lands=True, arms=True
+        self,
+        observation,
+        settings,
+        *,
+        reach=math.inf,
+        turns=True,
+        lands=True,
+        arms=True,
+        ground=lambda x, y: 0.0,
+        rangefinder=True,
+        touchdown_delay=0.0,
+        speed=0.0,
     ) -> None:
         self._observation = observation
         self._settings = settings
@@ -69,6 +84,10 @@ class _SimDrone:
         self._turns = turns
         self._lands = lands
         self._arms = arms
+        self._ground = ground
+        self._rangefinder = rangefinder
+        self._touchdown_delay = touchdown_delay
+        self._speed = speed
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
         self.modes: list[str] = []
@@ -147,9 +166,19 @@ class _SimDrone:
             self.mode = request.custom_mode
             if self.mode == "AUTO.LAND" and self._lands:
                 x, y, _, yaw = self.pose
-                self.pose = (x, y, 0.0, yaw)
+                if self._touchdown_delay:
+                    self.pose = (x, y, self._ground(x, y) + 0.2, yaw)
+                    threading.Timer(self._touchdown_delay, self._touch_down).start()
+                else:
+                    self.pose = (x, y, self._ground(x, y), yaw)
         self._report()
         return SimpleNamespace(mode_sent=True)
+
+    def _touch_down(self) -> None:
+        with self._lock:
+            x, y, _, yaw = self.pose
+            self.pose = (x, y, self._ground(x, y), yaw)
+        self._report()
 
     def _arming(self, request) -> SimpleNamespace:
         self.arming_calls.append(request.value)
@@ -164,8 +193,12 @@ class _SimDrone:
         with self._lock:
             x, y, z, yaw_deg = self.pose
             state = SimpleNamespace(mode=self.mode, armed=self.armed, connected=True)
+        height_above_ground = z - self._ground(x, y)
         # mavros_msgs/ExtendedState landed_state: 1 = on ground, 2 = in air.
-        extended_state = SimpleNamespace(landed_state=1 if z <= 0.0 else 2)
+        extended_state = SimpleNamespace(landed_state=1 if height_above_ground <= 0.0 else 2)
+        altitude = SimpleNamespace(
+            bottom_clearance=height_above_ground if self._rangefinder else math.nan
+        )
         half_yaw = math.radians(yaw_deg) / 2.0
         odometry = SimpleNamespace(
             pose=SimpleNamespace(
@@ -177,13 +210,14 @@ class _SimDrone:
                 )
             ),
             twist=SimpleNamespace(
-                twist=SimpleNamespace(linear=SimpleNamespace(x=0.0, y=0.0, z=0.0))
+                twist=SimpleNamespace(linear=SimpleNamespace(x=self._speed, y=0.0, z=0.0))
             ),
         )
         self._observation.subscriptions[self._settings.topic_namespace + "/state"](state)
         self._observation.subscriptions[self._settings.topic_odom](odometry)
         topic = self._settings.topic_namespace + "/extended_state"
         self._observation.subscriptions[topic](extended_state)
+        self._observation.subscriptions[self._settings.topic_namespace + "/altitude"](altitude)
 
 
 class _ToolSeam:
@@ -203,7 +237,7 @@ class _ToolSeam:
             action_enable_control=True,
             action_command_timeout=_COMMAND_TIMEOUT,
             action_max_altitude=50.0,
-            action_min_altitude=0.5,
+            action_min_clearance=0.5,
             action_horizontal_limit=100.0,
         )
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
@@ -213,7 +247,7 @@ class _ToolSeam:
             node=self.drone,
             observation=self.observation,
             constraint_svc=ConstraintEnforcementService(
-                min_altitude=self.settings.action_min_altitude,
+                min_clearance=self.settings.action_min_clearance,
                 max_altitude=self.settings.action_max_altitude,
                 horizontal_limit=self.settings.action_horizontal_limit,
             ),
@@ -672,7 +706,10 @@ def test_a_clamped_altitude_succeeds_and_names_the_clamp(seam, tool, args, airbo
     result = s.tools.execute(tool, args)
 
     assert result.ok
-    assert f"Altitude clamped to 50.0 m (requested {requested:.1f} m)" in result.message
+    assert (
+        f"Altitude clamped to 50.0 m (requested {requested:.1f} m) "
+        "by the ceiling of 50 m above the Origin"
+    ) in result.message
     assert s.measured()[2] == pytest.approx(50.0)
 
 
@@ -696,7 +733,8 @@ def test_a_scan_at_a_clamped_altitude_names_the_clamp(seam):
 
     assert result.ok
     assert result.message == (
-        "Found 'car' at yaw=90.0°. Altitude clamped to 50.0 m (requested 60.0 m)"
+        "Found 'car' at yaw=90.0°. "
+        "Altitude clamped to 50.0 m (requested 60.0 m) by the ceiling of 50 m above the Origin"
     )
 
 
@@ -708,6 +746,214 @@ def test_an_unclamped_move_does_not_mention_a_clamp(seam):
 
     assert result.ok
     assert "clamped" not in result.message
+
+
+# ── Minimum clearance and ceiling from the ground ─────────────────────────────
+
+
+def test_a_descent_over_a_roof_is_raised_to_the_minimum_clearance(seam):
+    s = seam(ground=lambda x, y: 4.0)
+    s.drone.spawn(0.0, 0.0, 6.0, 0.0, airborne=True)
+
+    result = s.tools.execute("down", {"dist": 3.0})
+
+    assert result == ToolResult(
+        ok=True,
+        message=(
+            "Moved down 3.0m. Altitude clamped to 4.7 m (requested 3.0 m) by the minimum "
+            "clearance of 0.5 m above the ground plus a 0.2 m margin. "
+            "Position: (0.0,0.0,4.7)m, yaw=0°, alt=4.7m"
+        ),
+    )
+
+
+def test_a_takeoff_from_a_roof_is_raised_to_the_minimum_clearance(seam):
+    s = seam(ground=lambda x, y: 4.0)
+    s.drone.spawn(0.0, 0.0, 4.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 3.0})
+    published = s.drone.setpoint_count()
+
+    assert result.ok
+    assert (
+        "Altitude clamped to 4.7 m (requested 3.0 m) by the minimum clearance of 0.5 m "
+        "above the ground plus a 0.2 m margin"
+    ) in result.message
+    _assert_pose(s.drone.next_setpoint(after=published), (0.0, 0.0, 4.7, 0.0))
+
+
+def test_a_climb_over_a_quarry_is_capped_by_the_ceiling_above_the_ground(seam):
+    s = seam(ground=lambda x, y: -10.0)
+    s.drone.spawn(0.0, 0.0, 2.0, 0.0, airborne=True)
+
+    result = s.tools.execute("up", {"dist": 43.0})
+
+    assert result.ok
+    assert (
+        "Altitude clamped to 40.0 m (requested 45.0 m) by the ceiling of 50 m above the ground"
+    ) in result.message
+    assert s.measured()[2] == pytest.approx(40.0)
+
+
+def _roof_between_x_4_and_8(x: float, y: float) -> float:
+    return 4.8 if 4.0 <= x <= 8.0 else 0.0
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "label"),
+    [
+        ("waypoint", {"x": 6.0, "y": 0.0}, "Moved to waypoint (6.0,0.0,5.0)m"),
+        ("forward", {"dist": 6.0}, "Moved forward 6.0m"),
+        ("navigate_to_object", {"label": "person"}, "Approached 'person' to 2.0m"),
+    ],
+)
+def test_a_move_that_drops_below_the_minimum_clearance_climbs_back_and_fails(
+    seam, tool, args, label
+):
+    # Planned over flat ground at altitude 5 m, the move ends 0.2 m above a 4.8 m roof.
+    s = seam(ground=_roof_between_x_4_and_8)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(8.0, 0.0))
+
+    result = s.tools.execute(tool, args)
+    published = s.drone.setpoint_count()
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            f"{label} (minimum clearance breached: height above ground 0.2 m, below 0.5 m; "
+            "climbed back at altitude 5.5 m, height above ground 0.7 m). "
+            "Position: (6.0,0.0,5.5)m, yaw=0°, alt=5.5m"
+        ),
+    )
+    _assert_pose(s.drone.next_setpoint(after=published), (6.0, 0.0, 5.5, 0.0))
+
+
+def test_the_climb_after_a_breach_is_not_done_while_the_drone_still_moves(seam):
+    s = seam(ground=_roof_between_x_4_and_8, speed=1.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("waypoint", {"x": 6.0, "y": 0.0})
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            "Moved to waypoint (6.0,0.0,5.0)m (minimum clearance breached: height above ground "
+            "0.2 m, below 0.5 m; climb to altitude 5.5 m timed out). "
+            "Position: (6.0,0.0,5.5)m, yaw=0°, alt=5.5m"
+        ),
+    )
+
+
+def test_a_landing_whose_move_to_the_spot_breaches_the_minimum_clearance_fails_without_landing(
+    seam,
+):
+    s = seam(ground=_roof_between_x_4_and_8)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": 6.0, "y": 0.0})
+
+    assert result == ToolResult(
+        ok=False,
+        message=(
+            "Navigating to landing position (minimum clearance breached: height above ground "
+            "0.2 m, below 0.5 m; climbed back at altitude 5.5 m, height above ground 0.7 m). "
+            "Position: (6.0,0.0,5.5)m, yaw=0°, alt=5.5m"
+        ),
+    )
+    assert "AUTO.LAND" not in s.drone.modes
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [("forward", {"dist": 2.0}), ("waypoint", {"x": 1.0, "y": 0.0, "z": 4.3})],
+)
+def test_a_move_that_starts_below_the_minimum_clearance_is_not_a_breach(seam, tool, args):
+    # 0.3 m above a 4 m roof, the drone can't climb (reach 0.1 m): it never clears the minimum.
+    s = seam(ground=lambda x, y: 4.0, reach=0.1)
+    s.drone.spawn(0.0, 0.0, 4.3, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert not result.ok
+    assert "(arrival timeout)" in result.message
+    assert "breached" not in result.message
+
+
+def test_a_move_that_starts_below_the_minimum_clearance_climbs_to_the_margin_and_succeeds(seam):
+    s = seam(ground=lambda x, y: 4.0)
+    s.drone.spawn(0.0, 0.0, 4.3, 0.0, airborne=True)
+
+    result = s.tools.execute("forward", {"dist": 2.0})
+
+    assert result == ToolResult(
+        ok=True,
+        message=(
+            "Moved forward 2.0m. Altitude clamped to 4.7 m (requested 4.3 m) by the minimum "
+            "clearance of 0.5 m above the ground plus a 0.2 m margin. "
+            "Position: (2.0,0.0,4.7)m, yaw=0°, alt=4.7m"
+        ),
+    )
+
+
+def test_a_landing_is_not_stopped_by_the_minimum_clearance_on_its_way_down(seam):
+    s = seam(touchdown_delay=0.5)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result == ToolResult(ok=True, message="Landed at (0.0,0.0), altitude=0.00m")
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "refusal"),
+    [
+        ("down", {}, "descending from 5.0 m to 4.5 m is refused"),
+        ("down", {"dist": 0.1}, "descending from 5.0 m to 4.9 m is refused"),
+        ("waypoint", {"x": 1.0, "y": 0.0, "z": 3.0}, "descending from 5.0 m to 3.0 m is refused"),
+        (
+            "navigate_to_object",
+            {"label": "person", "z": 3.0},
+            "descending from 5.0 m to 3.0 m is refused",
+        ),
+        ("land", {}, "landing is refused"),
+        ("land", {"x": 5.0, "y": 0.0}, "landing is refused"),
+    ],
+)
+def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_commanding_anything(
+    seam, tool, args, refusal
+):
+    s = seam(rangefinder=False)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 0.0))
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        ok=False,
+        message=f"ERROR: Safety violation — Height above ground unknown: {refusal}",
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("forward", {"dist": 2.0}),
+        ("up", {"dist": 2.0}),
+        ("waypoint", {"x": 1.0, "y": 0.0, "z": 5.0}),
+    ],
+)
+def test_level_and_climbing_moves_with_unknown_height_above_ground_proceed(seam, tool, args):
+    s = seam(rangefinder=False)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result.ok, result.message
 
 
 # ── Interruption and safety stop ──────────────────────────────────────────────
@@ -758,7 +1004,7 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
         node=MagicMock(name="node"),
         observation=observation_node,
         constraint_svc=ConstraintEnforcementService(
-            min_altitude=1.0, max_altitude=50.0, horizontal_limit=500.0
+            min_clearance=1.0, max_altitude=50.0, horizontal_limit=500.0
         ),
         settings=settings,
     )
