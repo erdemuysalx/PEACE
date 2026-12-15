@@ -211,9 +211,9 @@ class _Harness:
             SimpleNamespace(landed_state=landed_state)
         )
 
-    def altitude(self, bottom_clearance: float) -> None:
-        self.observation.subscriptions["/mavros/altitude"](
-            SimpleNamespace(bottom_clearance=bottom_clearance)
+    def rangefinder(self, reading: float) -> None:
+        self.observation.subscriptions["/mavros/rangefinder_down"](
+            SimpleNamespace(range=reading, min_range=0.1, max_range=100.0)
         )
 
     def odometry(self, x: float, y: float, z: float, yaw_deg: float) -> None:
@@ -355,13 +355,13 @@ def _fly(harness: _Harness) -> None:
     harness.mavros_state("OFFBOARD", True)
     harness.extended_state(2)  # in air
     harness.odometry(0.0, 0.0, 5.0, 90.0)
-    harness.altitude(5.02)
+    harness.rangefinder(5.02)
     harness.sample_robot_state()
     # Detector inference takes 3 s, so delivery lags capture.
     harness.scene(105.0, 108.0, [_object("person", 3.1, 4.0), _object("car", 10.2, -1.0)])
     harness.clock.now = 110.0
     harness.odometry(1.0, 0.0, 5.0, 90.0)
-    harness.altitude(3.01)  # over a 2 m obstacle
+    harness.rangefinder(3.01)  # over a 2 m obstacle
     harness.sample_robot_state()
     harness.scene(110.0, 113.0, [])
     harness.scene(115.0, 118.0, [_object("car", 3.0, 4.0, confidence=0.82)])

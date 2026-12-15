@@ -60,7 +60,7 @@ class _SimDrone:
     (PX4 disarms only seconds after touchdown); with a `touchdown_delay` it first hangs 0.2 m
     above the ground, in the air, for that long. `ground(x, y)` is the altitude of the surface
     below; the drone reports being on the ground at or below it, and its rangefinder reports
-    the height above ground (NaN, as MAVROS does, without a `rangefinder`). It reports a
+    the height above ground (NaN without a `rangefinder`). It reports a
     velocity of `speed` m/s east (0 by default).
     """
 
@@ -196,8 +196,11 @@ class _SimDrone:
         height_above_ground = z - self._ground(x, y)
         # mavros_msgs/ExtendedState landed_state: 1 = on ground, 2 = in air.
         extended_state = SimpleNamespace(landed_state=1 if height_above_ground <= 0.0 else 2)
-        altitude = SimpleNamespace(
-            bottom_clearance=height_above_ground if self._rangefinder else math.nan
+        # A level drone's range is its height; min_range 0 keeps the landed reading of 0 valid.
+        rangefinder = SimpleNamespace(
+            range=height_above_ground if self._rangefinder else math.nan,
+            min_range=0.0,
+            max_range=100.0,
         )
         half_yaw = math.radians(yaw_deg) / 2.0
         odometry = SimpleNamespace(
@@ -217,7 +220,8 @@ class _SimDrone:
         self._observation.subscriptions[self._settings.topic_odom](odometry)
         topic = self._settings.topic_namespace + "/extended_state"
         self._observation.subscriptions[topic](extended_state)
-        self._observation.subscriptions[self._settings.topic_namespace + "/altitude"](altitude)
+        topic = self._settings.topic_namespace + "/rangefinder_down"
+        self._observation.subscriptions[topic](rangefinder)
 
 
 class _ToolSeam:

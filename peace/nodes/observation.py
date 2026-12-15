@@ -5,11 +5,12 @@ import math
 import threading
 import time
 
-from mavros_msgs.msg import Altitude, ExtendedState, State
+from mavros_msgs.msg import ExtendedState, State
 from nav_msgs.msg import Odometry
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Range
 from std_msgs.msg import String
 
 from peace.core.config import get_settings
@@ -20,6 +21,10 @@ from peace.schemas import RobotState, WorldModel
 _LANDED_STATE_UNDEFINED = 0
 _LANDED_STATE_ON_GROUND = 1
 
+# Beyond this tilt from vertical the beam hits the ground farther to the side than the drone is
+# high, so the reading no longer describes the surface below; PX4's MPC_TILTMAX_AIR is 45 deg too.
+_MAX_RANGEFINDER_TILT_DEG = 45.0
+
 
 class ObservationNode(Node):
     """
@@ -28,7 +33,7 @@ class ObservationNode(Node):
     Subscribes to:
       - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
       - TOPIC_NAMESPACE/extended_state — whether the vehicle is on the ground
-      - TOPIC_NAMESPACE/altitude — height above ground (`bottom_clearance`, from the rangefinder)
+      - TOPIC_NAMESPACE/rangefinder_down — height above ground (downward rangefinder range)
       - TOPIC_ODOM               — position, velocity and orientation
       - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
 
@@ -85,9 +90,9 @@ class ObservationNode(Node):
             callback_group=reentrant_cb,
         )
         self.create_subscription(
-            Altitude,
-            self.settings.topic_namespace + "/altitude",
-            self._altitude_cb,
+            Range,
+            self.settings.topic_namespace + "/rangefinder_down",
+            self._rangefinder_down_cb,
             best_effort_qos,
             callback_group=reentrant_cb,
         )
@@ -136,12 +141,24 @@ class ObservationNode(Node):
             self._robot_state.timestamp = time.time()
             self._robot_state.on_ground = on_ground
 
-    def _altitude_cb(self, msg: Altitude) -> None:
-        """Update the height above ground from `bottom_clearance`; not finite means unknown."""
-        height = msg.bottom_clearance
+    def _rangefinder_down_cb(self, msg: Range) -> None:
+        """Update the height above ground from the downward rangefinder's slant range.
+
+        The range is corrected to the vertical by the latest odometry attitude. A reading that
+        is not finite, lies outside `min_range`..`max_range`, or is taken above the tilt limit
+        makes the height above ground unknown.
+        """
+        reading = msg.range
+        in_range = math.isfinite(reading) and msg.min_range <= reading <= msg.max_range
         with self._lock:
+            cos_tilt = math.cos(math.radians(self._robot_state.orientation_roll)) * math.cos(
+                math.radians(self._robot_state.orientation_pitch)
+            )
+            upright = cos_tilt >= math.cos(math.radians(_MAX_RANGEFINDER_TILT_DEG))
             self._robot_state.timestamp = time.time()
-            self._robot_state.height_above_ground = height if math.isfinite(height) else None
+            self._robot_state.height_above_ground = (
+                reading * cos_tilt if in_range and upright else None
+            )
 
     def _odom_cb(self, msg: Odometry) -> None:
         """Update position, velocity and orientation."""

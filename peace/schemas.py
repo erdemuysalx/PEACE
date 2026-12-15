@@ -103,8 +103,8 @@ class RobotState(BaseModel):
     )
     height_above_ground: float | None = Field(
         default=None,
-        description="Downward-rangefinder distance to the surface below (metres); "
-        "None without a finite reading",
+        description="Distance straight down to the surface below (metres), from the downward "
+        "rangefinder corrected by the tilt; None without a valid reading",
     )
 
 

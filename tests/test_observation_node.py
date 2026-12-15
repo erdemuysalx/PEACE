@@ -10,6 +10,7 @@ from peace.memory import Memory
 from peace.schemas import LocalizedObject, SceneDescription
 
 _SCENE_TOPIC = "/agent/perception/scene"
+_RANGEFINDER_TOPIC = "/mavros/rangefinder_down"
 
 
 class _FakeClock:
@@ -31,19 +32,37 @@ def _observation_node(monkeypatch, memory=None, **settings):
     return observation.ObservationNode(memory)
 
 
-def _odometry(x: float, y: float, z: float, yaw_deg: float, vx: float = 0.0):
-    half_yaw = math.radians(yaw_deg) / 2.0
+def _odometry(
+    x: float,
+    y: float,
+    z: float,
+    yaw_deg: float,
+    vx: float = 0.0,
+    roll_deg: float = 0.0,
+    pitch_deg: float = 0.0,
+):
+    # ZYX (yaw, pitch, roll) Euler angles to a quaternion.
+    cr, sr = math.cos(math.radians(roll_deg) / 2), math.sin(math.radians(roll_deg) / 2)
+    cp, sp = math.cos(math.radians(pitch_deg) / 2), math.sin(math.radians(pitch_deg) / 2)
+    cy, sy = math.cos(math.radians(yaw_deg) / 2), math.sin(math.radians(yaw_deg) / 2)
     return SimpleNamespace(
         pose=SimpleNamespace(
             pose=SimpleNamespace(
                 position=SimpleNamespace(x=x, y=y, z=z),
                 orientation=SimpleNamespace(
-                    x=0.0, y=0.0, z=math.sin(half_yaw), w=math.cos(half_yaw)
+                    x=sr * cp * cy - cr * sp * sy,
+                    y=cr * sp * cy + sr * cp * sy,
+                    z=cr * cp * sy - sr * sp * cy,
+                    w=cr * cp * cy + sr * sp * sy,
                 ),
             )
         ),
         twist=SimpleNamespace(twist=SimpleNamespace(linear=SimpleNamespace(x=vx, y=0.0, z=0.0))),
     )
+
+
+def _range(reading: float, min_range: float = 0.1, max_range: float = 100.0):
+    return SimpleNamespace(range=reading, min_range=min_range, max_range=max_range)
 
 
 def _mavros_state(mode: str, armed: bool = False, connected: bool = True):
@@ -62,7 +81,7 @@ def _object(id_: int, label: str, world_pos: list[float]) -> LocalizedObject:
     )
 
 
-def test_subscribes_to_mavros_state_extended_state_altitude_odometry_and_scene_descriptions(
+def test_subscribes_to_mavros_state_extended_state_rangefinder_odometry_and_scene_descriptions(
     ros_stubs, monkeypatch
 ):
     node = _observation_node(monkeypatch)
@@ -71,7 +90,7 @@ def test_subscribes_to_mavros_state_extended_state_altitude_odometry_and_scene_d
     assert set(node.subscriptions) == {
         "/mavros/state",
         "/mavros/extended_state",
-        "/mavros/altitude",
+        _RANGEFINDER_TOPIC,
         "/mavros/local_position/odom",
         _SCENE_TOPIC,
     }
@@ -189,35 +208,97 @@ def test_extended_state_tells_whether_the_robot_is_on_the_ground(
     assert state.timestamp == 100.0
 
 
-def test_height_above_ground_is_unknown_until_the_altitude_arrives(ros_stubs, monkeypatch):
+def test_height_above_ground_is_unknown_until_the_rangefinder_reading_arrives(
+    ros_stubs, monkeypatch
+):
     node = _observation_node(monkeypatch)
 
     assert node.get_robot_state().height_above_ground is None
 
 
-def test_altitude_message_sets_the_height_above_ground(ros_stubs, monkeypatch):
+def test_rangefinder_reading_sets_the_height_above_ground(ros_stubs, monkeypatch):
     node = _observation_node(monkeypatch)
     clock = _FakeClock(100.0)
     from peace.nodes import observation
 
     monkeypatch.setattr(observation, "time", clock)
 
-    node.subscriptions["/mavros/altitude"](SimpleNamespace(bottom_clearance=4.82))
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(4.82))
 
     state = node.get_robot_state()
-    assert state.height_above_ground == 4.82
+    assert state.height_above_ground == pytest.approx(4.82)
     assert state.timestamp == 100.0
 
 
-@pytest.mark.parametrize("reading", [math.nan, math.inf, -math.inf])
-def test_a_reading_that_is_not_finite_makes_height_above_ground_unknown(
+def test_takes_the_rangefinder_reading_from_the_configured_mavros_namespace(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch, topic_namespace="/uav1/mavros")
+
+    node.subscriptions["/uav1/mavros/rangefinder_down"](_range(4.82))
+
+    assert node.get_robot_state().height_above_ground == pytest.approx(4.82)
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        math.nan,
+        math.inf,
+        -math.inf,
+        0.05,  # below min_range: too close to measure
+        100.5,  # beyond max_range: nothing in reach
+    ],
+)
+def test_a_reading_that_is_not_finite_or_out_of_range_makes_height_above_ground_unknown(
     ros_stubs, monkeypatch, reading
 ):
     node = _observation_node(monkeypatch)
-    altitude_cb = node.subscriptions["/mavros/altitude"]
+    range_cb = node.subscriptions[_RANGEFINDER_TOPIC]
 
-    altitude_cb(SimpleNamespace(bottom_clearance=4.82))
-    altitude_cb(SimpleNamespace(bottom_clearance=reading))
+    range_cb(_range(4.82))
+    range_cb(_range(reading, min_range=0.1, max_range=100.0))
+
+    assert node.get_robot_state().height_above_ground is None
+
+
+@pytest.mark.parametrize(
+    ("roll_deg", "pitch_deg", "expected"),
+    [
+        (0.0, 43.0, 5.0 * math.cos(math.radians(43.0))),  # pitched while braking
+        (-30.0, 0.0, 5.0 * math.cos(math.radians(30.0))),
+        (20.0, 30.0, 5.0 * math.cos(math.radians(20.0)) * math.cos(math.radians(30.0))),
+    ],
+)
+def test_a_tilted_drone_gets_the_slant_range_corrected_to_the_vertical(
+    ros_stubs, monkeypatch, roll_deg, pitch_deg, expected
+):
+    node = _observation_node(monkeypatch)
+
+    node.subscriptions["/mavros/local_position/odom"](
+        _odometry(0.0, 0.0, 5.0, 90.0, roll_deg=roll_deg, pitch_deg=pitch_deg)
+    )
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(5.0))
+
+    assert node.get_robot_state().height_above_ground == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("roll_deg", "pitch_deg"),
+    [
+        (0.0, 50.0),
+        (-50.0, 0.0),
+        (35.0, 35.0),  # each axis within 45 deg, but the beam is tilted 47.9 deg from vertical
+    ],
+)
+def test_height_above_ground_is_unknown_above_the_tilt_limit(
+    ros_stubs, monkeypatch, roll_deg, pitch_deg
+):
+    node = _observation_node(monkeypatch)
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(5.0))
+
+    node.subscriptions["/mavros/local_position/odom"](
+        _odometry(0.0, 0.0, 5.0, 90.0, roll_deg=roll_deg, pitch_deg=pitch_deg)
+    )
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(6.0))
 
     assert node.get_robot_state().height_above_ground is None
 
