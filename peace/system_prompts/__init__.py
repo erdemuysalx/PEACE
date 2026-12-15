@@ -6,10 +6,11 @@ import time. Helper functions format live robot state and world model data into
 context strings.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import NoFlyZone, RobotState, WorldModel
 
 _PROMPTS_DIR = Path(__file__).parent
 
@@ -38,7 +39,11 @@ def get_vlm_detector_prompt() -> str:
 
 
 def get_planner_executor_system_prompt(
-    *, max_altitude: float, min_clearance: float, horizontal_limit: float
+    *,
+    max_altitude: float,
+    min_clearance: float,
+    horizontal_limit: float,
+    no_fly_zones: Sequence[NoFlyZone],
 ) -> str:
     """
     Return the planner-executor system prompt with the safety limits filled in.
@@ -47,6 +52,8 @@ def get_planner_executor_system_prompt(
         max_altitude: Ceiling, in metres.
         min_clearance: Minimum clearance (lowest height above ground), in metres.
         horizontal_limit: Geofence half-width in x and y around the Origin, in metres.
+        no_fly_zones: No-fly zones, one line each after the horizontal Geofence; an empty list
+            adds no line.
 
     Returns:
         The prompt with the label vocabulary and every limit placeholder replaced.
@@ -56,6 +63,16 @@ def get_planner_executor_system_prompt(
         _PLANNER_EXECUTOR_TEMPLATE.replace("{max_altitude}", f"{max_altitude:g}")
         .replace("{min_clearance}", f"{min_clearance:g}")
         .replace("{horizontal_limit}", f"{horizontal_limit:g}")
+        .replace("{no_fly_zones}", "".join(_format_no_fly_zone(zone) for zone in no_fly_zones))
+    )
+
+
+def _format_no_fly_zone(zone: NoFlyZone) -> str:
+    """Render one No-fly zone as a prompt line, with the newline that precedes it."""
+    return (
+        f'\n- No-fly zone "{zone.name}": x {zone.x[0]:g} to {zone.x[1]:g} m, '
+        f"y {zone.y[0]:g} to {zone.y[1]:g} m, at every altitude; "
+        "never plan a waypoint inside it or a straight path through it"
     )
 
 

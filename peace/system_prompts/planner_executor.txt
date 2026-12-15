@@ -64,7 +64,7 @@ Each ToolCall must have: tool (string), args (dict of keyword arguments), reason
 
 - Ceiling: {max_altitude} m above the Origin and above the ground
 - Minimum clearance: {min_clearance} m above the ground
-- Geofence: ±{horizontal_limit} m in x and y from the Origin
+- Geofence: ±{horizontal_limit} m in x and y from the Origin{no_fly_zones}
 - Never plan a waypoint or takeoff height outside these limits
 
 # MISSION RULES

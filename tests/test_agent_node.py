@@ -398,6 +398,29 @@ def test_system_prompt_states_the_configured_limits(harness):
     ) in system["content"]
 
 
+def test_system_prompt_lists_the_configured_no_fly_zones_after_the_horizontal_geofence(harness):
+    h = harness(
+        geofence_no_fly_zones=[
+            {"name": "private garden", "x": [-40, -20], "y": [0, 20]},
+            {"name": "military area", "x": [40, 60], "y": [-40, -20]},
+        ]
+    )
+    h.llm.responses = [_plan()]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((system, _),) = h.llm.messages
+    assert (
+        "- Geofence: ±500 m in x and y from the Origin\n"
+        '- No-fly zone "private garden": x -40 to -20 m, y 0 to 20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        '- No-fly zone "military area": x 40 to 60 m, y -40 to -20 m, at every altitude; '
+        "never plan a waypoint inside it or a straight path through it\n"
+        "- Never plan a waypoint or takeoff height outside these limits\n"
+    ) in system["content"]
+
+
 def test_the_tools_constraint_service_refuses_targets_in_the_configured_no_fly_zones(harness):
     h = harness(geofence_no_fly_zones=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}])
 
