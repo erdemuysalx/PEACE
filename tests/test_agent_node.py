@@ -382,7 +382,7 @@ def _context_after_flight(harness: _Harness) -> str:
 
 
 def test_system_prompt_states_the_configured_limits(harness):
-    h = harness(action_max_altitude=30.0, action_min_altitude=1.5, action_horizontal_limit=100.0)
+    h = harness(action_max_altitude=30.0, action_min_clearance=1.5, action_horizontal_limit=100.0)
     h.llm.responses = [_plan()]
 
     h.query("land")
@@ -391,8 +391,8 @@ def test_system_prompt_states_the_configured_limits(harness):
     ((system, _),) = h.llm.messages
     assert system["role"] == "system"
     assert (
-        "- Maximum altitude: 30 m\n"
-        "- Minimum altitude: 1.5 m\n"
+        "- Ceiling: 30 m above the Origin and above the ground\n"
+        "- Minimum clearance: 1.5 m above the ground\n"
         "- Geofence: ±100 m in x and y from the Origin\n"
     ) in system["content"]
 

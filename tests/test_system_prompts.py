@@ -13,7 +13,7 @@ from peace.system_prompts import _load, build_context, get_planner_executor_syst
 def _prompt(settings: PeaceSettings) -> str:
     return get_planner_executor_system_prompt(
         max_altitude=settings.action_max_altitude,
-        min_altitude=settings.action_min_altitude,
+        min_clearance=settings.action_min_clearance,
         horizontal_limit=settings.action_horizontal_limit,
     )
 
@@ -26,8 +26,8 @@ def test_default_settings_render_the_default_limits():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
     assert _section(prompt, "SAFETY LIMITS") == (
-        "- Maximum altitude: 50 m\n"
-        "- Minimum altitude: 0.5 m\n"
+        "- Ceiling: 50 m above the Origin and above the ground\n"
+        "- Minimum clearance: 0.5 m above the ground\n"
         "- Geofence: ±500 m in x and y from the Origin\n"
         "- Never plan a waypoint or takeoff height outside these limits"
     )
@@ -38,15 +38,15 @@ def test_configured_limits_replace_the_defaults():
     settings = PeaceSettings(
         _env_file=None,
         action_max_altitude=30.0,
-        action_min_altitude=1.5,
+        action_min_clearance=1.5,
         action_horizontal_limit=100.0,
     )
 
     prompt = _prompt(settings)
 
     assert _section(prompt, "SAFETY LIMITS") == (
-        "- Maximum altitude: 30 m\n"
-        "- Minimum altitude: 1.5 m\n"
+        "- Ceiling: 30 m above the Origin and above the ground\n"
+        "- Minimum clearance: 1.5 m above the ground\n"
         "- Geofence: ±100 m in x and y from the Origin\n"
         "- Never plan a waypoint or takeoff height outside these limits"
     )
@@ -56,17 +56,17 @@ def test_configured_limits_replace_the_defaults():
 def test_only_the_placeholders_are_filled():
     template = _load("planner_executor.txt")
     assert template.count("{label_vocabulary}") == 1
-    for placeholder in ("{max_altitude}", "{min_altitude}", "{horizontal_limit}"):
+    for placeholder in ("{max_altitude}", "{min_clearance}", "{horizontal_limit}"):
         assert placeholder in template
 
     prompt = get_planner_executor_system_prompt(
-        max_altitude=50.0, min_altitude=0.5, horizontal_limit=500.0
+        max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0
     )
 
     assert prompt == (
         template.replace("{label_vocabulary}", ", ".join(LABEL_VOCABULARY))
         .replace("{max_altitude}", "50")
-        .replace("{min_altitude}", "0.5")
+        .replace("{min_clearance}", "0.5")
         .replace("{horizontal_limit}", "500")
     )
 

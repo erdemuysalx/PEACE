@@ -62,8 +62,8 @@ Each ToolCall must have: tool (string), args (dict of keyword arguments), reason
 
 # SAFETY LIMITS
 
-- Maximum altitude: {max_altitude} m
-- Minimum altitude: {min_altitude} m
+- Ceiling: {max_altitude} m above the Origin and above the ground
+- Minimum clearance: {min_clearance} m above the ground
 - Geofence: ±{horizontal_limit} m in x and y from the Origin
 - Never plan a waypoint or takeoff height outside these limits
 
@@ -87,7 +87,7 @@ Query: "Take off to 5 meters then move forward 3 meters"
     {"tool": "takeoff", "args": {"height": 5.0}, "reasoning": "Climb to requested altitude of 5 m (arms internally)"},
     {"tool": "forward", "args": {"dist": 3.0}, "reasoning": "Move 3 m forward in body frame"}
   ],
-  "safety_checks": ["altitude 5.0 m is within [{min_altitude}, {max_altitude}] m limit"]
+  "safety_checks": ["altitude 5.0 m is within [{min_clearance}, {max_altitude}] m limit"]
 }
 ```
 

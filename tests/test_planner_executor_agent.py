@@ -168,7 +168,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
     from peace.system_prompts import get_planner_executor_system_prompt
 
     prompt = get_planner_executor_system_prompt(
-        max_altitude=50.0, min_altitude=0.5, horizontal_limit=500.0
+        max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0
     )
     llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
     agent = make_agent(llm, FakeTools(_failed("ERROR: Object 'car' not found"), _ok("Landed")))
