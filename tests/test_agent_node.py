@@ -17,9 +17,8 @@ from peace.schemas import (
     TERMINAL_MISSION_STATES,
     LocalizedObject,
     RobotState,
-    SceneDescription,
+    Scene,
     ToolResult,
-    WorldModel,
 )
 from peace.system_prompts import build_context
 
@@ -127,7 +126,9 @@ def _object(label: str, x: float, y: float, confidence: float = 0.9) -> Localize
         bbox=[10, 10, 50, 50],
         confidence=confidence,
         depth_meters=12.0,
-        world_pos=[x, y, 0.0],
+        position_x=x,
+        position_y=y,
+        position_z=0.0,
         depth_valid=True,
     )
 
@@ -226,9 +227,9 @@ class _Harness:
 
     def scene(self, capture_time: float, delivered_at: float, objects: list) -> None:
         self.clock.now = delivered_at
-        description = SceneDescription(timestamp=capture_time, summary="", objects=objects)
-        scene_cb = self.observation.subscriptions[self.settings.topic_scene_description]
-        scene_cb(_String(description.model_dump_json()))
+        scene = Scene(timestamp=capture_time, summary="", objects=objects)
+        scene_cb = self.observation.subscriptions[self.settings.topic_scene]
+        scene_cb(_String(scene.model_dump_json()))
 
 
 @pytest.fixture
@@ -457,7 +458,7 @@ def test_without_a_speed_limit_the_tools_constraint_service_leaves_moves_unpaced
     assert harness().tools.constraint_svc.clamp_speed(None) == (None, "")
 
 
-def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(harness):
+def test_context_shows_past_snapshots_only_scene_rows_relative_to_capture(harness):
     context = _context_after_flight(harness(memory_enable=True))
 
     assert context == (
@@ -472,7 +473,7 @@ def test_context_shows_past_snapshots_only_world_model_rows_relative_to_capture(
         "t-20s  pos=(1.0,0.0,5.0)m  height_above_ground=3.0m  yaw=90°  mode=OFFBOARD  armed=True\n"
         "--- End of History ---\n"
         "\n"
-        "--- World Model History (oldest → newest) ---\n"
+        "--- Scene History (oldest → newest) ---\n"
         "t-25s  person at (3.1m, 4.0m), car at (10.2m, -1.0m)\n"
         "t-20s  No objects detected\n"
         "--- End of History ---"
@@ -499,7 +500,7 @@ def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_histo
                 "--- End of History ---"
             ),
             (
-                "--- World Model History (oldest → newest) ---\n"
+                "--- Scene History (oldest → newest) ---\n"
                 "t-20s  No objects detected\n"
                 "--- End of History ---"
             ),
@@ -518,10 +519,26 @@ def test_context_has_no_history_blocks_when_memory_is_disabled(harness):
     )
 
 
+def test_context_lists_only_the_first_scene_max_objects_objects(harness):
+    h = harness(scene_max_objects=1)
+    h.scene(capture_time=95.0, delivered_at=96.0, objects=[_object("car", 3.0, 4.0)] * 2)
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_ok("Landed")]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((_, plan),) = h.llm.messages
+    assert "1. car at (3.0m, 4.0m) - valid position, confidence=90%" in plan["content"]
+    assert "2. car" not in plan["content"]
+
+
 def test_relative_times_round_to_whole_seconds():
     old = RobotState(timestamp=10.0)
 
-    context = build_context(RobotState(), WorldModel(), [old], [], now=17.6)
+    context = build_context(
+        RobotState(), Scene(timestamp=0.0, summary="", objects=[]), [old], [], now=17.6
+    )
 
     assert "t-8s  pos=" in context
 
@@ -593,6 +610,21 @@ def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harn
         (True, "Found 'car'"),
         (True, "Landed"),
     ]
+
+
+def test_the_logged_row_holds_the_latest_scene_at_query_time(harness):
+    h = harness()
+    h.scene(capture_time=95.0, delivered_at=96.0, objects=[_object("car", 3.0, 4.0)])
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_ok("Landed")]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    (row,) = h.rows()
+    assert Scene.model_validate_json(row["scene_json"]) == Scene(
+        timestamp=95.0, summary="", objects=[_object("car", 3.0, 4.0)]
+    )
 
 
 def test_queries_and_statuses_use_the_configured_topics(harness):

@@ -20,7 +20,7 @@ from peace.perception.depth_projection import CameraIntrinsics, DepthProjectionS
 from peace.perception.detectors import Detector, VlmDetector, YoloDetector
 from peace.perception.pipeline import PerceptionPipeline
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import SceneDescription
+from peace.schemas import Scene
 from peace.system_prompts import get_vlm_detector_prompt
 from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, POSE, WIDTH, frames
 
@@ -171,7 +171,7 @@ def make_detector(
     return lambda raw, error=None: factory(monkeypatch, raw, error)
 
 
-def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> SceneDescription:
+def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> Scene:
     height, width = color.shape[:2]
     depth_service = DepthProjectionService(
         CameraIntrinsics(
@@ -183,7 +183,7 @@ def _describe(detector: Detector, color: np.ndarray, depth: np.ndarray) -> Scene
 
 
 @pytest.fixture
-def contract_scene(make_detector: DetectorFactory) -> SceneDescription:
+def contract_scene(make_detector: DetectorFactory) -> Scene:
     detector = make_detector(CONTRACT_SCENE)
     assert detector.is_ready, detector.error_message
     return _describe(detector, *frames())
@@ -214,17 +214,25 @@ def test_ids_are_contiguous_from_zero(contract_scene):
     assert [o.id for o in contract_scene.objects] == list(range(len(contract_scene.objects)))
 
 
-def test_depth_projection_yields_expected_world_positions(contract_scene):
+def test_depth_projection_yields_expected_local_frame_positions(contract_scene):
     by_label = {o.label: o for o in contract_scene.objects}
     # Tolerance absorbs a pixel of box quantisation (about 0.05 m at 10 m, focal 200 px).
     assert by_label["person"].depth_valid
-    assert by_label["person"].world_pos == pytest.approx([1.0, 12.0, 5.0], abs=0.1)
+    assert [
+        by_label["person"].position_x,
+        by_label["person"].position_y,
+        by_label["person"].position_z,
+    ] == pytest.approx([1.0, 12.0, 5.0], abs=0.1)
     # Car 45 degrees right of the optical axis (pixel offset == focal length): depth is along
     # the axis, so 10 m ahead (north) and 10 m to the right (east).
     assert by_label["car"].depth_valid
-    assert by_label["car"].world_pos == pytest.approx([11.0, 12.0, 5.0], abs=0.1)
+    assert [
+        by_label["car"].position_x,
+        by_label["car"].position_y,
+        by_label["car"].position_z,
+    ] == pytest.approx([11.0, 12.0, 5.0], abs=0.1)
     assert not by_label["bench"].depth_valid
-    assert by_label["bench"].world_pos is None
+    assert by_label["bench"].position_x is None
 
 
 def test_failing_detector_raises_inference_error(make_detector):
@@ -285,7 +293,7 @@ def test_oversized_box_rule_uses_the_input_frame_size(stub_ultralytics, width, h
 _LEGACY_VLM_LABELS = ("human", "vehicle", "building", "tower", "signage", "doorway", "obstacle")
 
 
-def _vlm_scene(objects: list[dict], width: int = WIDTH, height: int = HEIGHT) -> SceneDescription:
+def _vlm_scene(objects: list[dict], width: int = WIDTH, height: int = HEIGHT) -> Scene:
     detector = make_vlm(FakeOllamaClient(json.dumps({"objects": objects})))
     color = np.zeros((height, width, 3), dtype=np.uint8)
     depth = np.full((height, width), 10.0, dtype=np.float32)

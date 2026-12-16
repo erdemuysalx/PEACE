@@ -8,7 +8,7 @@ import pytest
 
 from peace.exceptions import InferenceError
 from peace.memory import Memory
-from peace.schemas import RobotState, ToolResult, WorldModel
+from peace.schemas import RobotState, Scene, ToolResult
 
 _SYSTEM_PROMPT = "You are a test agent."
 _TIMEOUT = 5.0
@@ -59,17 +59,17 @@ class FakeLlm:
 
 
 class FakeObservationNode:
-    """Observation node with a settable robot state and world model."""
+    """Observation node with a settable robot state and latest Scene."""
 
     def __init__(self) -> None:
         self.robot_state = RobotState(timestamp=100.0, position_z=5.0, flight_mode="OFFBOARD")
-        self.world_model = WorldModel(timestamp=100.0)
+        self.scene = Scene(timestamp=100.0, summary="", objects=[])
 
     def get_robot_state(self) -> RobotState:
         return self.robot_state.model_copy()
 
-    def get_world_model(self) -> WorldModel:
-        return self.world_model.model_copy()
+    def get_scene(self) -> Scene:
+        return self.scene.model_copy()
 
 
 class FakeTools:
@@ -217,7 +217,7 @@ def _memory_with_past_snapshots() -> Memory:
     memory = Memory(window=2)
     for t in (80.0, 85.0, 90.0):
         memory.record_robot_state(RobotState(timestamp=t, position_x=t))
-    memory.record_world_model(WorldModel(timestamp=90.0))
+    memory.record_scene(Scene(timestamp=90.0, summary="", objects=[]))
     return memory
 
 
@@ -233,7 +233,7 @@ def test_histories_reach_plan_and_replan_prompts_only_with_a_memory(make_agent, 
     for call in (0, 1):
         prompt = llm.user_message(call)
         assert ("--- Robot State History" in prompt) is with_memory
-        assert ("--- World Model History" in prompt) is with_memory
+        assert ("--- Scene History" in prompt) is with_memory
         # The window keeps only the last two robot-state snapshots.
         assert "pos=(80.0," not in prompt
         assert ("pos=(85.0," in prompt) is with_memory

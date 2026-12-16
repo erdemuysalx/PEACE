@@ -15,7 +15,7 @@ from peace.schemas import (
     Mission,
     MissionState,
     RobotState,
-    WorldModel,
+    Scene,
 )
 from peace.system_prompts import build_context
 
@@ -40,10 +40,10 @@ class Agent(ABC):
 
         Args:
             llm: Language model client.
-            observation: Source of the live robot state and world model.
+            observation: Source of the live robot state and latest Scene.
             tools: Tool set the agent executes steps with.
             system_prompt: System prompt sent with every language model call.
-            memory: Past robot states and world models for the context, or None to omit histories.
+            memory: Past robot states and Scenes for the context, or None to omit histories.
         """
         self._llm = llm
         self._observation = observation
@@ -120,16 +120,16 @@ class Agent(ABC):
         self._update_mission(state=state, message=message, ended_at=time.time())
 
     def _build_context(self) -> str:
-        """Format the live robot state and world model, plus Memory's histories if attached."""
+        """Format the live robot state and latest Scene, plus Memory's histories if attached."""
         robot_state_history: list[RobotState] = []
-        world_model_history: list[WorldModel] = []
+        scene_history: list[Scene] = []
         if self._memory is not None:
             robot_state_history = self._memory.get_robot_state_history()
-            world_model_history = self._memory.get_world_model_history()
+            scene_history = self._memory.get_scene_history()
         return build_context(
             self._observation.get_robot_state(),
-            self._observation.get_world_model(),
+            self._observation.get_scene(),
             robot_state_history,
-            world_model_history,
+            scene_history,
             time.time(),
         )

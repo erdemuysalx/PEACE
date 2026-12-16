@@ -28,7 +28,7 @@ _SCAN_SETTLE_TIME: float = 1.5      # seconds to settle at each yaw step
 _LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for object localisation
 _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
 
-_MAX_WORLD_MODEL_AGE_S: float = 5.0  # oldest world model (s since capture) navigate_to_object uses
+_MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
 
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
@@ -358,24 +358,23 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        world_model = self._observation.get_world_model()
-        objects = world_model.objects
-        target = next((o for o in objects if o["label"] == label and o["depth_valid"]), None)
+        scene = self._observation.get_scene()
+        target = next((o for o in scene.objects if o.label == label and o.depth_valid), None)
         if target is None:
             return ToolResult(
                 ok=False, message=f"ERROR: Object '{label}' not found or depth invalid"
             )
-        age = time.time() - world_model.timestamp
-        if age > _MAX_WORLD_MODEL_AGE_S:
+        age = time.time() - scene.timestamp
+        if age > _MAX_SCENE_AGE_S:
             return ToolResult(
                 ok=False,
                 message=(
                     f"ERROR: Object '{label}' was last seen {age:.1f} s ago "
-                    f"(limit {_MAX_WORLD_MODEL_AGE_S:g} s)"
+                    f"(limit {_MAX_SCENE_AGE_S:g} s)"
                 ),
             )
 
-        obj_x, obj_y = target["world_x"], target["world_y"]
+        obj_x, obj_y = target.position_x, target.position_y
         alt = z if z is not None else state.position_z
         dx, dy = obj_x - state.position_x, obj_y - state.position_y
         dist = math.sqrt(dx * dx + dy * dy)
@@ -404,8 +403,8 @@ class RobotTools(ABC):
             speed=speed,
         )
 
-        objects_after = self._observation.get_world_model().objects
-        still_visible = any(o["label"] == label for o in objects_after)
+        objects_after = self._observation.get_scene().objects
+        still_visible = any(o.label == label for o in objects_after)
         if still_visible:
             self._node.get_logger().info(f"'{label}' confirmed visible at approach position")
         else:
@@ -420,7 +419,7 @@ class RobotTools(ABC):
         y: Optional[float] = None,
         z: Optional[float] = None,
     ) -> ToolResult:
-        """Rotate in fine yaw steps until an object with this label appears in the world model."""
+        """Rotate in fine yaw steps until an object with this label appears in the latest Scene."""
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
@@ -459,29 +458,27 @@ class RobotTools(ABC):
             self._hold_position(hold_x, hold_y, hold_z, yaw_rad)
             self._wait(self.SCAN_SETTLE_TIME)
 
-            objects = self._observation.get_world_model().objects
+            objects = self._observation.get_scene().objects
             self._node.get_logger().info(
                 f"Localise step {i}/{self.LOCALIZE_STEPS}: yaw={yaw_deg:.1f}°, "
-                f"objects: {[o['label'] for o in objects]}"
+                f"objects: {[o.label for o in objects]}"
             )
-            matches = [o for o in objects if o["label"] == label]
-            found = next((o for o in matches if o["depth_valid"]), matches[0] if matches else None)
+            matches = [o for o in objects if o.label == label]
+            found = next((o for o in matches if o.depth_valid), matches[0] if matches else None)
             if found is None:
                 continue
-            if not found["depth_valid"]:
+            if not found.depth_valid:
                 # In view but without a position: keep facing it at this scan heading.
                 self._node.get_logger().info(
                     f"Found '{label}' without a position at scan yaw={yaw_deg:.1f}°"
                 )
                 message = f"Found '{label}' (position uncertain)"
             else:
-                bearing_rad = math.atan2(
-                    found["world_y"] - hold_y, found["world_x"] - hold_x
-                )
+                bearing_rad = math.atan2(found.position_y - hold_y, found.position_x - hold_x)
                 bearing_deg = math.degrees(bearing_rad)
                 self._node.get_logger().info(
                     f"Found '{label}' at scan yaw={yaw_deg:.1f}°, "
-                    f"world=({found['world_x']:.1f},{found['world_y']:.1f}), "
+                    f"position=({found.position_x:.1f},{found.position_y:.1f}), "
                     f"rotating to bearing={bearing_deg:.1f}°"
                 )
                 self._hold_position(hold_x, hold_y, hold_z, bearing_rad)

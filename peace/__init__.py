@@ -16,9 +16,8 @@ __all__ = [
     "Object",
     "LocalizedObject",
     "Pose",
-    "SceneDescription",
+    "Scene",
     "RobotState",
-    "WorldModel",
     "ToolCall",
     "MissionPlan",
     "Mission",
@@ -54,7 +53,7 @@ def __getattr__(name: str):
         from peace.agent import PlannerExecutorAgent
         return PlannerExecutorAgent
 
-    if name in {"Object", "LocalizedObject", "Pose", "SceneDescription", "RobotState", "WorldModel",
+    if name in {"Object", "LocalizedObject", "Pose", "Scene", "RobotState",
                 "ToolCall", "MissionPlan", "Mission", "ExecutionStatus"}:
         import peace.schemas as _s
         return getattr(_s, name)

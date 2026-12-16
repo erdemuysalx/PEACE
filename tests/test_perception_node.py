@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.schemas import Object, SceneDescription
+from peace.schemas import Object, Scene
 from tests.synthetic_scene import (
     CAPTURE_TIME,
     DEPTH_M,
@@ -44,7 +44,7 @@ def test_publishes_pipeline_scene_and_annotated_image(ros_stubs, monkeypatch, fa
 
     assert node.node_name == "perception_node"
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
-    scene = SceneDescription.model_validate_json(published.data)
+    scene = Scene.model_validate_json(published.data)
     assert [(o.id, o.label, o.depth_valid) for o in scene.objects] == [
         (0, "person", True),
         (1, "car", True),
@@ -65,7 +65,7 @@ def test_publishes_on_the_configured_scene_and_annotated_image_topics(
     node = _perception_node(
         monkeypatch,
         fake_detector(OBJECTS),
-        topic_scene_description="/x/scene",
+        topic_scene="/x/scene",
         topic_annotated_image="/x/image",
     )
     color, depth = frames()
@@ -178,14 +178,16 @@ def test_depth_is_read_along_the_viewing_ray_of_each_colour_pixel(
     deferred.run()
 
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
-    scene = SceneDescription.model_validate_json(published.data)
+    scene = Scene.model_validate_json(published.data)
     person, car = scene.objects
     assert person.depth_valid
     assert person.depth_meters == pytest.approx(6.0)
-    assert person.world_pos == pytest.approx([4.0, 8.132, 3.461])
+    assert [person.position_x, person.position_y, person.position_z] == pytest.approx(
+        [4.0, 8.132, 3.461]
+    )
     assert not car.depth_valid
     assert car.depth_meters is None
-    assert car.world_pos is None
+    assert car.position_x is None
 
 
 @pytest.mark.parametrize(
@@ -224,11 +226,17 @@ def test_odometry_orientation_is_used_to_localize_objects(
     deferred.run()
 
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
-    scene = SceneDescription.model_validate_json(published.data)
+    scene = Scene.model_validate_json(published.data)
     (localized,) = scene.objects
     assert localized.depth_meters == pytest.approx(DEPTH_M)
-    assert localized.world_pos == pytest.approx(expected, abs=1e-3)
-    assert scene.camera_pos == pytest.approx(expected_camera, abs=1e-3)
+    assert [localized.position_x, localized.position_y, localized.position_z] == pytest.approx(
+        expected, abs=1e-3
+    )
+    assert [
+        scene.camera_position_x,
+        scene.camera_position_y,
+        scene.camera_position_z,
+    ] == pytest.approx(expected_camera, abs=1e-3)
 
 
 def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
@@ -268,7 +276,7 @@ def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
     deferred.run()
 
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
-    scene = SceneDescription.model_validate_json(published.data)
+    scene = Scene.model_validate_json(published.data)
     assert clock.now == CAPTURE_TIME + 35.0
     assert scene.timestamp == CAPTURE_TIME
 
@@ -295,7 +303,7 @@ def test_scene_timestamp_is_the_capture_time_of_its_colour_frame_not_the_inferen
     deferred.run()
 
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
-    scene = SceneDescription.model_validate_json(published.data)
+    scene = Scene.model_validate_json(published.data)
     assert scene.timestamp == CAPTURE_TIME
 
 

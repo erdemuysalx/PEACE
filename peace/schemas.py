@@ -23,16 +23,32 @@ class Object(BaseModel):
 
 
 class LocalizedObject(Object):
-    """An Object with its depth and position in the local ENU frame."""
+    """An Object with its depth and position in the Local frame; both are None without depth."""
 
     depth_meters: Optional[float] = Field(
         default=None, description="Distance to object in metres (None if invalid)"
     )
-    world_pos: list[float] | None = Field(
-        default=None,
-        description="World position [x, y, z] in local ENU frame (metres); None without depth",
+    position_x: float | None = Field(
+        default=None, description="Position x in the Local frame (metres); None without depth"
+    )
+    position_y: float | None = Field(
+        default=None, description="Position y in the Local frame (metres); None without depth"
+    )
+    position_z: float | None = Field(
+        default=None, description="Position z in the Local frame (metres); None without depth"
     )
     depth_valid: bool = Field(default=False, description="True when depth measurement is reliable")
+
+    @model_validator(mode="after")
+    def _depth_and_position_agree_with_depth_valid(self) -> "LocalizedObject":
+        """Reject an object whose depth and position are not all set exactly when depth is valid."""
+        values = (self.depth_meters, self.position_x, self.position_y, self.position_z)
+        if any((value is None) == self.depth_valid for value in values):
+            raise ValueError(
+                "depth_valid=True needs depth_meters and position_x/y/z all set; "
+                "depth_valid=False needs them all None"
+            )
+        return self
 
 
 class Pose(BaseModel):
@@ -51,27 +67,23 @@ class Pose(BaseModel):
     heading: float = Field(..., description="Yaw in radians")
 
 
-class SceneDescription(BaseModel):
-    """Perception node output for one frame: capture time, objects, camera position, resolution."""
+class Scene(BaseModel):
+    """What the Perception node perceived in one frame; the latest one is the Agent's live view."""
 
     timestamp: float = Field(..., description="Wall-clock time the frame was captured (seconds)")
-    summary: str = Field(..., description="Concise scene description")
+    summary: str = Field(..., description="One-line summary, e.g. '2 object(s) with valid depth'")
     objects: list[LocalizedObject] = Field(..., description="Localized objects in the frame")
-    camera_pos: Optional[list[float]] = Field(
-        default=None, description="Camera position [x, y, z] in local frame"
+    camera_position_x: float | None = Field(
+        default=None, description="Camera position x in the Local frame (metres)"
+    )
+    camera_position_y: float | None = Field(
+        default=None, description="Camera position y in the Local frame (metres)"
+    )
+    camera_position_z: float | None = Field(
+        default=None, description="Camera position z in the Local frame (metres)"
     )
     img_res: Optional[list[int]] = Field(
         default=None, description="Image resolution [width, height] in pixels"
-    )
-
-class WorldModel(BaseModel):
-    """World model — environment observations."""
-
-    timestamp: float = Field(
-        default=0.0, description="Capture time of the scene description it came from (seconds)"
-    )
-    objects: list[dict] = Field(
-        default_factory=list, description="Latest localized objects from the perception node"
     )
 
 

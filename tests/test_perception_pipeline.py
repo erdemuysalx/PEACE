@@ -1,4 +1,4 @@
-"""PerceptionPipeline: (color frame, depth frame, pose) -> SceneDescription, without ROS."""
+"""PerceptionPipeline: (color frame, depth frame, pose) -> Scene, without ROS."""
 
 import math
 import subprocess
@@ -29,7 +29,7 @@ def _pipeline(detector, threshold: float = DEFAULT_THRESHOLD) -> PerceptionPipel
     return PerceptionPipeline(detector, depth_service, confidence_threshold=threshold)
 
 
-def test_scene_has_world_positions_and_depth_flags(fake_detector):
+def test_scene_has_local_frame_positions_and_depth_flags(fake_detector):
     color, depth = frames()
 
     scene = _pipeline(fake_detector(OBJECTS)).describe_scene(color, depth, POSE, CAPTURE_TIME)
@@ -41,23 +41,29 @@ def test_scene_has_world_positions_and_depth_flags(fake_detector):
     person = by_label["person"]
     assert person.depth_valid
     assert person.depth_meters == pytest.approx(DEPTH_M)
-    assert person.world_pos == pytest.approx([1.0, 12.0, 5.0])
+    assert [person.position_x, person.position_y, person.position_z] == pytest.approx(
+        [1.0, 12.0, 5.0]
+    )
 
     # Car 45 degrees right of the axis (pixel offset == focal length): depth is along the
     # optical axis, so 10 m ahead (north) and 10 m to the right (east).
     car = by_label["car"]
     assert car.depth_valid
-    assert car.world_pos == pytest.approx([11.0, 12.0, 5.0])
+    assert [car.position_x, car.position_y, car.position_z] == pytest.approx([11.0, 12.0, 5.0])
 
     # Bench: no depth return behind it.
     bench = by_label["bench"]
     assert not bench.depth_valid
     assert bench.depth_meters is None
-    assert bench.world_pos is None
+    assert bench.position_x is None
 
     assert scene.timestamp == CAPTURE_TIME
     assert scene.summary == "2 object(s) with valid depth"
-    assert scene.camera_pos == [1.0, 2.0, 5.0]
+    assert [scene.camera_position_x, scene.camera_position_y, scene.camera_position_z] == [
+        1.0,
+        2.0,
+        5.0,
+    ]
     assert scene.img_res == [WIDTH, HEIGHT]
 
 
@@ -72,7 +78,9 @@ def test_depth_is_sampled_symmetrically_around_the_box_centre(fake_detector):
     )
 
     assert localized.depth_meters == pytest.approx(DEPTH_M)
-    assert localized.world_pos == pytest.approx([1.0, 12.0, 5.0])
+    assert [localized.position_x, localized.position_y, localized.position_z] == pytest.approx(
+        [1.0, 12.0, 5.0]
+    )
 
 
 def test_object_elevation_comes_from_its_pixel_row(fake_detector):
@@ -86,8 +94,10 @@ def test_object_elevation_comes_from_its_pixel_row(fake_detector):
     )
 
     person, car = scene.objects
-    assert person.world_pos == pytest.approx([1.0, 12.0, 10.0])
-    assert car.world_pos == pytest.approx([1.0, 12.0, 0.0])
+    assert [person.position_x, person.position_y, person.position_z] == pytest.approx(
+        [1.0, 12.0, 10.0]
+    )
+    assert [car.position_x, car.position_y, car.position_z] == pytest.approx([1.0, 12.0, 0.0])
 
 
 def test_camera_offset_moves_objects_and_the_camera_position(fake_detector):
@@ -100,9 +110,15 @@ def test_camera_offset_moves_objects_and_the_camera_position(fake_detector):
 
     scene = pipeline.describe_scene(color, depth, POSE, CAPTURE_TIME)
 
-    assert scene.camera_pos == pytest.approx([0.8, 2.5, 5.3])
+    assert [
+        scene.camera_position_x,
+        scene.camera_position_y,
+        scene.camera_position_z,
+    ] == pytest.approx([0.8, 2.5, 5.3])
     person = scene.objects[0]
-    assert person.world_pos == pytest.approx([0.8, 12.5, 5.3])
+    assert [person.position_x, person.position_y, person.position_z] == pytest.approx(
+        [0.8, 12.5, 5.3]
+    )
 
 
 @pytest.mark.parametrize(
@@ -133,12 +149,18 @@ def test_objects_are_localized_with_the_full_orientation(
 
     person, car, bench = scene.objects
     assert person.depth_meters == pytest.approx(DEPTH_M)
-    assert person.world_pos == pytest.approx(person_pos, abs=1e-3)
-    assert car.world_pos == pytest.approx(car_pos, abs=1e-3)
+    assert [person.position_x, person.position_y, person.position_z] == pytest.approx(
+        person_pos, abs=1e-3
+    )
+    assert [car.position_x, car.position_y, car.position_z] == pytest.approx(car_pos, abs=1e-3)
     assert not bench.depth_valid
     assert bench.depth_meters is None
-    assert bench.world_pos is None
-    assert scene.camera_pos == pytest.approx([1.0, 2.0, 5.0])
+    assert bench.position_x is None
+    assert [
+        scene.camera_position_x,
+        scene.camera_position_y,
+        scene.camera_position_z,
+    ] == pytest.approx([1.0, 2.0, 5.0])
 
 
 def test_sub_threshold_objects_are_dropped_and_ids_renumbered(fake_detector):

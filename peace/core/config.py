@@ -36,12 +36,12 @@ class PeaceSettings(BaseSettings):
     # Memory Configuration
     memory_enable: bool = Field(
         default=True,
-        description="Attach a Memory of past robot states and world models to the agent",
+        description="Attach a Memory of past robot states and Scenes to the agent",
     )
     memory_window: int = Field(
         default=6,
         ge=1,
-        description="Number of past snapshots kept per history (robot state, world model)",
+        description="Number of past snapshots kept per history (robot states, Scenes)",
     )
     memory_interval: float = Field(
         default=5.0,
@@ -131,9 +131,9 @@ class PeaceSettings(BaseSettings):
         default="/camera/depth/image",
         description="Depth camera image topic",
     )
-    topic_scene_description: str = Field(
+    topic_scene: str = Field(
         default="/agent/perception/scene",
-        description="Scene description topic (Perception node -> Observation node)",
+        description="Scene topic (Perception node -> Observation node)",
     )
     topic_annotated_image: str = Field(
         default="/agent/perception/annotated_img",
@@ -172,7 +172,7 @@ class PeaceSettings(BaseSettings):
     # Data Logging
     log_enable: bool = Field(
         default=True,
-        description="Enable CSV data logging for task, world model, decisions, and reasoning",
+        description="Enable CSV data logging for task, Scene, decisions, and reasoning",
     )
     log_output_dir: str = Field(
         default="./logs",
@@ -190,9 +190,9 @@ class PeaceSettings(BaseSettings):
     )
 
     # Observation Node Runtime Parameters
-    world_model_max_objects: int = Field(
+    scene_max_objects: int = Field(
         default=10,
-        description="Maximum number of localized objects kept in the world model",
+        description="Maximum number of localized objects kept per Scene",
     )
 
     # Action Node Runtime Parameters

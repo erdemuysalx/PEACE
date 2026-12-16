@@ -276,7 +276,7 @@ class UAVTools(RobotTools):
             self._constraint_svc.validate_landing(
                 requested=None if x is None and y is None else (land_x, land_y),
                 position=(before_landing.position_x, before_landing.position_y),
-                objects=self._observation.get_world_model().objects,
+                objects=self._observation.get_scene().objects,
             )
         except SafetyViolationError as e:
             return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")

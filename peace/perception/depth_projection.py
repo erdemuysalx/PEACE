@@ -88,7 +88,7 @@ class DepthProjectionService:
     Localizes Objects from image space in the local ENU frame.
 
     Uses the pinhole camera model and a depth image to find the 3D point behind each box
-    centre, then transforms it to the world (ENU) frame using the camera's mount offset and
+    centre, then transforms it to the Local frame using the camera's mount offset and
     the drone's pose (position and full orientation).
     """
 
@@ -120,7 +120,7 @@ class DepthProjectionService:
     def localize_objects(
         self, objects: list[Object], depth_img: np.ndarray, pose: Pose
     ) -> list[LocalizedObject]:
-        """Calculate depth and world position for each Object.
+        """Calculate depth and Local-frame position for each Object.
 
         Args:
             objects: Objects whose boxes are already clipped to the frame and non-degenerate,
@@ -130,7 +130,7 @@ class DepthProjectionService:
 
         Returns:
             One LocalizedObject per input Object, in the same order; `depth_valid` is False
-            and `world_pos` None when no valid depth was found behind the box.
+            and its position None when no valid depth was found behind the box.
         """
         result: list[LocalizedObject] = []
         camera = self.camera
@@ -150,17 +150,18 @@ class DepthProjectionService:
             valid = patch[(patch > self.min_depth) & (patch < self.max_depth)]
 
             if len(valid) == 0:
-                result.append(
-                    LocalizedObject(**base, depth_meters=None, world_pos=None, depth_valid=False)
-                )
+                result.append(LocalizedObject(**base, depth_valid=False))
                 continue
 
             obj_depth = float(np.median(valid))
+            x, y, z = self._to_local(obj_depth, cx_px, cy_px, pose)
             result.append(
                 LocalizedObject(
                     **base,
                     depth_meters=obj_depth,
-                    world_pos=self._to_world(obj_depth, cx_px, cy_px, pose),
+                    position_x=x,
+                    position_y=y,
+                    position_z=z,
                     depth_valid=True,
                 )
             )
@@ -173,8 +174,8 @@ class DepthProjectionService:
 
     # ── Internal geometry helpers ────────────────────────────────────────────
 
-    def _to_world(self, depth: float, pixel_x: int, pixel_y: int, pose: Pose) -> list[float]:
-        """Transform a depth (along the optical axis) at a pixel to world ENU coordinates."""
+    def _to_local(self, depth: float, pixel_x: int, pixel_y: int, pose: Pose) -> list[float]:
+        """Transform a depth (along the optical axis) at a pixel to Local-frame coordinates."""
         camera = self.camera
         # Body left and up point against image x (right) and image y (down).
         ray = np.array(

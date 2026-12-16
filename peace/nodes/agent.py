@@ -27,7 +27,7 @@ from peace.llm import OllamaClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms import UAVTools
-from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, WorldModel
+from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, Scene
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 from peace.services.mission_logger_service import MissionLoggerService
 from peace.system_prompts import get_planner_executor_system_prompt
@@ -46,7 +46,7 @@ class AgentNode(Node):
       - TOPIC_EXECUTION_STATUS — JSON-serialised ExecutionStatus for the CLI
 
     A query is dropped while a mission runs or when the language model is
-    unavailable. Otherwise the node records the robot state and world model,
+    unavailable. Otherwise the node records the robot state and latest Scene,
     runs `agent.run(query)` on a worker thread, and polls `agent.mission` at
     10 Hz, publishing a status whenever it changes. After the run it stops the
     robot safely, writes the mission's CSV row and publishes the terminal status.
@@ -205,9 +205,9 @@ class AgentNode(Node):
 
         self.get_logger().info(f"Query: {query}")
         robot_state = self.observation.get_robot_state()
-        world_model = self.observation.get_world_model()
+        scene = self.observation.get_scene()
         self._mission_future = self._worker_pool.submit(
-            self._run_mission, query, metadata, robot_state, world_model
+            self._run_mission, query, metadata, robot_state, scene
         )
         self._mission_future.add_done_callback(self._log_run_error)
 
@@ -221,7 +221,7 @@ class AgentNode(Node):
         query: str,
         metadata: dict[str, str],
         robot_state: RobotState,
-        world_model: WorldModel,
+        scene: Scene,
     ) -> None:
         """Run the agent, then stop safely, log the mission and publish its terminal status."""
         try:
@@ -239,7 +239,7 @@ class AgentNode(Node):
             [step.model_dump() for step in mission.executed_steps],
             mission.state,
             robot_state,
-            world_model,
+            scene,
             metadata=metadata,
             final_robot_state=self.observation.get_robot_state(),
             started_at=mission.started_at,

@@ -59,10 +59,10 @@ class PerceptionNode(Node):
       - TOPIC_CAMERA_COLOR_IMAGE — color frames, converted to BGR for detection
       - TOPIC_CAMERA_DEPTH_IMAGE — depth frames for range estimation
       - TOPIC_CAMERA_INFO        — intrinsics for the pinhole projection model
-      - TOPIC_ODOM               — drone pose for ENU world-frame projection
+      - TOPIC_ODOM               — drone pose for projection into the Local frame
 
     Publishes:
-      - TOPIC_SCENE_DESCRIPTION — JSON-serialised SceneDescription with world positions
+      - TOPIC_SCENE             — JSON-serialised Scene with Local-frame positions
       - TOPIC_ANNOTATED_IMAGE   — BGR image with bounding-box overlays
 
     A periodic timer fires at perception_inference_rate Hz and submits one inference
@@ -158,9 +158,7 @@ class PerceptionNode(Node):
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
-        self._scene_pub = self.create_publisher(
-            String, self.settings.topic_scene_description, reliable_qos
-        )
+        self._scene_pub = self.create_publisher(String, self.settings.topic_scene, reliable_qos)
         self._annotated_pub = self.create_publisher(
             Image, self.settings.topic_annotated_image, best_effort_qos
         )
@@ -322,12 +320,12 @@ class PerceptionNode(Node):
             if len(valid) == 1:
                 obj = valid[0]
                 self.get_logger().info(
-                    f"{obj.label} @ ({obj.world_pos[0]:.1f}, {obj.world_pos[1]:.1f})m "
+                    f"{obj.label} @ ({obj.position_x:.1f}, {obj.position_y:.1f})m "
                     f"conf={obj.confidence:.0%} ({elapsed:.2f}s)"
                 )
             else:
                 summary = ", ".join(
-                    f"{o.label}@({o.world_pos[0]:.1f},{o.world_pos[1]:.1f})" for o in valid
+                    f"{o.label}@({o.position_x:.1f},{o.position_y:.1f})" for o in valid
                 )
                 self.get_logger().info(
                     f"{len(valid)}/{len(objects)} objects: {summary} ({elapsed:.2f}s)"

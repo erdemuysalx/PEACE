@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.schemas import LocalizedObject, NoFlyZone, SceneDescription, ToolResult
+from peace.schemas import LocalizedObject, NoFlyZone, Scene, ToolResult
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 
 _COMMAND_TIMEOUT = 0.5
@@ -271,11 +271,9 @@ class _ToolSeam:
         )
 
     def scene(self, *objects: LocalizedObject, age: float = 0.0) -> None:
-        description = SceneDescription(
-            timestamp=time.time() - age, summary="", objects=list(objects)
-        )
-        scene_cb = self.observation.subscriptions[self.settings.topic_scene_description]
-        scene_cb(_String(description.model_dump_json()))
+        scene = Scene(timestamp=time.time() - age, summary="", objects=list(objects))
+        scene_cb = self.observation.subscriptions[self.settings.topic_scene]
+        scene_cb(_String(scene.model_dump_json()))
 
     def measured(self) -> tuple[float, float, float, float]:
         state = self.observation.get_robot_state()
@@ -405,7 +403,9 @@ def _person(x: float, y: float, *, depth_valid: bool = True) -> LocalizedObject:
         bbox=[10, 10, 50, 50],
         confidence=0.9,
         depth_meters=12.0 if depth_valid else None,
-        world_pos=[x, y, 0.0] if depth_valid else None,
+        position_x=x if depth_valid else None,
+        position_y=y if depth_valid else None,
+        position_z=0.0 if depth_valid else None,
         depth_valid=depth_valid,
     )
 
@@ -551,7 +551,9 @@ def test_a_movement_on_the_ground_fails_at_once_without_commanding_anything(
             bbox=[10, 10, 50, 50],
             confidence=0.9,
             depth_meters=12.0,
-            world_pos=[12.0, 0.0, 0.0],
+            position_x=12.0,
+            position_y=0.0,
+            position_z=0.0,
             depth_valid=True,
         )
     )
@@ -834,7 +836,9 @@ def test_a_clamped_altitude_succeeds_and_names_the_clamp(seam, tool, args, airbo
             bbox=[10, 10, 50, 50],
             confidence=0.9,
             depth_meters=12.0,
-            world_pos=[12.0, 0.0, 0.0],
+            position_x=12.0,
+            position_y=0.0,
+            position_z=0.0,
             depth_valid=True,
         )
     )
@@ -860,7 +864,9 @@ def test_a_scan_at_a_clamped_altitude_names_the_clamp(seam):
             bbox=[10, 10, 50, 50],
             confidence=0.9,
             depth_meters=12.0,
-            world_pos=[0.0, 12.0, 0.0],
+            position_x=0.0,
+            position_y=12.0,
+            position_z=0.0,
             depth_valid=True,
         )
     )
