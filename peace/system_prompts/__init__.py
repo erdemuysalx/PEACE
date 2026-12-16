@@ -2,7 +2,7 @@
 Prompt templates for PEACE.
 
 System prompts are stored as .txt files under system_prompts/ and loaded at
-import time. Helper functions format live robot state and world model data into
+import time. Helper functions format the live robot state and latest Scene into
 context strings.
 """
 
@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import NoFlyZone, RobotState, WorldModel
+from peace.schemas import LocalizedObject, NoFlyZone, RobotState, Scene
 
 _PROMPTS_DIR = Path(__file__).parent
 
@@ -86,21 +86,18 @@ def _format_speed_limit(max_speed: float | None) -> str:
     return f"\n- Speed limit: {max_speed:g} m/s"
 
 
-def _format_objects(objects: list) -> str:
-    """Format a list of localized-object dicts into a human-readable summary."""
+def _format_objects(objects: list[LocalizedObject]) -> str:
+    """Format Localized objects into a human-readable summary."""
     if not objects:
         return "No objects detected"
     lines = []
     for i, obj in enumerate(objects[:10], 1):
         position = (
-            f" at ({obj['world_x']:.1f}m, {obj['world_y']:.1f}m) - valid position"
-            if obj.get("depth_valid", False)
+            f" at ({obj.position_x:.1f}m, {obj.position_y:.1f}m) - valid position"
+            if obj.depth_valid
             else " - position UNCERTAIN (depth sensor failure)"
         )
-        lines.append(
-            f"{i}. {obj.get('label', 'unknown')}{position}, "
-            f"confidence={obj.get('confidence', 0):.0%}"
-        )
+        lines.append(f"{i}. {obj.label}{position}, confidence={obj.confidence:.0%}")
     return "\n".join(lines)
 
 
@@ -132,15 +129,15 @@ def _format_robot_state_history(history: list[RobotState], now: float) -> str:
     return "\n".join(lines)
 
 
-def _format_world_model_history(history: list[WorldModel], now: float) -> str:
-    """Format world-model snapshots as one row each: every object's label and position."""
-    lines = ["--- World Model History (oldest → newest) ---"]
+def _format_scene_history(history: list[Scene], now: float) -> str:
+    """Format past Scenes as one row each: every object's label and position."""
+    lines = ["--- Scene History (oldest → newest) ---"]
     for snap in history:
         objects = (
             ", ".join(
-                f"{obj.get('label', 'unknown')} at ({obj['world_x']:.1f}m, {obj['world_y']:.1f}m)"
-                if obj.get("depth_valid", False)
-                else f"{obj.get('label', 'unknown')} (position UNCERTAIN)"
+                f"{obj.label} at ({obj.position_x:.1f}m, {obj.position_y:.1f}m)"
+                if obj.depth_valid
+                else f"{obj.label} (position UNCERTAIN)"
                 for obj in snap.objects
             )
             or "No objects detected"
@@ -163,35 +160,35 @@ def _format_robot_state_block(robot_state: RobotState) -> str:
     )
 
 
-def _format_world_block(world_model: WorldModel) -> str:
-    """Format world observations (objects) from a WorldModel into a compact block."""
-    objects_summary = _format_objects(world_model.objects)
+def _format_scene_block(scene: Scene) -> str:
+    """Format the objects of a Scene into a compact block."""
+    objects_summary = _format_objects(scene.objects)
     return f"Detected Objects:\n{objects_summary}"
 
 
 def build_context(
     robot_state: RobotState,
-    world_model: WorldModel,
+    scene: Scene,
     robot_state_history: list[RobotState],
-    world_model_history: list[WorldModel],
+    scene_history: list[Scene],
     now: float,
 ) -> str:
     """
-    Format the current robot state, world model and their histories into the LLM context.
+    Format the current robot state, latest Scene and their histories into the LLM context.
 
     Args:
         robot_state: Current robot state snapshot.
-        world_model: Current world model snapshot.
+        scene: Latest Scene.
         robot_state_history: Past robot-state snapshots, oldest first; may be empty.
-        world_model_history: Past world-model snapshots, oldest first; may be empty.
+        scene_history: Past Scenes, oldest first; may be empty.
         now: Wall-clock time (seconds) the history rows are made relative to.
 
     Returns:
         The robot-state and objects blocks, followed by a block per non-empty history.
     """
-    blocks = [_format_robot_state_block(robot_state), _format_world_block(world_model)]
+    blocks = [_format_robot_state_block(robot_state), _format_scene_block(scene)]
     if robot_state_history:
         blocks.append(_format_robot_state_history(robot_state_history, now))
-    if world_model_history:
-        blocks.append(_format_world_model_history(world_model_history, now))
+    if scene_history:
+        blocks.append(_format_scene_history(scene_history, now))
     return "\n\n".join(blocks)

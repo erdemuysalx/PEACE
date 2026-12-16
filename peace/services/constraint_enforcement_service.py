@@ -10,7 +10,7 @@ import math
 from collections.abc import Sequence
 
 from peace.exceptions import SafetyViolationError
-from peace.schemas import NoFlyZone
+from peace.schemas import LocalizedObject, NoFlyZone
 
 LANDING_SITE_TOLERANCE: float = 0.5  # m, horizontal distance to the requested landing spot
 LANDING_KEEP_OUT: float = 3.0  # m, horizontal distance from the landing spot to any object
@@ -189,7 +189,7 @@ class ConstraintEnforcementService:
         self,
         requested: tuple[float, float] | None,
         position: tuple[float, float],
-        objects: list[dict],
+        objects: list[LocalizedObject],
     ) -> None:
         """Check a landing that would start now.
 
@@ -198,8 +198,8 @@ class ConstraintEnforcementService:
         Args:
             requested: The (x, y) the landing was asked for, or None for "here".
             position: The drone's current (x, y).
-            objects: World-model objects (`world_x`, `world_y`, `depth_valid`); objects
-                without valid depth have no position and are ignored.
+            objects: Localized objects of the latest Scene; objects without valid depth have
+                no position and are ignored.
 
         Raises:
             SafetyViolationError: The drone is more than LANDING_SITE_TOLERANCE from the
@@ -214,14 +214,14 @@ class ConstraintEnforcementService:
                     f"at most {LANDING_SITE_TOLERANCE:g} m allowed"
                 )
         x, y = requested if requested is not None else position
-        positioned = [o for o in objects if o.get("depth_valid")]
+        positioned = [o for o in objects if o.depth_valid]
         if not positioned:
             return
-        nearest = min(positioned, key=lambda o: math.hypot(o["world_x"] - x, o["world_y"] - y))
-        distance = math.hypot(nearest["world_x"] - x, nearest["world_y"] - y)
+        nearest = min(positioned, key=lambda o: math.hypot(o.position_x - x, o.position_y - y))
+        distance = math.hypot(nearest.position_x - x, nearest.position_y - y)
         if distance < LANDING_KEEP_OUT:
             raise SafetyViolationError(
-                f"Landing keep-out violated: '{nearest['label']}' at "
-                f"({nearest['world_x']:.1f}, {nearest['world_y']:.1f}) is {distance:.1f} m from "
+                f"Landing keep-out violated: '{nearest.label}' at "
+                f"({nearest.position_x:.1f}, {nearest.position_y:.1f}) is {distance:.1f} m from "
                 f"the landing spot ({x:.1f}, {y:.1f}); at least {LANDING_KEEP_OUT:g} m required"
             )

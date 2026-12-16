@@ -7,10 +7,20 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import RobotState, ToolResult, WorldModel
+from peace.schemas import LocalizedObject, RobotState, Scene, ToolResult
 from peace.system_prompts import get_planner_executor_system_prompt
 
-_PERSON = {"label": "person", "depth_valid": True, "world_x": 10.0, "world_y": 0.0}
+_PERSON = LocalizedObject(
+    id=0,
+    label="person",
+    bbox=[10, 10, 50, 50],
+    confidence=0.9,
+    depth_meters=10.0,
+    position_x=10.0,
+    position_y=0.0,
+    position_z=0.0,
+    depth_valid=True,
+)
 _PROMPT = get_planner_executor_system_prompt(
     max_altitude=50.0, min_clearance=0.5, horizontal_limit=500.0, no_fly_zones=[], max_speed=None
 )
@@ -36,12 +46,12 @@ def tools(ros_stubs):
     class RecordingTools(RobotTools):
         SCAN_SETTLE_TIME = 0.0
 
-        def __init__(self, objects: list[dict]) -> None:
+        def __init__(self, objects: list[LocalizedObject]) -> None:
             super().__init__(
                 node=MagicMock(name="node"),
                 observation=SimpleNamespace(
                     get_robot_state=RobotState,
-                    get_world_model=lambda: WorldModel(timestamp=time.time(), objects=objects),
+                    get_scene=lambda: Scene(timestamp=time.time(), summary="", objects=objects),
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
                 settings=SimpleNamespace(action_enable_control=True),
@@ -63,7 +73,7 @@ def tools(ros_stubs):
 
 @pytest.mark.parametrize("tool_name", ["navigate_to_object", "localize_object"])
 def test_unknown_label_errors_before_any_motion(tools, tool_name):
-    robot = tools([{**_PERSON, "label": "human"}])
+    robot = tools([_PERSON.model_copy(update={"label": "human"})])
 
     result = robot.execute(tool_name, {"label": "human"})
 

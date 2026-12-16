@@ -1,13 +1,13 @@
-"""Memory — the Agent's bounded histories of past Robot states and World models."""
+"""Memory — the Agent's bounded histories of past Robot states and Scenes."""
 
 import threading
 from collections import deque
 
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import RobotState, Scene
 
 
 class Memory:
-    """Thread-safe store of the last `window` past robot states and world models.
+    """Thread-safe store of the last `window` past robot states and Scenes.
 
     Memory holds only snapshots recorded into it, never the live ones; whoever
     feeds it decides when to record. Histories are returned oldest first.
@@ -21,24 +21,24 @@ class Memory:
         """
         self._lock = threading.Lock()
         self._robot_states: deque[RobotState] = deque(maxlen=window)
-        self._world_models: deque[WorldModel] = deque(maxlen=window)
+        self._scenes: deque[Scene] = deque(maxlen=window)
 
     def record_robot_state(self, robot_state: RobotState) -> None:
         """Append a robot-state snapshot, dropping the oldest beyond the window."""
         with self._lock:
             self._robot_states.append(robot_state)
 
-    def record_world_model(self, world_model: WorldModel) -> None:
-        """Append a world-model snapshot, dropping the oldest beyond the window."""
+    def record_scene(self, scene: Scene) -> None:
+        """Append a past Scene, dropping the oldest beyond the window."""
         with self._lock:
-            self._world_models.append(world_model)
+            self._scenes.append(scene)
 
     def get_robot_state_history(self) -> list[RobotState]:
         """Return the past robot states, oldest first."""
         with self._lock:
             return list(self._robot_states)
 
-    def get_world_model_history(self) -> list[WorldModel]:
-        """Return the past world models, oldest first."""
+    def get_scene_history(self) -> list[Scene]:
+        """Return the past Scenes, oldest first."""
         with self._lock:
-            return list(self._world_models)
+            return list(self._scenes)

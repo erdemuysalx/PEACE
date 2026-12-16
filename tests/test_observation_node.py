@@ -1,4 +1,4 @@
-"""ObservationNode turns telemetry and scene descriptions into Robot state and World model."""
+"""ObservationNode turns telemetry and Scenes into the Robot state and the latest Scene."""
 
 import math
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ import pytest
 
 from peace.core.config import PeaceSettings
 from peace.memory import Memory
-from peace.schemas import LocalizedObject, SceneDescription
+from peace.schemas import LocalizedObject, Scene
 
 _SCENE_TOPIC = "/agent/perception/scene"
 _RANGEFINDER_TOPIC = "/mavros/rangefinder_down"
@@ -69,19 +69,21 @@ def _mavros_state(mode: str, armed: bool = False, connected: bool = True):
     return SimpleNamespace(mode=mode, armed=armed, connected=connected)
 
 
-def _object(id_: int, label: str, world_pos: list[float]) -> LocalizedObject:
+def _object(id_: int, label: str, position: tuple[float, float, float]) -> LocalizedObject:
     return LocalizedObject(
         id=id_,
         label=label,
         bbox=[10, 10, 50, 50],
         confidence=0.9,
         depth_meters=12.0,
-        world_pos=world_pos,
+        position_x=position[0],
+        position_y=position[1],
+        position_z=position[2],
         depth_valid=True,
     )
 
 
-def test_subscribes_to_mavros_state_extended_state_rangefinder_odometry_and_scene_descriptions(
+def test_subscribes_to_mavros_state_extended_state_rangefinder_odometry_and_scenes(
     ros_stubs, monkeypatch
 ):
     node = _observation_node(monkeypatch)
@@ -96,77 +98,47 @@ def test_subscribes_to_mavros_state_extended_state_rangefinder_odometry_and_scen
     }
 
 
-def test_takes_scene_descriptions_from_the_configured_scene_topic(ros_stubs, monkeypatch):
-    node = _observation_node(monkeypatch, topic_scene_description="/x/scene")
-    scene = SceneDescription(
-        timestamp=7.0, summary="", objects=[_object(0, "person", [1.0, 2.0, 3.0])]
-    )
+def test_takes_scenes_from_the_configured_scene_topic(ros_stubs, monkeypatch):
+    node = _observation_node(monkeypatch, topic_scene="/x/scene")
+    scene = Scene(timestamp=7.0, summary="", objects=[_object(0, "person", [1.0, 2.0, 3.0])])
 
     node.subscriptions["/x/scene"](SimpleNamespace(data=scene.model_dump_json()))
 
     assert _SCENE_TOPIC not in node.subscriptions
-    assert node.get_world_model().timestamp == 7.0
+    assert node.get_scene().timestamp == 7.0
 
 
-def test_scene_description_becomes_world_model_capped_at_world_model_max_objects(
+def test_the_received_scene_becomes_the_latest_scene_capped_at_scene_max_objects(
     ros_stubs, monkeypatch
 ):
-    node = _observation_node(monkeypatch, world_model_max_objects=2)
-    scene = SceneDescription(
+    node = _observation_node(monkeypatch, scene_max_objects=2)
+    person = _object(0, "person", (1.0, 2.0, 3.0))
+    car = _object(1, "car", (4.0, 5.0, 6.0))
+    scene = Scene(
         timestamp=0.0,
         summary="3 object(s) with valid depth",
-        objects=[
-            _object(0, "person", [1.0, 2.0, 3.0]),
-            _object(1, "car", [4.0, 5.0, 6.0]),
-            _object(2, "bench", [7.0, 8.0, 9.0]),
-        ],
+        objects=[person, car, _object(2, "bench", (7.0, 8.0, 9.0))],
+        camera_position_x=0.5,
+        camera_position_y=1.5,
+        camera_position_z=4.0,
+        img_res=[640, 480],
     )
 
     node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data=scene.model_dump_json()))
 
-    assert node.get_world_model().objects == [
-        {
-            "id": 0,
-            "label": "person",
-            "confidence": 0.9,
-            "world_x": 1.0,
-            "world_y": 2.0,
-            "world_z": 3.0,
-            "depth_meters": 12.0,
-            "depth_valid": True,
-        },
-        {
-            "id": 1,
-            "label": "car",
-            "confidence": 0.9,
-            "world_x": 4.0,
-            "world_y": 5.0,
-            "world_z": 6.0,
-            "depth_meters": 12.0,
-            "depth_valid": True,
-        },
-    ]
+    assert node.get_scene() == scene.model_copy(update={"objects": [person, car]})
 
 
-def test_an_object_without_depth_keeps_its_world_position_empty(ros_stubs, monkeypatch):
+def test_an_object_without_depth_keeps_its_position_empty(ros_stubs, monkeypatch):
     node = _observation_node(monkeypatch)
     depthless = LocalizedObject(id=0, label="car", bbox=[10, 10, 50, 50], confidence=0.8)
-    scene = SceneDescription(timestamp=7.0, summary="", objects=[depthless])
+    scene = Scene(timestamp=7.0, summary="", objects=[depthless])
 
     node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data=scene.model_dump_json()))
 
-    assert node.get_world_model().objects == [
-        {
-            "id": 0,
-            "label": "car",
-            "confidence": 0.8,
-            "world_x": None,
-            "world_y": None,
-            "world_z": None,
-            "depth_meters": None,
-            "depth_valid": False,
-        }
-    ]
+    (received,) = node.get_scene().objects
+    assert received.depth_valid is False
+    assert (received.position_x, received.position_y, received.position_z) == (None, None, None)
 
 
 def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatch):
@@ -363,40 +335,38 @@ def test_robot_state_is_stamped_when_telemetry_arrives(ros_stubs, monkeypatch):
 
 
 def _send_scene(node, capture_time: float, label: str) -> None:
-    scene = SceneDescription(
-        timestamp=capture_time, summary="", objects=[_object(0, label, [1.0, 2.0, 3.0])]
-    )
+    scene = Scene(timestamp=capture_time, summary="", objects=[_object(0, label, (1.0, 2.0, 3.0))])
     node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data=scene.model_dump_json()))
 
 
-def test_each_scene_after_the_first_records_the_previous_world_model(ros_stubs, monkeypatch):
+def test_each_scene_after_the_first_records_the_previous_scene(ros_stubs, monkeypatch):
     memory = Memory(window=6)
     node = _observation_node(monkeypatch, memory)
 
     _send_scene(node, 10.0, "person")
-    assert memory.get_world_model_history() == []
+    assert memory.get_scene_history() == []
 
     _send_scene(node, 15.0, "car")
-    previous = node.get_world_model()
+    previous = node.get_scene()
     _send_scene(node, 20.0, "bench")
 
-    history = memory.get_world_model_history()
-    assert [(w.timestamp, w.objects[0]["label"]) for w in history] == [
+    history = memory.get_scene_history()
+    assert [(s.timestamp, s.objects[0].label) for s in history] == [
         (10.0, "person"),
         (15.0, "car"),
     ]
     assert history[-1] == previous
-    assert node.get_world_model().timestamp == 20.0
+    assert node.get_scene().timestamp == 20.0
 
 
-def test_world_model_history_is_capped_at_the_window(ros_stubs, monkeypatch):
+def test_scene_history_is_capped_at_the_window(ros_stubs, monkeypatch):
     memory = Memory(window=2)
     node = _observation_node(monkeypatch, memory)
 
     for t, label in [(10.0, "person"), (15.0, "car"), (20.0, "bench"), (25.0, "dog")]:
         _send_scene(node, t, label)
 
-    assert [w.timestamp for w in memory.get_world_model_history()] == [15.0, 20.0]
+    assert [s.timestamp for s in memory.get_scene_history()] == [15.0, 20.0]
 
 
 def test_a_scene_without_capture_time_is_dropped_and_records_nothing(ros_stubs, monkeypatch):
@@ -406,8 +376,34 @@ def test_a_scene_without_capture_time_is_dropped_and_records_nothing(ros_stubs, 
 
     node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data='{"objects": []}'))
 
-    assert memory.get_world_model_history() == []
-    assert node.get_world_model().timestamp == 10.0
+    assert memory.get_scene_history() == []
+    assert node.get_scene().timestamp == 10.0
+
+
+def test_a_message_that_is_not_json_is_dropped_and_records_nothing(ros_stubs, monkeypatch):
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
+    _send_scene(node, 10.0, "person")
+
+    node.subscriptions[_SCENE_TOPIC](SimpleNamespace(data="not json"))
+
+    assert memory.get_scene_history() == []
+    assert node.get_scene().timestamp == 10.0
+
+
+def test_changing_a_returned_scene_leaves_the_latest_scene_and_its_history_unchanged(
+    ros_stubs, monkeypatch
+):
+    memory = Memory(window=6)
+    node = _observation_node(monkeypatch, memory)
+    _send_scene(node, 10.0, "person")
+
+    node.get_scene().objects[0].label = "car"
+    node.get_scene().objects.clear()
+    _send_scene(node, 15.0, "bench")
+
+    (past,) = memory.get_scene_history()
+    assert [o.label for o in past.objects] == ["person"]
 
 
 def test_robot_state_snapshot_is_a_copy(ros_stubs, monkeypatch):

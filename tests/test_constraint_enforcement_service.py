@@ -3,7 +3,7 @@
 import pytest
 
 from peace.exceptions import SafetyViolationError
-from peace.schemas import NoFlyZone
+from peace.schemas import LocalizedObject, NoFlyZone
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 
 _GARDEN = NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0))
@@ -297,17 +297,18 @@ def test_the_horizontal_limit_refusal_is_the_same_with_or_without_no_fly_zones(z
 # ── Landing ───────────────────────────────────────────────────────────────────
 
 
-def _object(label: str, x: float, y: float) -> dict:
-    return {
-        "id": 0,
-        "label": label,
-        "confidence": 0.9,
-        "world_x": x,
-        "world_y": y,
-        "world_z": 0.0,
-        "depth_meters": 10.0,
-        "depth_valid": True,
-    }
+def _object(label: str, x: float, y: float) -> LocalizedObject:
+    return LocalizedObject(
+        id=0,
+        label=label,
+        bbox=[10, 10, 50, 50],
+        confidence=0.9,
+        depth_meters=10.0,
+        position_x=x,
+        position_y=y,
+        position_z=0.0,
+        depth_valid=True,
+    )
 
 
 def test_a_landing_at_the_requested_spot_away_from_objects_passes():
@@ -362,16 +363,7 @@ def test_the_keep_out_is_measured_from_the_requested_spot_when_there_is_one():
 
 
 def test_objects_without_a_position_are_ignored_by_the_keep_out():
-    depthless = {
-        "id": 0,
-        "label": "person",
-        "confidence": 0.9,
-        "world_x": None,
-        "world_y": None,
-        "world_z": None,
-        "depth_meters": None,
-        "depth_valid": False,
-    }
+    depthless = LocalizedObject(id=0, label="person", bbox=[10, 10, 50, 50], confidence=0.9)
 
     _service().validate_landing(requested=None, position=(0.0, 0.0), objects=[depthless])
 

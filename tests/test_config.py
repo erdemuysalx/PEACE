@@ -81,13 +81,21 @@ def test_rejects_a_speed_limit_of_zero_or_less(tmp_path, value):
         _settings_from(tmp_path, [f"ACTION_MAX_SPEED={value}"])
 
 
-def test_world_model_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
-    assert PeaceSettings(_env_file=None).world_model_max_objects == 10
-    assert _settings_from(tmp_path, ["WORLD_MODEL_MAX_OBJECTS=3"]).world_model_max_objects == 3
+def test_scene_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
+    assert PeaceSettings(_env_file=None).scene_max_objects == 10
+    assert _settings_from(tmp_path, ["SCENE_MAX_OBJECTS=3"]).scene_max_objects == 3
+
+
+@pytest.mark.parametrize(
+    "stale_line", ["WORLD_MODEL_MAX_OBJECTS=3", "TOPIC_SCENE_DESCRIPTION=/agent/perception/scene"]
+)
+def test_the_pre_rename_object_cap_and_scene_topic_keys_are_rejected(tmp_path, stale_line):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        _settings_from(tmp_path, [stale_line])
 
 
 _AGENT_TOPICS = {
-    "topic_scene_description": "/agent/perception/scene",
+    "topic_scene": "/agent/perception/scene",
     "topic_annotated_image": "/agent/perception/annotated_img",
     "topic_query": "/agent/query",
     "topic_execution_status": "/agent/execution_status",

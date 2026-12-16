@@ -2,8 +2,8 @@
 
 A single fixed file (agent_log.csv) is appended across all launches. One row
 is written per mission at completion, capturing the query, plan, execution
-steps, final state, robot state at start and end, and world model observed
-at query-receive time.
+steps, final state, robot state at start and end, and the latest Scene at
+query-receive time.
 """
 
 import csv
@@ -12,13 +12,13 @@ import os
 import threading
 from typing import Optional
 
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import RobotState, Scene
 
 _COLUMNS = [
     "mission_id",
     "query",
     "metadata_json",
-    "world_model_json",
+    "scene_json",
     "robot_state_json",
     "final_robot_state_json",
     "plan_reasoning",
@@ -68,7 +68,7 @@ class MissionLoggerService:
         executed_steps: list[dict],
         final_state: str,
         robot_state: Optional[RobotState],
-        world_model: Optional[WorldModel],
+        scene: Optional[Scene],
         metadata: Optional[dict[str, str]] = None,
         final_robot_state: Optional[RobotState] = None,
         started_at: float = 0.0,
@@ -89,7 +89,7 @@ class MissionLoggerService:
             "mission_id": mission_id,
             "query": query,
             "metadata_json": json.dumps(metadata or {}),
-            "world_model_json": world_model.model_dump_json() if world_model else "",
+            "scene_json": scene.model_dump_json() if scene else "",
             "robot_state_json": robot_state.model_dump_json() if robot_state else "",
             "final_robot_state_json": (
                 final_robot_state.model_dump_json() if final_robot_state else ""

@@ -1,12 +1,12 @@
-"""Observation node — holds the live Robot state and World model and feeds Memory."""
+"""Observation node — holds the live Robot state and latest Scene and feeds Memory."""
 
-import json
 import math
 import threading
 import time
 
 from mavros_msgs.msg import ExtendedState, State
 from nav_msgs.msg import Odometry
+from pydantic import ValidationError
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -15,7 +15,7 @@ from std_msgs.msg import String
 
 from peace.core.config import get_settings
 from peace.memory import Memory
-from peace.schemas import RobotState, WorldModel
+from peace.schemas import RobotState, Scene
 
 # mavros_msgs/ExtendedState landed_state values; the message constants are unavailable in tests.
 _LANDED_STATE_UNDEFINED = 0
@@ -28,22 +28,22 @@ _MAX_RANGEFINDER_TILT_DEG = 45.0
 
 class ObservationNode(Node):
     """
-    Thread-safe store of the live robot state and world model.
+    Thread-safe store of the live robot state and latest Scene.
 
     Subscribes to:
       - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
       - TOPIC_NAMESPACE/extended_state — whether the vehicle is on the ground
       - TOPIC_NAMESPACE/rangefinder_down — height above ground (downward rangefinder range)
       - TOPIC_ODOM               — position, velocity and orientation
-      - TOPIC_SCENE_DESCRIPTION  — SceneDescription (localized objects) from PerceptionNode
+      - TOPIC_SCENE              — Scene (localized objects) from PerceptionNode
 
-    The robot state is stamped when telemetry arrives; the world model carries the
-    capture time of its scene description. Readers on any thread get copies, never
+    The robot state is stamped when telemetry arrives; the Scene carries the capture
+    time of its frame. Readers on any thread get copies, never
     the live snapshots.
 
     With a Memory, the node records the live robot state every MEMORY_INTERVAL
-    seconds once telemetry has arrived, and on each scene description the outgoing
-    world model before replacing it. Without one it records nothing.
+    seconds once telemetry has arrived, and on each Scene the outgoing Scene before
+    replacing it. Without one it records nothing.
     """
 
     def __init__(self, memory: Memory | None = None) -> None:
@@ -58,7 +58,7 @@ class ObservationNode(Node):
 
         self._lock = threading.Lock()
         self._robot_state = RobotState()
-        self._world_model = WorldModel()
+        self._scene = Scene(timestamp=0.0, summary="", objects=[])
         self._prev_mode: str | None = None
 
         reliable_qos = QoSProfile(
@@ -105,7 +105,7 @@ class ObservationNode(Node):
         )
         self.create_subscription(
             String,
-            self.settings.topic_scene_description,
+            self.settings.topic_scene,
             self._scene_cb,
             reliable_qos,
             callback_group=reentrant_cb,
@@ -197,43 +197,27 @@ class ObservationNode(Node):
                 self.memory.record_robot_state(self._robot_state.model_copy())
 
     def _scene_cb(self, msg: String) -> None:
-        """Replace the world model with a SceneDescription, recording the outgoing one."""
+        """Replace the latest Scene with the received one, recording the outgoing one."""
         try:
-            data = json.loads(msg.data)
-            objects = []
-            for obj in data.get("objects", []):
-                # An object without depth has no position, so its world x/y/z stay empty.
-                world_pos = obj.get("world_pos") or [None, None, None]
-                objects.append(
-                    {
-                        "id": obj.get("id", -1),
-                        "label": obj.get("label", "unknown"),
-                        "confidence": obj.get("confidence", 0.0),
-                        "world_x": world_pos[0],
-                        "world_y": world_pos[1],
-                        "world_z": world_pos[2],
-                        "depth_meters": obj.get("depth_meters", 0.0),
-                        "depth_valid": obj.get("depth_valid", False),
-                    }
-                )
-            capture_time = data["timestamp"]
-            with self._lock:
-                # A zero timestamp means no scene has arrived yet, so there is nothing to record.
-                if self.memory is not None and self._world_model.timestamp:
-                    self.memory.record_world_model(self._world_model.model_copy())
-                self._world_model.timestamp = capture_time
-                self._world_model.objects = objects[: self.settings.world_model_max_objects]
-            self.get_logger().debug(
-                f"Objects updated: {len(objects)} objects — "
-                + ", ".join(
-                    f"{d['label']}(pos=({d['world_x']:.1f},{d['world_y']:.1f}))"
-                    if d["depth_valid"]
-                    else f"{d['label']}(no position)"
-                    for d in objects
-                )
+            scene = Scene.model_validate_json(msg.data)
+        except ValidationError as e:
+            self.get_logger().error(f"Failed to parse scene: {e}")
+            return
+        scene.objects = scene.objects[: self.settings.scene_max_objects]
+        with self._lock:
+            # A zero timestamp means no scene has arrived yet, so there is nothing to record.
+            if self.memory is not None and self._scene.timestamp:
+                self.memory.record_scene(self._scene)
+            self._scene = scene
+        self.get_logger().debug(
+            f"Objects updated: {len(scene.objects)} objects — "
+            + ", ".join(
+                f"{o.label}(pos=({o.position_x:.1f},{o.position_y:.1f}))"
+                if o.depth_valid
+                else f"{o.label}(no position)"
+                for o in scene.objects
             )
-        except Exception as e:
-            self.get_logger().error(f"Failed to parse scene description: {e}")
+        )
 
     # ── Read API (thread-safe, returns copies) ────────────────────────────────
 
@@ -242,7 +226,7 @@ class ObservationNode(Node):
         with self._lock:
             return self._robot_state.model_copy()
 
-    def get_world_model(self) -> WorldModel:
-        """Return a copy of the current world model."""
+    def get_scene(self) -> Scene:
+        """Return a deep copy of the latest Scene, so changing it never touches Memory."""
         with self._lock:
-            return self._world_model.model_copy()
+            return self._scene.model_copy(deep=True)

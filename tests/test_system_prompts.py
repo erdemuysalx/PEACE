@@ -6,7 +6,7 @@ import pytest
 
 from peace.core.config import PeaceSettings
 from peace.perception.vocabulary import LABEL_VOCABULARY
-from peace.schemas import NoFlyZone, RobotState, WorldModel
+from peace.schemas import LocalizedObject, NoFlyZone, RobotState, Scene
 from peace.system_prompts import _load, build_context, get_planner_executor_system_prompt
 
 _ZONES = [
@@ -165,7 +165,7 @@ def test_robot_state_block_shows_whether_the_robot_is_on_the_ground(on_ground, s
         position_z=0.2, flight_mode="AUTO.LAND", armed=True, on_ground=on_ground
     )
 
-    context = build_context(robot_state, WorldModel(), [], [], now=0.0)
+    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0)
 
     assert context.split("\n\n")[0] == (
         "Position: (0.00m, 0.00m, 0.20m), Height Above Ground: unknown, Yaw=0.0°\n"
@@ -187,7 +187,7 @@ def test_robot_state_block_shows_height_above_ground_after_the_position(height_a
         on_ground=False,
     )
 
-    context = build_context(robot_state, WorldModel(), [], [], now=0.0)
+    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0)
 
     assert context.split("\n\n")[0] == (
         f"Position: (1.00m, 0.00m, 6.00m), Height Above Ground: {shown}, Yaw=0.0°\n"
@@ -201,7 +201,7 @@ def test_robot_state_history_rows_show_height_above_ground_or_unknown():
         RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD"),
     ]
 
-    context = build_context(RobotState(), WorldModel(), history, [], now=10.0)
+    context = build_context(RobotState(), _NO_SCENE, history, [], now=10.0)
 
     assert context.split("\n\n")[-1] == (
         "--- Robot State History (oldest → newest) ---\n"
@@ -212,28 +212,25 @@ def test_robot_state_history_rows_show_height_above_ground_or_unknown():
     )
 
 
-_PERSON = {
-    "label": "person",
-    "confidence": 0.9,
-    "world_x": 3.0,
-    "world_y": 4.0,
-    "world_z": 0.0,
-    "depth_valid": True,
-}
-_DEPTHLESS_CAR = {
-    "label": "car",
-    "confidence": 0.8,
-    "world_x": None,
-    "world_y": None,
-    "world_z": None,
-    "depth_valid": False,
-}
+_NO_SCENE = Scene(timestamp=0.0, summary="", objects=[])
+_PERSON = LocalizedObject(
+    id=0,
+    label="person",
+    bbox=[10, 10, 50, 50],
+    confidence=0.9,
+    depth_meters=5.0,
+    position_x=3.0,
+    position_y=4.0,
+    position_z=0.0,
+    depth_valid=True,
+)
+_DEPTHLESS_CAR = LocalizedObject(id=1, label="car", bbox=[60, 10, 90, 50], confidence=0.8)
 
 
 def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
-    world_model = WorldModel(timestamp=1.0, objects=[_PERSON, _DEPTHLESS_CAR])
+    scene = Scene(timestamp=1.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
-    context = build_context(RobotState(), world_model, [], [], now=1.0)
+    context = build_context(RobotState(), scene, [], [], now=1.0)
 
     assert context.split("\n\n")[1] == (
         "Detected Objects:\n"
@@ -243,12 +240,12 @@ def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
 
 
 def test_history_objects_without_depth_are_uncertain_and_have_no_coordinates():
-    past = WorldModel(timestamp=5.0, objects=[_PERSON, _DEPTHLESS_CAR])
+    past = Scene(timestamp=5.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
-    context = build_context(RobotState(), WorldModel(), [], [past], now=10.0)
+    context = build_context(RobotState(), _NO_SCENE, [], [past], now=10.0)
 
     assert context.split("\n\n")[-1] == (
-        "--- World Model History (oldest → newest) ---\n"
+        "--- Scene History (oldest → newest) ---\n"
         "t-5s  person at (3.0m, 4.0m), car (position UNCERTAIN)\n"
         "--- End of History ---"
     )

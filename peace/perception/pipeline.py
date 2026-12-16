@@ -1,10 +1,10 @@
-"""Perception pipeline: turns one camera frame pair and drone pose into a SceneDescription."""
+"""Perception pipeline: turns one camera frame pair and drone pose into a Scene."""
 
 import numpy as np
 
 from peace.perception.depth_projection import DepthProjectionService
 from peace.perception.detectors import Detector
-from peace.schemas import Pose, SceneDescription
+from peace.schemas import Pose, Scene
 
 
 class PerceptionPipeline:
@@ -24,7 +24,7 @@ class PerceptionPipeline:
 
         Args:
             detector: Detector that turns a frame into Objects.
-            depth_service: Localizes Objects in the world frame; its intrinsics may be
+            depth_service: Localizes Objects in the Local frame; its intrinsics may be
                 updated by the caller between calls.
             confidence_threshold: Minimum confidence in [0, 1]; Objects below it are dropped.
         """
@@ -34,7 +34,7 @@ class PerceptionPipeline:
 
     def describe_scene(
         self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose, captured_at: float
-    ) -> SceneDescription:
+    ) -> Scene:
         """Detect Objects in a frame and localize them in the local ENU frame.
 
         Args:
@@ -59,10 +59,13 @@ class PerceptionPipeline:
         renumbered = [obj.model_copy(update={"id": i}) for i, obj in enumerate(kept)]
         localized = self._depth_service.localize_objects(renumbered, depth_img, pose)
         num_valid = sum(obj.depth_valid for obj in localized)
-        return SceneDescription(
+        camera_x, camera_y, camera_z = self._depth_service.camera_position(pose)
+        return Scene(
             timestamp=captured_at,
             summary=f"{num_valid} object(s) with valid depth",
             objects=localized,
-            camera_pos=self._depth_service.camera_position(pose),
+            camera_position_x=camera_x,
+            camera_position_y=camera_y,
+            camera_position_z=camera_z,
             img_res=[color_img.shape[1], color_img.shape[0]],
         )
