@@ -2,16 +2,15 @@
 Agent node — the ROS driver that runs an Agent on mission queries.
 
 The node wires the language model client, the Observation node, the optional
-Memory and the tools into the agent, runs one mission at a time on a worker
-thread, publishes the mission's progress by polling the agent, and after every
-mission stops the robot safely and writes one CSV row.
+Memory, the tools and the Execution state monitor into the agent, runs one
+mission at a time on a worker thread, publishes the Execution state by polling
+the monitor, and after every mission stops the robot safely and has the monitor
+append the final Execution state to the Mission log.
 """
 
 import concurrent.futures
-import json
 import logging
 import threading
-import time
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -27,12 +26,12 @@ from peace.llm import OllamaClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms import UAVTools
-from peace.schemas import TERMINAL_MISSION_STATES, ExecutionStatus, Mission, RobotState, Scene
+from peace.schemas import TERMINAL_MISSION_STATES, ExecutionState, RobotState, Scene
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
-from peace.services.mission_logger_service import MissionLoggerService
+from peace.services.execution_state_monitor import ExecutionStateMonitor
 from peace.system_prompts import get_planner_executor_system_prompt
 
-_STATUS_POLL_PERIOD = 0.1  # seconds
+_POLL_PERIOD = 0.1  # seconds
 
 
 class AgentNode(Node):
@@ -43,17 +42,19 @@ class AgentNode(Node):
       - TOPIC_QUERY — natural-language mission queries from the CLI
 
     Publishes:
-      - TOPIC_EXECUTION_STATUS — JSON-serialised ExecutionStatus for the CLI
+      - TOPIC_EXECUTION_STATE — JSON-serialised ExecutionState for the CLI
 
     A query is dropped while a mission runs or when the language model is
     unavailable. Otherwise the node records the robot state and latest Scene,
-    runs `agent.run(query)` on a worker thread, and polls `agent.mission` at
-    10 Hz, publishing a status whenever it changes. After the run it stops the
-    robot safely, writes the mission's CSV row and publishes the terminal status.
+    runs `agent.run(query)` on a worker thread, and polls the Execution state
+    monitor at 10 Hz, publishing the Execution state whenever its content changes.
+    After the run it stops the robot safely, has the monitor stamp the model, the
+    start and end robot states and the start Scene on the final Execution state and
+    append it to the Mission log, and always publishes that terminal Execution state.
     """
 
     def __init__(self, observation: ObservationNode, memory: Memory | None = None) -> None:
-        """Set up the LLM client, services, tools, agent, subscriber, publisher and poll timer.
+        """Set up the LLM client, services, monitor, tools, agent, subscriber, publisher and timer.
 
         Args:
             observation: Observation node the tools and the agent read the live state from.
@@ -74,8 +75,8 @@ class AgentNode(Node):
         self._busy = False
         self._mission_future: concurrent.futures.Future | None = None
         self._worker_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self._status_lock = threading.Lock()
-        self._last_status: dict | None = None
+        self._publish_lock = threading.Lock()
+        self._last_published: ExecutionState | None = None
 
         # ── LLM client ───────────────────────────────────────────────────────
         self.llm = OllamaClient(
@@ -101,9 +102,8 @@ class AgentNode(Node):
             no_fly_zones=self.settings.geofence_no_fly_zones,
             max_speed=self.settings.action_max_speed,
         )
-        self.mission_logger = MissionLoggerService(
-            output_dir=self.settings.log_output_dir,
-            enabled=self.settings.log_enable,
+        self.monitor = ExecutionStateMonitor(
+            self.settings.log_output_dir if self.settings.log_enable else None
         )
 
         # ── Tools and agent ──────────────────────────────────────────────────
@@ -112,6 +112,7 @@ class AgentNode(Node):
             llm=self.llm,
             observation=self.observation,
             tools=self.tools,
+            monitor=self.monitor,
             system_prompt=get_planner_executor_system_prompt(
                 max_altitude=self.settings.action_max_altitude,
                 min_clearance=self.settings.action_min_clearance,
@@ -138,10 +139,10 @@ class AgentNode(Node):
             reliable_qos,
             callback_group=reentrant_cb,
         )
-        self._status_pub = self.create_publisher(
-            String, self.settings.topic_execution_status, reliable_qos
+        self._state_pub = self.create_publisher(
+            String, self.settings.topic_execution_state, reliable_qos
         )
-        self.create_timer(_STATUS_POLL_PERIOD, self._poll_status, callback_group=reentrant_cb)
+        self.create_timer(_POLL_PERIOD, self._poll_execution_state, callback_group=reentrant_cb)
 
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.language_model} | "
@@ -159,7 +160,7 @@ class AgentNode(Node):
         future = self._mission_future
         if future is not None and not future.done():
             # Re-issued: a cancel before the run has started its Mission is a no-op.
-            while not concurrent.futures.wait([future], timeout=_STATUS_POLL_PERIOD).done:
+            while not concurrent.futures.wait([future], timeout=_POLL_PERIOD).done:
                 self.agent.cancel()
         else:
             self.tools.stop_safely()
@@ -167,28 +168,8 @@ class AgentNode(Node):
     # ── Query handling ────────────────────────────────────────────────────────
 
     def _query_cb(self, msg: String) -> None:
-        """Accept an incoming query and run it on the worker thread if idle.
-
-        The query payload may be either a plain string (free-form CLI prompt) or
-        a JSON object ``{"query": str, "metadata": {...}}``. The ``metadata``
-        dict is passed opaquely through to the mission logger; the agent
-        never sees it.
-        """
-        raw = msg.data.strip()
-        if not raw:
-            return
-
-        metadata: dict[str, str] = {}
-        query = raw
-        try:
-            payload = json.loads(raw)
-            if isinstance(payload, dict) and "query" in payload:
-                query = str(payload.get("query", "")).strip()
-                meta = payload.get("metadata") or {}
-                if isinstance(meta, dict):
-                    metadata = {str(k): str(v) for k, v in meta.items()}
-        except (ValueError, TypeError):
-            pass
+        """Accept an incoming plain-text query and run it on the worker thread if idle."""
+        query = msg.data.strip()
         if not query:
             return
 
@@ -207,7 +188,7 @@ class AgentNode(Node):
         robot_state = self.observation.get_robot_state()
         scene = self.observation.get_scene()
         self._mission_future = self._worker_pool.submit(
-            self._run_mission, query, metadata, robot_state, scene
+            self._run_mission, query, robot_state, scene
         )
         self._mission_future.add_done_callback(self._log_run_error)
 
@@ -219,11 +200,10 @@ class AgentNode(Node):
     def _run_mission(
         self,
         query: str,
-        metadata: dict[str, str],
         robot_state: RobotState,
         scene: Scene,
     ) -> None:
-        """Run the agent, then stop safely, log the mission and publish its terminal status."""
+        """Run the agent, then stop safely, log the Mission and publish its terminal state."""
         try:
             self.agent.run(query)
         finally:
@@ -231,57 +211,39 @@ class AgentNode(Node):
             # The next mission queues behind this worker, so the snapshot below stays this one.
             with self._lock:
                 self._busy = False
-        mission = self.agent.mission
-        self.mission_logger.log_mission(
-            mission.mission_id,
-            mission.query,
-            mission.reasoning,
-            [step.model_dump() for step in mission.executed_steps],
-            mission.state,
-            robot_state,
-            scene,
-            metadata=metadata,
-            final_robot_state=self.observation.get_robot_state(),
-            started_at=mission.started_at,
-            duration_s=mission.ended_at - mission.started_at,
-            replan_count=mission.replan_count,
+        state = self.monitor.log(
             model=self.settings.language_model,
+            start_robot_state=robot_state,
+            end_robot_state=self.observation.get_robot_state(),
+            start_scene=scene,
         )
-        with self._status_lock:
-            self._publish_if_changed(mission)
+        with self._publish_lock:
+            self._publish(state)
 
-    # ── Status publishing ─────────────────────────────────────────────────────
+    # ── Execution state publishing ────────────────────────────────────────────
 
-    def _poll_status(self) -> None:
-        """Publish the running mission's status if it changed; the run publishes terminal ones."""
-        with self._status_lock:
-            mission = self.agent.mission
-            if mission is None or mission.state in TERMINAL_MISSION_STATES:
+    def _poll_execution_state(self) -> None:
+        """Publish the running Mission's Execution state if its content changed.
+
+        Terminal Execution states are left to the run, which publishes them after logging.
+        """
+        with self._publish_lock:
+            state = self.monitor.execution_state
+            if (
+                state is None
+                or state.state in TERMINAL_MISSION_STATES
+                or state == self._last_published
+            ):
                 return
-            self._publish_if_changed(mission)
+            self._publish(state)
 
-    def _publish_if_changed(self, mission: Mission) -> None:
-        """Publish the Mission as an ExecutionStatus unless it equals the last one published."""
-        planning = mission.state == "planning"
-        status = ExecutionStatus(
-            mission_id=mission.mission_id,
-            current_waypoint_index=mission.current_step,
-            total_waypoints=mission.total_steps,
-            state="executing" if planning else mission.state,
-            position_error=0.0,
-            message="Planning mission" if planning else mission.message,
-            timestamp=time.time(),
-            reasoning=mission.reasoning,
-            steps=mission.planned_steps,
-        )
-        content = status.model_dump(exclude={"timestamp"})
-        if content == self._last_status:
-            return
-        self._last_status = content
-        self.get_logger().info(f"Status: {status.state} — {status.message}")
+    def _publish(self, state: ExecutionState) -> None:
+        """Publish the Execution state and remember it as the last one published."""
+        self._last_published = state
+        self.get_logger().info(f"Execution state: {state.state} — {state.message}")
         msg = String()
-        msg.data = status.model_dump_json()
-        self._status_pub.publish(msg)
+        msg.data = state.model_dump_json()
+        self._state_pub.publish(msg)
 
 
 def main(args: list[str] | None = None) -> None:
@@ -289,7 +251,7 @@ def main(args: list[str] | None = None) -> None:
     logging.basicConfig(format="[%(levelname)s] [%(name)s]: %(message)s")
     logging.getLogger("peace").setLevel(logging.INFO)
     # Ctrl+C must reach Python as KeyboardInterrupt: rclpy's SIGINT handler invalidates the
-    # context before stop() can publish the aborted status.
+    # context before stop() can publish the aborted Execution state.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
     settings = get_settings()
     memory = Memory(settings.memory_window) if settings.memory_enable else None

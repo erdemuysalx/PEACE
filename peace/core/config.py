@@ -30,7 +30,7 @@ class PeaceSettings(BaseSettings):
     # Agent Configuration
     agent_max_replan_depth: int = Field(
         default=2,
-        description="Maximum number of full-replan cycles per mission (prevents infinite replan loops)",
+        description="Maximum number of replans per mission, after failed tool calls or failed plans",
     )
 
     # Memory Configuration
@@ -143,9 +143,9 @@ class PeaceSettings(BaseSettings):
         default="/agent/query",
         description="Mission query topic (CLI -> Agent node)",
     )
-    topic_execution_status: str = Field(
-        default="/agent/execution_status",
-        description="Execution status topic (Agent node -> CLI)",
+    topic_execution_state: str = Field(
+        default="/agent/execution_state",
+        description="Execution state topic (Agent node -> CLI)",
     )
 
     # RUNTIME CONFIGURATION
@@ -172,11 +172,11 @@ class PeaceSettings(BaseSettings):
     # Data Logging
     log_enable: bool = Field(
         default=True,
-        description="Enable CSV data logging for task, Scene, decisions, and reasoning",
+        description="Append each Mission's final Execution state to the Mission log",
     )
     log_output_dir: str = Field(
         default="./logs",
-        description="Directory for CSV log files (created automatically)",
+        description="Directory of the Mission log, missions.jsonl (created automatically)",
     )
 
     # Debug

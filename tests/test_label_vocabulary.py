@@ -60,7 +60,7 @@ def tools(ros_stubs):
 
         def _navigate_to_waypoint(self, x, y, z, yaw_rad, tolerance, label, speed):
             self.motion.append(("navigate", x, y, z))
-            return ToolResult(ok=True, message=label)
+            return ToolResult(outcome="succeeded", message=label)
 
         def _hold_position(self, x, y, z, yaw_rad):
             self.motion.append(("hold", x, y, z))
@@ -77,7 +77,9 @@ def test_unknown_label_errors_before_any_motion(tools, tool_name):
 
     result = robot.execute(tool_name, {"label": "human"})
 
-    assert result == ToolResult(ok=False, message="ERROR: 'human' is not in the label vocabulary")
+    assert result == ToolResult(
+        outcome="failed", message="ERROR: 'human' is not in the label vocabulary"
+    )
     assert robot.motion == []
 
 
@@ -86,7 +88,7 @@ def test_localize_normalises_the_label(tools):
 
     result = robot.execute("localize_object", {"label": " Person "})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert result.message.startswith("Found 'person'")
 
 
@@ -95,5 +97,5 @@ def test_navigate_normalises_the_label(tools):
 
     result = robot.execute("navigate_to_object", {"label": "PERSON"})
 
-    assert result == ToolResult(ok=True, message="Approached 'person' to 2.0m")
+    assert result == ToolResult(outcome="succeeded", message="Approached 'person' to 2.0m")
     assert robot.motion == [("navigate", 8.0, 0.0, 0.0)]

@@ -24,7 +24,7 @@ from std_msgs.msg import Header
 from peace.exceptions import SafetyViolationError, RobotError
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import CONTROL_DISABLED, RobotTools, tool
-from peace.schemas import RobotState, ToolResult
+from peace.schemas import RobotState, ToolOutcome, ToolResult
 from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
@@ -65,7 +65,7 @@ class UAVTools(RobotTools):
     UAV tool set. Owns MAVROS infrastructure and exposes flight-specific tools
     on top of the generic RobotTools primitives.
 
-    Each tool method returns a ToolResult (ok flag plus success or failure message).
+    Each tool method returns a ToolResult (Tool outcome plus the message the agent reads).
     When ACTION_ENABLE_CONTROL=False all control methods return immediately with
     a successful dry-run message and never call any MAVROS service.
     """
@@ -155,7 +155,7 @@ class UAVTools(RobotTools):
                 f"descending from {state.position_z:.1f} m to {tz:.1f} m",
             )
         except SafetyViolationError as e:
-            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
         return self._navigate_to_waypoint(
             state.position_x,
             state.position_y,
@@ -172,8 +172,8 @@ class UAVTools(RobotTools):
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if not self._set_arm(True):
-            return ToolResult(ok=False, message="ERROR: Arming failed")
-        return ToolResult(ok=True, message="Armed successfully")
+            return ToolResult(outcome="failed", message="ERROR: Arming failed")
+        return ToolResult(outcome="succeeded", message="Armed successfully")
 
     @tool
     def disarm(self) -> ToolResult:
@@ -181,10 +181,10 @@ class UAVTools(RobotTools):
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if not self._observation.get_robot_state().armed:
-            return ToolResult(ok=True, message="Already disarmed")
+            return ToolResult(outcome="succeeded", message="Already disarmed")
         if not self._set_arm(False):
-            return ToolResult(ok=False, message="ERROR: Disarming failed")
-        return ToolResult(ok=True, message="Disarmed successfully")
+            return ToolResult(outcome="failed", message="ERROR: Disarming failed")
+        return ToolResult(outcome="succeeded", message="Disarmed successfully")
 
     @tool
     def takeoff(self, height: float = 3.0) -> ToolResult:
@@ -196,7 +196,7 @@ class UAVTools(RobotTools):
         try:
             target_z, clamp_note = self._clamp_altitude(height)
         except SafetyViolationError as e:
-            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
         speed = self._constraint_svc.max_speed
@@ -207,7 +207,7 @@ class UAVTools(RobotTools):
 
         if not self._set_mode("OFFBOARD"):
             return ToolResult(
-                ok=False, message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+                outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
             )
 
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
@@ -216,15 +216,15 @@ class UAVTools(RobotTools):
         if not state_pre_arm.armed:
             if not self._set_arm(True):
                 self._hold_measured_position()
-                return ToolResult(ok=False, message="ERROR: Arming failed before takeoff")
+                return ToolResult(outcome="failed", message="ERROR: Arming failed before takeoff")
 
         # No minimum-clearance monitor: a takeoff starts on the ground, below the minimum clearance.
-        outcome, _ = self._wait_for_arrival(
+        arrival, _ = self._wait_for_arrival(
             state.position_x, state.position_y, target_z,
             tolerance=0.5,
             timeout=self._arrival_timeout(abs(target_z - state.position_z), speed),
         )
-        arrived = outcome == "arrived"
+        arrived = arrival == "arrived"
         if not arrived:
             self._hold_measured_position()
         alt = self._observation.get_robot_state().position_z
@@ -235,14 +235,17 @@ class UAVTools(RobotTools):
                 f"Takeoff timeout — current altitude={alt:.1f}m (target={target_z:.1f}m)",
                 clamp_note,
             ]
-        return ToolResult(ok=arrived, message=". ".join(filter(None, parts)))
+        return ToolResult(
+            outcome="succeeded" if arrived else "failed", message=". ".join(filter(None, parts))
+        )
 
     @tool
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
-        Fails without landing if the height above ground is unknown, the move to (x, y)
-        fails (the minimum-clearance monitor watches it) or the landing check refuses.
+        Fails without landing if the height above ground is unknown or the landing check
+        refuses; returns the move's result without landing if the move to (x, y) does not
+        succeed (the minimum-clearance monitor watches it and aborts it on a breach).
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
@@ -252,7 +255,7 @@ class UAVTools(RobotTools):
         try:
             self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
         except SafetyViolationError as e:
-            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
 
@@ -267,7 +270,7 @@ class UAVTools(RobotTools):
                 label="Navigating to landing position",
                 speed=None,
             )
-            if not moved.ok:
+            if moved.outcome != "succeeded":
                 return moved
 
         # Checked while the setpoint stream still holds the drone, so a refusal leaves it hovering.
@@ -279,7 +282,7 @@ class UAVTools(RobotTools):
                 objects=self._observation.get_scene().objects,
             )
         except SafetyViolationError as e:
-            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
         # Stop the OFFBOARD setpoint stream BEFORE switching to AUTO.LAND so PX4
         # does not see a fresh /mavros/setpoint_position/local message arrive
@@ -287,7 +290,7 @@ class UAVTools(RobotTools):
         self._stop_stream()
 
         if not self._set_mode("AUTO.LAND"):
-            return ToolResult(ok=False, message="ERROR: Failed to set AUTO.LAND mode")
+            return ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
 
         # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s to touch down.
         state_at_land = self._observation.get_robot_state()
@@ -302,7 +305,7 @@ class UAVTools(RobotTools):
             state_now = self._observation.get_robot_state()
             if state_now.on_ground:
                 return ToolResult(
-                    ok=True,
+                    outcome="succeeded",
                     message=(
                         f"Landed at ({land_x:.1f},{land_y:.1f}), "
                         f"altitude={state_now.position_z:.2f}m"
@@ -313,7 +316,7 @@ class UAVTools(RobotTools):
         # AUTO.LAND keeps descending; a hold would need OFFBOARD and break off the landing.
         state_final = self._observation.get_robot_state()
         return ToolResult(
-            ok=False,
+            outcome="failed",
             message=(
                 f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
                 f"at ({land_x:.1f},{land_y:.1f})"
@@ -341,7 +344,7 @@ class UAVTools(RobotTools):
                 x, y, z, current=(move_start.position_x, move_start.position_y)
             )
         except SafetyViolationError as e:
-            return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
         distance = math.dist(
             (move_start.position_x, move_start.position_y, move_start.position_z), (x, y, z)
@@ -350,7 +353,7 @@ class UAVTools(RobotTools):
         # PX4 requires setpoints to be streaming for ≥0.3s before switching to OFFBOARD
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
         self._ensure_offboard_and_armed()
-        outcome, reached = self._wait_for_arrival(
+        arrival, reached = self._wait_for_arrival(
             x,
             y,
             z,
@@ -358,12 +361,15 @@ class UAVTools(RobotTools):
             timeout=self._arrival_timeout(distance, speed),
             move_start=move_start,
         )
-        if outcome == "arrived":
-            summary = label
-        elif outcome == "timeout":
+        outcome: ToolOutcome
+        if arrival == "arrived":
+            outcome, summary = "succeeded", label
+        elif arrival == "timeout":
             self._hold_measured_position()
-            summary = f"{label} (arrival timeout)"
+            outcome, summary = "failed", f"{label} (arrival timeout)"
         else:
+            # A minimum-clearance breach is a safety stop while the call runs.
+            outcome = "aborted"
             summary = f"{label} ({self._climb_to_minimum_clearance(reached)})"
         state = self._observation.get_robot_state()
         pos_str = (
@@ -371,7 +377,7 @@ class UAVTools(RobotTools):
             f"yaw={state.orientation_yaw:.0f}°, alt={state.position_z:.1f}m"
         )
         return ToolResult(
-            ok=outcome == "arrived",
+            outcome=outcome,
             message=". ".join(filter(None, [summary, clamp_note, speed_note, pos_str])),
         )
 
@@ -384,7 +390,9 @@ class UAVTools(RobotTools):
             reason = "on the ground"
         else:
             return None
-        return ToolResult(ok=False, message=f"ERROR: Not airborne ({reason}) — take off first")
+        return ToolResult(
+            outcome="failed", message=f"ERROR: Not airborne ({reason}) — take off first"
+        )
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
         """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD."""
@@ -484,7 +492,7 @@ class UAVTools(RobotTools):
             breach: The robot state whose height above ground breached the minimum clearance.
 
         Returns:
-            The note for the failed tool result, naming the breach and the climb.
+            The note for the aborted tool result, naming the breach and the climb.
         """
         assert breach.height_above_ground is not None  # a breach is a measured reading
         climb_z = self._constraint_svc.recovery_altitude(

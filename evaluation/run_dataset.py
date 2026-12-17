@@ -18,10 +18,7 @@ Each row is expected to expose ``id``, ``category``, and ``prompt`` keys.
 
 Adapting to your own dataset
 ----------------------------
-Replace ``_load_prompts`` with whatever loader your dataset needs and adjust
-``_metadata_for`` to choose which row fields you want recorded on the CSV
-``metadata_json`` column. Nothing else in the agent needs to change — the
-mission logger writes whatever metadata dict you hand it, opaquely.
+Replace ``_load_prompts`` with whatever loader your dataset needs.
 
 Usage examples
 --------------
@@ -117,18 +114,6 @@ def _filter_prompts(
     if limit is not None:
         selected = selected[:limit]
     return selected
-
-
-def _metadata_for(prompt: dict) -> dict[str, str]:
-    """Project a dataset row into the metadata dict that rides with each mission.
-
-    These keys end up serialised into the ``metadata_json`` CSV column. The
-    agent does not interpret them; downstream scoring scripts join on them.
-    """
-    return {
-        "prompt_id": str(prompt.get("id", "")),
-        "task_category": str(prompt.get("category", "")),
-    }
 
 
 def _rtl_and_wait(cli: AgentCLI, rtl_timeout: float = 90.0) -> bool:
@@ -251,7 +236,7 @@ def _run(
 
             if reset_between:
                 _reset_drone(cli, reset_mode, model, world, spawn_z, settle)
-            if not cli.send_query(text, metadata=_metadata_for(prompt)):
+            if not cli.send_query(text):
                 counts["failed"] += 1
                 continue
             cli.wait_for_completion(timeout=timeout)

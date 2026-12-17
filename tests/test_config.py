@@ -87,9 +87,14 @@ def test_scene_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "stale_line", ["WORLD_MODEL_MAX_OBJECTS=3", "TOPIC_SCENE_DESCRIPTION=/agent/perception/scene"]
+    "stale_line",
+    [
+        "WORLD_MODEL_MAX_OBJECTS=3",
+        "TOPIC_SCENE_DESCRIPTION=/agent/perception/scene",
+        "TOPIC_EXECUTION_STATUS=/agent/execution_status",
+    ],
 )
-def test_the_pre_rename_object_cap_and_scene_topic_keys_are_rejected(tmp_path, stale_line):
+def test_the_pre_rename_object_cap_and_topic_keys_are_rejected(tmp_path, stale_line):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         _settings_from(tmp_path, [stale_line])
 
@@ -98,7 +103,7 @@ _AGENT_TOPICS = {
     "topic_scene": "/agent/perception/scene",
     "topic_annotated_image": "/agent/perception/annotated_img",
     "topic_query": "/agent/query",
-    "topic_execution_status": "/agent/execution_status",
+    "topic_execution_state": "/agent/execution_state",
 }
 
 
