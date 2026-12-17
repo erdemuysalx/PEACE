@@ -8,7 +8,7 @@ from peace.llm import LlmClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
-from peace.schemas import ExecutionState, RobotState, Scene, ToolCall, ToolRecord, ToolResult
+from peace.schemas import ExecutionState, RobotState, Scene, ToolCall, ToolRecord
 from peace.services.execution_state_monitor import ExecutionStateMonitor
 from peace.system_prompts import build_context
 
@@ -55,8 +55,8 @@ class Agent(ABC):
     def run(self, query: str) -> None:
         """Run one mission until it is terminal.
 
-        Mission-level failures (inference errors, invalid or empty plans, tool
-        exceptions) end the Mission as `failed`; they are never raised.
+        Mission-level failures (inference errors, exceptions escaping the tools)
+        end the Mission as `failed`; they are never raised.
 
         Raises:
             RuntimeError: If a mission is already running.
@@ -92,23 +92,22 @@ class Agent(ABC):
             self._cancel_requested.clear()
             self._tools.clear_interrupt()
 
-    def _execute_tool(self, step: ToolCall, plan_id: str) -> ToolResult:
-        """Execute one tool call and record it, with its start and end times, as a Tool record."""
+    def _execute_tool(self, step: ToolCall, plan_id: str) -> ToolRecord:
+        """Execute one tool call, record it in the monitor and return its Tool record."""
         started_at = time.time()
         result = self._tools.execute(step.tool, step.args)
-        self._monitor.add_tool_record(
-            ToolRecord(
-                plan_id=plan_id,
-                tool=step.tool,
-                args=step.args,
-                reasoning=step.reasoning,
-                outcome=result.outcome,
-                message=result.message,
-                started_at=started_at,
-                ended_at=time.time(),
-            )
+        record = ToolRecord(
+            plan_id=plan_id,
+            tool=step.tool,
+            args=step.args,
+            reasoning=step.reasoning,
+            outcome=result.outcome,
+            message=result.message,
+            started_at=started_at,
+            ended_at=time.time(),
         )
-        return result
+        self._monitor.add_tool_record(record)
+        return record
 
     def _build_context(self) -> str:
         """Format the live robot state and latest Scene, plus Memory's histories if attached."""

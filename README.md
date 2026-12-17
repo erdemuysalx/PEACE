@@ -8,7 +8,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 - Deterministic planner-executor pattern: LLM plans once, `UAVTools` executes without re-inference
 - Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model on Ollama)
 - 3D depth projection of detected objects from 2D bounding boxes
-- Automatic replanning on step failure (configurable max depth)
+- Replanning after a failed step or a failed plan, where the LLM can revise the plan or abort the mission (configurable max depth)
 - Observation node: thread-safe live robot state and latest Scene
 - Optional Memory: timestamped past robot states and Scenes for the LLM context
 - Safety validation: altitude limits, horizontal geofence, per-command checks

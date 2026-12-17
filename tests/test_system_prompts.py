@@ -136,23 +136,63 @@ def test_no_placeholder_is_left_unreplaced(zones, max_speed):
     assert re.findall(r"\{[a-z_]+\}", prompt) == []
 
 
+def test_the_schema_and_the_example_have_the_plan_keys_with_abort_in_one_order():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    schema, example = re.findall(r"```json\n(.*?)```", prompt, re.DOTALL)
+    for block in (schema, example):
+        assert re.findall(r'^  "(\w+)":', block, re.MULTILINE) == [
+            "reasoning",
+            "abort",
+            "steps",
+            "safety_checks",
+        ]
+    assert '"abort": false,' in example
+
+
+def test_the_intro_says_the_planner_is_asked_again_only_after_a_failure():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert prompt.split("\n\n", 1)[0] == (
+        "You are a drone mission planner. Given a user request and the current world context, "
+        "write a plan: an ordered list of tool calls that an executor runs one by one without "
+        "consulting you. If a step fails or your answer is not a valid plan, you are asked "
+        "again with the calls that succeeded, the failure, the calls that remain and the "
+        "current world context; answer with a revised plan that continues from where "
+        "execution stopped, or with an abort."
+    )
+
+
+def test_the_planner_lands_only_when_the_user_asks():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert "\n2. Plan a land step only when the user asks for landing.\n" in _section(
+        prompt, "MISSION RULES"
+    )
+
+
+def test_a_clarification_question_is_an_abort():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert (
+        "4. If multiple objects of the same type exist and the user has not specified which "
+        'one, ask for clarification by setting abort to true and reasoning to start with "Question:".'
+    ) in _section(prompt, "MISSION RULES")
+
+
 def test_coordinate_frame_is_measured_from_the_origin_and_launch_is_the_origin():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
     assert _section(prompt, "COORDINATE FRAME") == (
-        "Local ENU (East-North-Up) frame in metres, measured from the Origin — the point where "
-        "the drone's position estimate started. The Origin stays fixed for the whole mission "
-        "and is independent of vehicle heading:\n"
-        "- x = East (positive = east of the Origin)\n"
-        "- y = North (positive = north of the Origin)\n"
-        "- z = Up: altitude, the height above the Origin "
-        "(e.g. z=5.0 means 5 m above the Origin)\n"
+        "Local ENU (East-North-Up) frame in metres, measured from the Origin, the point where "
+        "the drone's position estimate started. The Origin stays fixed for the whole mission:\n"
+        "- x = East, y = North\n"
+        "- z = altitude, the height above the Origin (e.g. z=5.0 means 5 m above the Origin)\n"
         "- yaw = heading in degrees, 0° = facing east (+x), "
         "positive = counter-clockwise (toward north)\n"
-        'The launch point and take-off location are the Origin (0, 0): "return to launch" '
+        'The launch point is the Origin: "return to launch" '
         'or "return to the take-off location" means waypoint(x=0, y=0).\n'
-        "Body-relative tools (forward/backward/left/right) take care of heading conversion "
-        "themselves."
+        "forward/backward/left/right convert the current heading themselves."
     )
     assert not re.search(r"\bhome\b", prompt, re.IGNORECASE)
 
@@ -251,80 +291,75 @@ def test_history_objects_without_depth_are_uncertain_and_have_no_coordinates():
     )
 
 
-def test_movement_tools_list_their_speed_argument_and_the_others_do_not():
+def test_the_tools_are_listed_with_their_signatures_and_one_speed_note():
     prompt = _prompt(PeaceSettings(_env_file=None))
-    speed = "speed in m/s (None = fastest allowed)"
 
     assert _section(prompt, "AVAILABLE TOOLS").splitlines() == [
-        "## Generic Robot Primitives (body-relative, ENU frame)",
+        "speed is in m/s; None = the fastest speed allowed.",
+        "",
+        "## Movement",
         (
             "- forward(dist: float = 0.5, speed: float | None = None) — move forward dist metres "
-            f"relative to current heading; {speed}"
+            "relative to current heading"
         ),
         (
             "- backward(dist: float = 0.5, speed: float | None = None) — move backward dist metres "
-            f"relative to current heading; {speed}"
+            "relative to current heading"
         ),
         (
             "- left(dist: float = 0.5, speed: float | None = None) — move left dist metres "
-            f"relative to current heading; {speed}"
+            "relative to current heading"
         ),
         (
             "- right(dist: float = 0.5, speed: float | None = None) — move right dist metres "
-            f"relative to current heading; {speed}"
+            "relative to current heading"
         ),
-        (
-            "- rotate(degrees: float) — rotate by degrees relative to current heading "
-            "(positive = counter-clockwise in ENU)"
-        ),
-        (
-            "- waypoint(x: float, y: float, z: float | None = None, yaw: float | None = None, "
-            "tolerance: float = 0.5, speed: float | None = None) — move to absolute ENU position; "
-            "z = altitude (None = keep current altitude); yaw in degrees (None = keep current "
-            f"heading); {speed}"
-        ),
-        "",
-        "## Object Interaction",
-        (
-            "- navigate_to_object(label: str, stop_distance: float = 2.0, z: float | None = None, "
-            "tolerance: float = 0.5, speed: float | None = None) — move toward a detected object "
-            "and stop stop_distance metres short; z overrides cruise altitude "
-            f"(None = current altitude); {speed}"
-        ),
-        (
-            "- localize_object(label: str, x: float | None = None, y: float | None = None, "
-            "z: float | None = None) — rotate in fine yaw steps (360° in 10° increments) until the "
-            "labeled object appears in detections; x/y/z hold position (None = current position)"
-        ),
-        "",
-        "### Label Vocabulary",
-        (
-            "Detected objects only ever carry these labels, and the label argument of "
-            "navigate_to_object and localize_object must be one of them, spelled exactly as listed:"
-        ),
-        ", ".join(LABEL_VOCABULARY),
-        (
-            "Map the user's words for an object to the matching vocabulary label "
-            "(e.g. human -> person, automobile -> car)."
-        ),
-        "",
-        "## UAV-Specific (UAVTools)",
         (
             "- up(dist: float = 0.5, speed: float | None = None) — move up dist metres "
-            f"(increase altitude); {speed}"
+            "(increase altitude)"
         ),
         (
             "- down(dist: float = 0.5, speed: float | None = None) — move down dist metres "
-            f"(decrease altitude); {speed}"
+            "(decrease altitude)"
         ),
-        "- arm() — arm the drone motors",
-        "- disarm() — disarm the drone motors",
+        (
+            "- rotate(degrees: float) — rotate by degrees relative to current heading "
+            "(positive = counter-clockwise)"
+        ),
+        (
+            "- waypoint(x: float, y: float, z: float | None = None, yaw: float | None = None, "
+            "tolerance: float = 0.5, speed: float | None = None) — move to an absolute position; "
+            "z = altitude (None = keep current altitude); yaw in degrees (None = keep current "
+            "heading)"
+        ),
+        "",
+        "## Objects",
+        (
+            "- navigate_to_object(label: str, stop_distance: float = 2.0, z: float | None = None, "
+            "tolerance: float = 0.5, speed: float | None = None) — move toward a detected object "
+            "and stop stop_distance metres short; z = cruise altitude (None = current altitude)"
+        ),
+        (
+            "- localize_object(label: str, x: float | None = None, y: float | None = None, "
+            "z: float | None = None) — rotate a full turn in 10° steps until the labeled object "
+            "is detected; x/y/z = position to hold (None = current position)"
+        ),
+        "",
+        (
+            "The label argument must be one of these labels, spelled exactly as listed; map the "
+            "user's words to the matching label (e.g. human -> person, automobile -> car):"
+        ),
+        ", ".join(LABEL_VOCABULARY),
+        "",
+        "## Flight",
         (
             "- takeoff(height: float = 3.0) — arm if needed, then climb to height metres in "
             "OFFBOARD mode"
         ),
         (
-            "- land(x: float | None = None, y: float | None = None) — land at given position; "
-            "None = current position"
+            "- land(x: float | None = None, y: float | None = None) — land at the given position "
+            "(None = current position)"
         ),
+        "- arm() — arm the motors",
+        "- disarm() — disarm the motors",
     ]

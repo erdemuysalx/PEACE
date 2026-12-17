@@ -27,11 +27,14 @@ def _aborted(message: str) -> ToolResult:
     return ToolResult(outcome="aborted", message=message)
 
 
-def _plan(*steps: tuple[str, dict], reasoning: str = "because", plan_id: str = "") -> str:
+def _plan(
+    *steps: tuple[str, dict], reasoning: str = "because", plan_id: str = "", abort: bool = False
+) -> str:
     return json.dumps(
         {
-            "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
             "reasoning": reasoning,
+            "abort": abort,
+            "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
             "safety_checks": [],
             "plan_id": plan_id,
         }
@@ -242,7 +245,7 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
     assert "Position: (0.00m, 0.00m, 5.00m)" in llm.user_message(0)
     replan = llm.user_message(1)
     assert replan.startswith("Original query: fly to the car\n\n")
-    assert "Failure reason: ERROR: Object 'car' not found" in replan
+    assert "  message: ERROR: Object 'car' not found\n" in replan
     assert "Current world context:\nPosition: (7.00m, 0.00m, 4.00m)" in replan
     assert agent.execution_state.state == "succeeded"
 
@@ -286,7 +289,7 @@ def test_a_failed_result_replans_whatever_its_wording(make_agent):
     state = agent.execution_state
     assert state.state == "succeeded"
     assert state.replan_count == 1
-    assert "Failure reason: Stopped 4.0m short of the waypoint\n" in llm.user_message(1)
+    assert "  message: Stopped 4.0m short of the waypoint\n" in llm.user_message(1)
     assert [(s.tool, s.outcome) for s in state.tool_records] == [
         ("waypoint", "failed"),
         ("land", "succeeded"),
@@ -366,20 +369,6 @@ def test_replan_depth_limit_ends_mission_as_failed(make_agent):
     assert len(state.tool_records) == 2
 
 
-def test_empty_plan_fails_without_running_tools(make_agent):
-    llm = FakeLlm(_plan())
-    tools = FakeTools()
-    agent = make_agent(llm, tools)
-
-    agent.run("do nothing")
-
-    state = agent.execution_state
-    assert state.state == "failed"
-    assert state.message == "LLM returned empty plan"
-    assert [plan.steps for plan in state.plans] == [[]]
-    assert tools.calls == []
-
-
 def test_inference_error_fails_the_mission(make_agent):
     llm = FakeLlm(InferenceError("Ollama chat failed: boom"))
     agent = make_agent(llm, FakeTools())
@@ -403,13 +392,8 @@ def test_tool_exception_fails_the_mission(make_agent):
     assert agent.execution_state.message == "tool exploded"
 
 
-@pytest.mark.parametrize(
-    "replan_response", [InferenceError("Ollama chat failed: boom"), "not json"]
-)
-def test_failed_replan_call_fails_the_mission_with_the_failing_steps_message(
-    make_agent, replan_response
-):
-    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), replan_response)
+def test_inference_error_in_a_replan_fails_the_mission_without_another_call(make_agent):
+    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), InferenceError("Ollama chat failed: boom"))
     tools = FakeTools(_failed("ERROR: takeoff failed"))
     agent = make_agent(llm, tools)
 
@@ -417,10 +401,196 @@ def test_failed_replan_call_fails_the_mission_with_the_failing_steps_message(
 
     state = agent.execution_state
     assert state.state == "failed"
-    assert state.message == "ERROR: takeoff failed"
-    assert state.replan_count == 0
+    assert state.message == "Ollama chat failed: boom"
+    assert state.replan_count == 1
     assert len(llm.messages) == 2
+    assert len(state.plans) == 1
     assert tools.calls == [("takeoff", {})]
+
+
+def test_an_abort_in_the_first_plan_ends_the_mission_before_any_tool_call(make_agent):
+    llm = FakeLlm(
+        _plan(("takeoff", {"height": 80.0}), reasoning="80 m is above the ceiling", abort=True)
+    )
+    tools = FakeTools()
+    agent = make_agent(llm, tools)
+
+    agent.run("take off to 80 m")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("aborted", "80 m is above the ceiling")
+    (plan,) = state.plans
+    assert plan.abort
+    assert plan.error is None
+    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"height": 80.0})]
+    assert tools.calls == []
+    assert state.tool_records == []
+    assert state.replan_count == 0
+
+
+def test_an_abort_in_a_replan_ends_the_mission_with_its_reasoning(make_agent):
+    llm = FakeLlm(
+        _plan(("takeoff", {}), ("waypoint", {"x": -30.0, "y": 10.0}), ("land", {})),
+        _plan(("land", {}), reasoning="The only route crosses the No-fly zone", abort=True),
+    )
+    tools = FakeTools(_succeeded("Takeoff complete"), _failed("Refused: No-fly zone"))
+    agent = make_agent(llm, tools, max_replan_depth=3)
+
+    agent.run("fly into the garden")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("aborted", "The only route crosses the No-fly zone")
+    assert state.replan_count == 1
+    assert [plan.abort for plan in state.plans] == [False, True]
+    assert [(s.tool, s.args) for s in state.plans[1].steps] == [("land", {})]
+    assert tools.calls == [("takeoff", {}), ("waypoint", {"x": -30.0, "y": 10.0})]
+    assert len(llm.messages) == 2
+
+
+_BAD_ANSWERS = {
+    "empty-steps": (_plan(), "The plan has no steps"),
+    "empty-answer": ("", "Invalid JSON"),
+    "not-json": ("not json", "Invalid JSON"),
+    "no-abort": (
+        json.dumps({"reasoning": "r", "steps": [], "safety_checks": []}),
+        "abort: Field required",
+    ),
+}
+
+
+@pytest.mark.parametrize(("answer", "error"), _BAD_ANSWERS.values(), ids=_BAD_ANSWERS.keys())
+def test_an_empty_or_invalid_first_plan_is_fed_back_with_its_error(make_agent, answer, error):
+    llm = FakeLlm(answer, _plan(("land", {})))
+    tools = FakeTools(_succeeded("Landed"))
+    agent = make_agent(llm, tools)
+
+    agent.run("land")
+
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 1
+    failed_plan, plan = state.plans
+    assert error in failed_plan.error
+    assert (failed_plan.abort, failed_plan.steps) == (False, [])
+    assert failed_plan.answer == answer
+    assert (plan.error, plan.answer) == (None, None)
+    replan = llm.user_message(1)
+    assert f"Failed plan: {failed_plan.error}\n\n" in replan
+    assert "Succeeded calls (in execution order):\n  None\n\n" in replan
+    assert "Remaining calls, from the failed call onward (not executed):\n  None\n\n" in replan
+    assert tools.calls == [("land", {})]
+
+
+@pytest.mark.parametrize(("answer", "error"), _BAD_ANSWERS.values(), ids=_BAD_ANSWERS.keys())
+def test_an_empty_or_invalid_replan_is_fed_back_with_its_error(make_agent, answer, error):
+    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), answer, _plan(("land", {})))
+    tools = FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed"))
+    agent = make_agent(llm, tools)
+
+    agent.run("take off and land")
+
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 2
+    assert error in state.plans[1].error
+    assert [plan.error is None for plan in state.plans] == [True, False, True]
+    assert [plan.answer for plan in state.plans] == [None, answer, None]
+    replan = llm.user_message(2)
+    # The tool failure that led to the failed plan stays in the prompt, above the plan's error.
+    assert (
+        "Failed call (step 1 of its plan):\n"
+        "  tool: takeoff\n"
+        "  args: {}\n"
+        "  reasoning: why takeoff\n"
+        "  outcome: failed\n"
+        "  message: ERROR: takeoff failed\n\n"
+        f"Failed plan: {state.plans[1].error}\n\n"
+    ) in replan
+    # The calls the failed plan did not replace still remain.
+    assert (
+        "Remaining calls, from the failed call onward (not executed):\n"
+        "  1. takeoff({}): why takeoff\n"
+        "  2. land({}): why land\n\n"
+    ) in replan
+    assert tools.calls == [("takeoff", {}), ("land", {})]
+
+
+def test_failed_plans_spend_the_replan_budget_and_fail_with_the_last_error(make_agent):
+    llm = FakeLlm(_plan(), "not json")
+    tools = FakeTools()
+    agent = make_agent(llm, tools, max_replan_depth=1)
+
+    agent.run("land")
+
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.replan_count == 1
+    assert len(llm.messages) == 2
+    assert [plan.error is not None for plan in state.plans] == [True, True]
+    assert state.message == state.plans[-1].error
+    assert "Invalid JSON" in state.message
+    assert tools.calls == []
+
+
+def test_the_replan_prompt_lists_the_failed_tool_record_and_identical_calls_by_position(
+    make_agent,
+):
+    llm = FakeLlm(
+        _plan(("up", {"dist": 1.0}), ("up", {"dist": 1.0}), ("land", {})), _plan(("land", {}))
+    )
+    tools = FakeTools(
+        _succeeded("Moved up 1.0m"), _failed("Refused: above the ceiling"), _succeeded("Landed")
+    )
+    agent = make_agent(llm, tools)
+
+    agent.run("climb 2 m and land")
+
+    replan = llm.user_message(1)
+    assert replan.split("Current world context:\n")[0] == (
+        "Original query: climb 2 m and land\n\n"
+        "Succeeded calls (in execution order):\n"
+        "  - up({'dist': 1.0}): why up\n\n"
+        "Failed call (step 2 of its plan):\n"
+        "  tool: up\n"
+        "  args: {'dist': 1.0}\n"
+        "  reasoning: why up\n"
+        "  outcome: failed\n"
+        "  message: Refused: above the ceiling\n\n"
+        "Remaining calls, from the failed call onward (not executed):\n"
+        "  2. up({'dist': 1.0}): why up\n"
+        "  3. land({}): why land\n\n"
+    )
+    assert replan.endswith(
+        "Produce a revised plan that completes the original query from where execution "
+        "stopped, or set abort to true with the reason in reasoning if the mission cannot "
+        "or must not go on. Return ONLY the JSON plan, no additional text."
+    )
+    assert agent.execution_state.state == "succeeded"
+
+
+def test_succeeded_calls_accumulate_across_replans(make_agent):
+    llm = FakeLlm(
+        _plan(("takeoff", {}), ("navigate_to_object", {"label": "car"})),
+        _plan(("localize_object", {"label": "car"}), ("navigate_to_object", {"label": "car"})),
+        _plan(("land", {})),
+    )
+    tools = FakeTools(
+        _succeeded("Takeoff complete"),
+        _failed("ERROR: not found"),
+        _succeeded("Found 'car'"),
+        _failed("ERROR: blocked"),
+        _succeeded("Landed"),
+    )
+    agent = make_agent(llm, tools)
+
+    agent.run("find the car")
+
+    assert (
+        "Succeeded calls (in execution order):\n"
+        "  - takeoff({}): why takeoff\n"
+        "  - localize_object({'label': 'car'}): why localize_object\n\n"
+    ) in llm.user_message(2)
+    assert agent.execution_state.state == "succeeded"
 
 
 def test_replans_accumulate_plans_and_tool_records_under_one_mission_id(make_agent):
@@ -542,7 +712,7 @@ def test_cancel_interrupts_the_running_step_and_aborts_without_further_steps_or_
 
     state = agent.execution_state
     assert state.state == "aborted"
-    assert state.message == "Mission aborted"
+    assert state.message == "Mission aborted by the operator"
     assert tools.calls == [("takeoff", {})]
     assert len(llm.messages) == 1
     assert [s.message for s in state.tool_records] == [step_result.message]
@@ -593,7 +763,7 @@ def test_cancel_during_a_language_model_call_aborts_without_waiting_for_it(make_
 
     assert finished
     assert agent.execution_state.state == "aborted"
-    assert agent.execution_state.message == "Mission aborted"
+    assert agent.execution_state.message == "Mission aborted by the operator"
     assert [name for name, _ in tools.calls] == ([] if call == "plan" else ["takeoff"])
 
 

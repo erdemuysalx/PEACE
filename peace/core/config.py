@@ -30,7 +30,7 @@ class PeaceSettings(BaseSettings):
     # Agent Configuration
     agent_max_replan_depth: int = Field(
         default=2,
-        description="Maximum number of full-replan cycles per mission (prevents infinite replan loops)",
+        description="Maximum number of replans per mission, after failed tool calls or failed plans",
     )
 
     # Memory Configuration
