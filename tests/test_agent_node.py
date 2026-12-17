@@ -1,6 +1,5 @@
 """Seam 2: the Agent node wired to a real Observation node, a fake LLM and fake tools."""
 
-import csv
 import json
 import math
 import threading
@@ -170,9 +169,8 @@ class _Harness:
         from peace.nodes import observation
         from peace.services import execution_state_monitor
 
-        self.settings = PeaceSettings(
-            _env_file=None, log_enable=True, log_output_dir=str(log_dir), **settings
-        )
+        settings = {"log_enable": True, **settings}
+        self.settings = PeaceSettings(_env_file=None, log_output_dir=str(log_dir), **settings)
         self.llm = _FakeLlm()
         self.clock = _FakeClock(100.0)
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
@@ -188,7 +186,8 @@ class _Harness:
         self.observation = observation.ObservationNode(self.memory)
         self.node = agent_node.AgentNode(self.observation, self.memory)
         self.tools = self.node.tools
-        self.log_path = log_dir / "agent_log.csv"
+        self.log_dir = log_dir
+        self.log_path = log_dir / "missions.jsonl"
 
     def query(self, data: str) -> None:
         self.node.subscriptions[self.settings.topic_query](_String(data))
@@ -208,9 +207,9 @@ class _Harness:
             )
         )
 
-    def rows(self) -> list[dict]:
-        with open(self.log_path, newline="") as f:
-            return list(csv.DictReader(f))
+    def mission_log(self) -> list[ExecutionState]:
+        lines = self.log_path.read_text().splitlines()
+        return [ExecutionState.model_validate_json(line) for line in lines]
 
     def mavros_state(self, mode: str, armed: bool) -> None:
         self.observation.subscriptions["/mavros/state"](
@@ -244,7 +243,7 @@ class _Harness:
 @pytest.fixture
 def harness(ros_stubs, monkeypatch, tmp_path):
     def make(**settings) -> _Harness:
-        return _Harness(ros_stubs, monkeypatch, tmp_path, **settings)
+        return _Harness(ros_stubs, monkeypatch, tmp_path / "logs", **settings)
 
     return make
 
@@ -553,10 +552,10 @@ def test_relative_times_round_to_whole_seconds():
     assert "t-8s  pos=" in context
 
 
-# ── Execution state, CSV row and safety stop ──────────────────────────────────
+# ── Execution state, Mission log and safety stop ──────────────────────────────
 
 
-def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_row(harness):
+def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_line(harness):
     h = harness(language_model="test-model", agent_max_replan_depth=2)
     planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
     replanning = _Gate(
@@ -576,7 +575,7 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
         land,
     ]
 
-    h.query(json.dumps({"query": "find the car", "metadata": {"prompt_id": "p1", "n": 3}}))
+    h.query("find the car")
     assert planning.entered.wait(_TIMEOUT)
     h.poll_execution_state()
     h.poll_execution_state()
@@ -607,45 +606,116 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
     assert (states[-1].started_at, states[-1].ended_at) == (100.0, 112.5)
     assert h.tools.stops == 1
 
-    (row,) = h.rows()
-    assert row["mission_id"] == states[0].mission_id
-    assert row["query"] == "find the car"
-    assert json.loads(row["metadata_json"]) == {"prompt_id": "p1", "n": "3"}
-    assert row["plan_reasoning"] == "again"
-    assert row["final_state"] == "succeeded"
-    assert row["replan_count"] == "1"
-    assert row["model"] == "test-model"
-    assert row["started_at"] == "100.000000"
-    assert row["duration_s"] == "12.500"
-    steps = json.loads(row["steps_json"])
-    assert [s["tool"] for s in steps] == [
-        "takeoff",
-        "navigate_to_object",
-        "localize_object",
-        "land",
-    ]
-    assert steps[0]["plan_id"] == steps[1]["plan_id"] != steps[2]["plan_id"] == steps[3]["plan_id"]
-    assert [(s["outcome"], s["message"]) for s in steps] == [
+    (logged,) = h.mission_log()
+    assert logged.mission_id == states[0].mission_id
+    assert logged.query == "find the car"
+    assert logged.model == "test-model"
+    assert (logged.state, logged.message) == ("succeeded", "Mission complete")
+    assert (logged.started_at, logged.ended_at) == (100.0, 112.5)
+    assert logged.replan_count == 1
+    assert [p.reasoning for p in logged.plans] == ["because", "again"]
+    records = logged.tool_records
+    assert [r.tool for r in records] == ["takeoff", "navigate_to_object", "localize_object", "land"]
+    assert records[0].plan_id == records[1].plan_id == logged.plans[0].plan_id
+    assert records[2].plan_id == records[3].plan_id == logged.plans[1].plan_id
+    assert [(r.outcome, r.message) for r in records] == [
         ("succeeded", "Takeoff complete"),
         ("failed", "ERROR: Object 'car' not found"),
         ("succeeded", "Found 'car'"),
         ("succeeded", "Landed"),
     ]
+    assert states[-1] == logged
 
 
-def test_the_logged_row_holds_the_latest_scene_at_query_time(harness):
+def test_the_logged_line_holds_the_robot_state_at_start_and_after_the_safety_stop(harness):
+    h = harness()
+    h.mavros_state("OFFBOARD", True)
+    h.odometry(1.0, 2.0, 5.0, 90.0)
+    h.llm.responses = [_plan(("land", {}))]
+
+    def land() -> ToolResult:
+        h.odometry(3.0, 4.0, 2.0, 0.0)
+        return _succeeded("Landed")
+
+    def stop_safely() -> None:
+        h.mavros_state("AUTO.LOITER", True)
+        h.odometry(3.0, 4.0, 1.5, 0.0)
+
+    h.tools.results = [land]
+    h.tools.stop_safely = stop_safely
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    (logged,) = h.mission_log()
+    start, end = logged.start_robot_state, logged.end_robot_state
+    assert (start.position_x, start.position_y, start.position_z) == (1.0, 2.0, 5.0)
+    assert start.flight_mode == "OFFBOARD"
+    assert (end.position_x, end.position_y, end.position_z) == (3.0, 4.0, 1.5)
+    assert end.flight_mode == "AUTO.LOITER"
+    assert h.execution_states()[-1] == json.loads(logged.model_dump_json())
+
+
+def test_the_logged_line_holds_the_latest_scene_at_query_time(harness):
     h = harness()
     h.scene(capture_time=95.0, delivered_at=96.0, objects=[_object("car", 3.0, 4.0)])
+    h.llm.responses = [_plan(("land", {}))]
+    gate = _Gate(_succeeded("Landed"))
+    h.tools.results = [gate]
+
+    h.query("land")
+    assert gate.entered.wait(_TIMEOUT)
+    h.scene(capture_time=99.0, delivered_at=100.0, objects=[])
+    gate.release.set()
+    h.wait_until_terminal()
+
+    (logged,) = h.mission_log()
+    assert logged.start_scene == Scene(
+        timestamp=95.0, summary="", objects=[_object("car", 3.0, 4.0)]
+    )
+
+
+def test_each_mission_appends_its_own_line_to_the_mission_log(harness):
+    h = harness()
+    h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
+    h.tools.results = [_succeeded("Landed"), _failed("ERROR: land failed")]
+
+    h.query("land")
+    h.wait_until_terminal()
+    h.query("land again")
+    h.wait_until_terminal(count=2)
+
+    first, second = h.mission_log()
+    assert (first.query, first.state) == ("land", "succeeded")
+    assert (second.query, second.state) == ("land again", "failed")
+    assert first.mission_id != second.mission_id
+
+
+def test_with_logging_disabled_no_mission_log_is_written(harness):
+    h = harness(log_enable=False)
     h.llm.responses = [_plan(("land", {}))]
     h.tools.results = [_succeeded("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
 
-    (row,) = h.rows()
-    assert Scene.model_validate_json(row["scene_json"]) == Scene(
-        timestamp=95.0, summary="", objects=[_object("car", 3.0, 4.0)]
-    )
+    assert h.execution_states()[-1]["state"] == "succeeded"
+    assert not h.log_dir.exists()
+
+
+def test_a_query_is_plain_text_even_when_it_looks_like_a_json_envelope(harness):
+    h = harness()
+    envelope = json.dumps({"query": "land", "metadata": {"prompt_id": "p1"}})
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_succeeded("Landed")]
+
+    h.query(f"  {envelope}\n")
+    h.wait_until_terminal()
+
+    ((_, user),) = h.llm.messages
+    assert user["content"].startswith(envelope + "\n\n")
+    (logged,) = h.mission_log()
+    assert logged.query == envelope
 
 
 def test_queries_and_execution_states_use_the_configured_topics(harness):
@@ -675,8 +745,9 @@ def test_failure_before_planning_publishes_failed_and_stops_safely(harness):
     assert (state["state"], state["message"]) == ("failed", "Ollama chat failed: boom")
     assert state["mission_id"]
     assert h.tools.stops == 1
-    (row,) = h.rows()
-    assert (row["final_state"], row["steps_json"]) == ("failed", "[]")
+    (logged,) = h.mission_log()
+    assert (logged.state, logged.message) == ("failed", "Ollama chat failed: boom")
+    assert logged.tool_records == []
 
 
 def test_second_query_is_dropped_while_a_mission_runs(harness):
@@ -696,7 +767,7 @@ def test_second_query_is_dropped_while_a_mission_runs(harness):
     h.node.get_logger().warning.assert_any_call(
         "Query dropped — inference or execution already in progress"
     )
-    assert len(h.rows()) == 1
+    assert [s.query for s in h.mission_log()] == ["land"]
 
 
 def test_query_is_dropped_when_the_llm_is_unavailable(harness):
@@ -728,9 +799,9 @@ def test_stop_mid_mission_interrupts_the_step_stops_safely_and_logs_aborted(harn
         "aborted",
         "Mission aborted",
     )
-    (row,) = h.rows()
-    assert row["final_state"] == "aborted"
-    assert [s["tool"] for s in json.loads(row["steps_json"])] == ["takeoff"]
+    (logged,) = h.mission_log()
+    assert logged.state == "aborted"
+    assert [r.tool for r in logged.tool_records] == ["takeoff"]
 
 
 def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
@@ -761,7 +832,8 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
     assert not stop.is_alive()
     assert h.tools.calls == []
     assert h.execution_states()[-1]["state"] == "aborted"
-    assert h.rows()[0]["final_state"] == "aborted"
+    (logged,) = h.mission_log()
+    assert logged.state == "aborted"
 
 
 def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):

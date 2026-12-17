@@ -1,10 +1,8 @@
 """Command-line interface for PEACE."""
 
 import argparse
-import json
 import sys
 import time
-from typing import Optional
 
 import rclpy
 from rclpy.node import Node
@@ -97,25 +95,14 @@ class AgentCLI(Node):
         except ValueError as e:
             self.get_logger().debug(f"Failed to parse the Execution state: {e}")
 
-    def send_query(
-        self, query: str, metadata: Optional[dict[str, str]] = None
-    ) -> bool:
-        """Publish a query to the agent and forget the last Execution state.
-
-        When ``metadata`` is non-empty the message is sent as a JSON envelope
-        so callers (e.g. an evaluation harness) can attach arbitrary tags that
-        the mission logger writes opaquely. The agent itself never inspects
-        the metadata contents.
-        """
+    def send_query(self, query: str) -> bool:
+        """Publish a plain-text query to the agent and forget the last Execution state."""
         if not query.strip():
             _console.print("[red]Query cannot be empty[/red]")
             return False
         self._state = None
         msg = String()
-        if metadata:
-            msg.data = json.dumps({"query": query, "metadata": metadata})
-        else:
-            msg.data = query
+        msg.data = query
         self._query_pub.publish(msg)
         return True
 

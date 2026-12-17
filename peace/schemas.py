@@ -224,16 +224,29 @@ class ExecutionState(BaseModel):
     """Everything known about one Mission, from acceptance to a terminal state.
 
     The current plan is the last of `plans`; the running step follows from how many
-    Tool records that plan has.
+    Tool records that plan has. The node-level fields (`model`, `start_robot_state`,
+    `end_robot_state`, `start_scene`) are stamped on when the Mission is logged.
     """
 
     mission_id: str = Field(..., description="Fixed when the Mission starts; kept across replans")
     query: str
+    model: str | None = Field(
+        default=None, description="Language model that planned the Mission; stamped on when logged"
+    )
     state: MissionState
     message: str = Field(default="", description="What is happening, or why the Mission ended")
     started_at: float = Field(..., description="Wall-clock start time (seconds)")
     ended_at: float | None = Field(
         default=None, description="Wall-clock time the Mission reached a terminal state"
+    )
+    start_robot_state: RobotState | None = Field(
+        default=None, description="Robot state when the query was accepted; stamped on when logged"
+    )
+    end_robot_state: RobotState | None = Field(
+        default=None, description="Robot state after the safety stop; stamped on when logged"
+    )
+    start_scene: Scene | None = Field(
+        default=None, description="Latest Scene when the query was accepted; stamped on when logged"
     )
     plans: list[MissionPlan] = Field(
         default_factory=list, description="Every plan of the Mission, oldest first"

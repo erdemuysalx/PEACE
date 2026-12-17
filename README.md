@@ -12,7 +12,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 - Observation node: thread-safe live robot state and latest Scene
 - Optional Memory: timestamped past robot states and Scenes for the LLM context
 - Safety validation: altitude limits, horizontal geofence, per-command checks
-- CSV mission logging for post-flight analysis
+- Mission log (`logs/missions.jsonl`): one final Execution state per mission for post-flight analysis
 - Docker-based SITL environment: ROS 2 Jazzy, Gazebo Harmonic, MAVROS, NoVNC browser UI
 
 ## Prerequisites
@@ -173,7 +173,7 @@ Add `--monitor` to keep the terminal open and follow the live Execution state af
 
 ## Evaluation
 
-A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_dataset.py). It drives PEACE through a dataset of pre-defined prompts and writes one CSV row per mission via the agent's `MissionLoggerService`. The default dataset is the public HuggingFace repo [erdemuysalx/uav-mission-prompts](https://huggingface.co/datasets/erdemuysalx/uav-mission-prompts).
+A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_dataset.py). It drives PEACE through a dataset of pre-defined prompts; the agent appends one line per mission to the Mission log (`missions.jsonl`). The default dataset is the public HuggingFace repo [erdemuysalx/uav-mission-prompts](https://huggingface.co/datasets/erdemuysalx/uav-mission-prompts).
 
 ```bash
 uv pip install -e '.[eval]'   # adds the optional `datasets` dependency
@@ -182,7 +182,7 @@ peace-agent
 python -m evaluation.run_dataset --limit 5
 ```
 
-This script is not the canonical way to use PEACE — it is a worked example of how to publish queries onto `/agent/query` programmatically. Each row's `id` and `category` ride along inside the agent's opaque `metadata` field, end up serialised in the CSV's `metadata_json` column, and can be joined back to the dataset for scoring.
+This script is not the canonical way to use PEACE — it is a worked example of how to publish plain-text queries onto `/agent/query` programmatically.
 
 ## Citation
 

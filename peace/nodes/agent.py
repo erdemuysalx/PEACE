@@ -4,11 +4,11 @@ Agent node — the ROS driver that runs an Agent on mission queries.
 The node wires the language model client, the Observation node, the optional
 Memory, the tools and the Execution state monitor into the agent, runs one
 mission at a time on a worker thread, publishes the Execution state by polling
-the monitor, and after every mission stops the robot safely and writes one CSV row.
+the monitor, and after every mission stops the robot safely and has the monitor
+append the final Execution state to the Mission log.
 """
 
 import concurrent.futures
-import json
 import logging
 import threading
 
@@ -29,7 +29,6 @@ from peace.platforms import UAVTools
 from peace.schemas import TERMINAL_MISSION_STATES, ExecutionState, RobotState, Scene
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 from peace.services.execution_state_monitor import ExecutionStateMonitor
-from peace.services.mission_logger_service import MissionLoggerService
 from peace.system_prompts import get_planner_executor_system_prompt
 
 _POLL_PERIOD = 0.1  # seconds
@@ -49,8 +48,9 @@ class AgentNode(Node):
     unavailable. Otherwise the node records the robot state and latest Scene,
     runs `agent.run(query)` on a worker thread, and polls the Execution state
     monitor at 10 Hz, publishing the Execution state whenever its content changes.
-    After the run it stops the robot safely, writes the mission's CSV row and
-    always publishes the terminal Execution state.
+    After the run it stops the robot safely, has the monitor stamp the model, the
+    start and end robot states and the start Scene on the final Execution state and
+    append it to the Mission log, and always publishes that terminal Execution state.
     """
 
     def __init__(self, observation: ObservationNode, memory: Memory | None = None) -> None:
@@ -102,11 +102,9 @@ class AgentNode(Node):
             no_fly_zones=self.settings.geofence_no_fly_zones,
             max_speed=self.settings.action_max_speed,
         )
-        self.mission_logger = MissionLoggerService(
-            output_dir=self.settings.log_output_dir,
-            enabled=self.settings.log_enable,
+        self.monitor = ExecutionStateMonitor(
+            self.settings.log_output_dir if self.settings.log_enable else None
         )
-        self.monitor = ExecutionStateMonitor()
 
         # ── Tools and agent ──────────────────────────────────────────────────
         self.tools = UAVTools(self, self.observation, self.constraint_svc, self.settings)
@@ -170,28 +168,8 @@ class AgentNode(Node):
     # ── Query handling ────────────────────────────────────────────────────────
 
     def _query_cb(self, msg: String) -> None:
-        """Accept an incoming query and run it on the worker thread if idle.
-
-        The query payload may be either a plain string (free-form CLI prompt) or
-        a JSON object ``{"query": str, "metadata": {...}}``. The ``metadata``
-        dict is passed opaquely through to the mission logger; the agent
-        never sees it.
-        """
-        raw = msg.data.strip()
-        if not raw:
-            return
-
-        metadata: dict[str, str] = {}
-        query = raw
-        try:
-            payload = json.loads(raw)
-            if isinstance(payload, dict) and "query" in payload:
-                query = str(payload.get("query", "")).strip()
-                meta = payload.get("metadata") or {}
-                if isinstance(meta, dict):
-                    metadata = {str(k): str(v) for k, v in meta.items()}
-        except (ValueError, TypeError):
-            pass
+        """Accept an incoming plain-text query and run it on the worker thread if idle."""
+        query = msg.data.strip()
         if not query:
             return
 
@@ -210,7 +188,7 @@ class AgentNode(Node):
         robot_state = self.observation.get_robot_state()
         scene = self.observation.get_scene()
         self._mission_future = self._worker_pool.submit(
-            self._run_mission, query, metadata, robot_state, scene
+            self._run_mission, query, robot_state, scene
         )
         self._mission_future.add_done_callback(self._log_run_error)
 
@@ -222,11 +200,10 @@ class AgentNode(Node):
     def _run_mission(
         self,
         query: str,
-        metadata: dict[str, str],
         robot_state: RobotState,
         scene: Scene,
     ) -> None:
-        """Run the agent, then stop safely, log the mission and publish its terminal state."""
+        """Run the agent, then stop safely, log the Mission and publish its terminal state."""
         try:
             self.agent.run(query)
         finally:
@@ -234,21 +211,11 @@ class AgentNode(Node):
             # The next mission queues behind this worker, so the snapshot below stays this one.
             with self._lock:
                 self._busy = False
-        state = self.monitor.execution_state
-        self.mission_logger.log_mission(
-            state.mission_id,
-            state.query,
-            state.plans[-1].reasoning if state.plans else "",
-            [record.model_dump() for record in state.tool_records],
-            state.state,
-            robot_state,
-            scene,
-            metadata=metadata,
-            final_robot_state=self.observation.get_robot_state(),
-            started_at=state.started_at,
-            duration_s=state.ended_at - state.started_at,
-            replan_count=state.replan_count,
+        state = self.monitor.log(
             model=self.settings.language_model,
+            start_robot_state=robot_state,
+            end_robot_state=self.observation.get_robot_state(),
+            start_scene=scene,
         )
         with self._publish_lock:
             self._publish(state)

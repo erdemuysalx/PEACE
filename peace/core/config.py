@@ -172,11 +172,11 @@ class PeaceSettings(BaseSettings):
     # Data Logging
     log_enable: bool = Field(
         default=True,
-        description="Enable CSV data logging for task, Scene, decisions, and reasoning",
+        description="Append each Mission's final Execution state to the Mission log",
     )
     log_output_dir: str = Field(
         default="./logs",
-        description="Directory for CSV log files (created automatically)",
+        description="Directory of the Mission log, missions.jsonl (created automatically)",
     )
 
     # Debug

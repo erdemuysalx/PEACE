@@ -1,5 +1,6 @@
-"""Execution state monitor: holds the Execution state of the running Mission."""
+"""Execution state monitor: holds the Execution state of the running Mission and logs it."""
 
+import os
 import threading
 import time
 import uuid
@@ -10,21 +11,32 @@ from peace.schemas import (
     ExecutionState,
     MissionPlan,
     MissionState,
+    RobotState,
+    Scene,
     ToolRecord,
 )
 
+_MISSION_LOG_FILENAME = "missions.jsonl"
+
 
 class ExecutionStateMonitor:
-    """Holds one Execution state behind one lock and hands out deep copies of it.
+    """Holds one Execution state behind one lock, hands out deep copies and logs it.
 
     The agent records into it from its worker thread; any other thread may read it.
-    Recording calls other than `start` require a started Mission.
+    Recording calls other than `start` require a started Mission; `log` requires an
+    ended one.
     """
 
-    def __init__(self) -> None:
-        """Start without an Execution state."""
+    def __init__(self, log_dir: str | None = None) -> None:
+        """Start without an Execution state.
+
+        Args:
+            log_dir: Directory of the Mission log (`missions.jsonl`, created on the first
+                append), or None to keep no Mission log.
+        """
         self._lock = threading.Lock()
         self._state: ExecutionState | None = None
+        self._log_dir = log_dir
 
     @property
     def execution_state(self) -> ExecutionState | None:
@@ -82,3 +94,35 @@ class ExecutionStateMonitor:
             self._state.state = state
             self._state.message = message
             self._state.ended_at = time.time()
+
+    def log(
+        self,
+        *,
+        model: str,
+        start_robot_state: RobotState,
+        end_robot_state: RobotState,
+        start_scene: Scene,
+    ) -> ExecutionState:
+        """Stamp the node-level fields on the ended Mission and append it to the Mission log.
+
+        The line is written only when the monitor has a log directory.
+
+        Returns:
+            A deep copy of the stamped final Execution state.
+
+        Raises:
+            RuntimeError: If no Mission has ended.
+        """
+        with self._lock:
+            if self._state is None or self._state.state not in TERMINAL_MISSION_STATES:
+                raise RuntimeError("No ended mission to log")
+            self._state.model = model
+            self._state.start_robot_state = start_robot_state.model_copy(deep=True)
+            self._state.end_robot_state = end_robot_state.model_copy(deep=True)
+            self._state.start_scene = start_scene.model_copy(deep=True)
+            if self._log_dir is not None:
+                os.makedirs(self._log_dir, exist_ok=True)
+                path = os.path.join(self._log_dir, _MISSION_LOG_FILENAME)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(self._state.model_dump_json() + "\n")
+            return self._state.model_copy(deep=True)
