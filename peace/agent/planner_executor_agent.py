@@ -11,7 +11,7 @@ from peace.llm import LlmClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
-from peace.schemas import ExecutedStep, MissionPlan, MissionState, ToolCall
+from peace.schemas import ExecutedStep, MissionPlan, MissionState, ToolCall, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +31,11 @@ class _PlanResponse(BaseModel):
 class PlannerExecutorAgent(Agent):
     """Agent that has the language model write a complete plan, then executes it step by step.
 
-    A step fails when its tool result is not ok, whatever its message says; the
-    agent then asks for a revised plan for the remaining objectives, up to
-    `max_replan_depth` times. Executed steps accumulate across plans, and every
-    plan gets a fresh plan id while the Mission keeps its mission id.
+    A step's Tool outcome decides what happens next, whatever its message says: an
+    `aborted` step ends the Mission as aborted without asking the language model, and a
+    `failed` one makes the agent ask for a revised plan for the remaining objectives, up
+    to `max_replan_depth` times. Executed steps accumulate across plans, and every plan
+    gets a fresh plan id while the Mission keeps its mission id.
     """
 
     def __init__(
@@ -61,9 +62,13 @@ class PlannerExecutorAgent(Agent):
             else:
                 failure = self._execute(plan)
                 replan_count = 0
-                while failure is not None and replan_count < self._max_replan_depth:
+                while (
+                    failure is not None
+                    and failure[0].outcome == "failed"
+                    and replan_count < self._max_replan_depth
+                ):
                     result, completed = failure
-                    new_plan = self._replan(plan, completed, result)
+                    new_plan = self._replan(plan, completed, result.message)
                     if new_plan is None:
                         break
                     plan = new_plan
@@ -72,8 +77,10 @@ class PlannerExecutorAgent(Agent):
                     failure = self._execute(plan)
                 if failure is None:
                     state, message = "completed", "Mission complete"
+                elif failure[0].outcome == "aborted":
+                    state, message = "aborted", failure[0].message
                 else:
-                    state, message = "failed", failure[0]
+                    state, message = "failed", failure[0].message
         except _Cancelled:
             state, message = "aborted", "Mission aborted"
         except Exception as e:
@@ -90,11 +97,11 @@ class PlannerExecutorAgent(Agent):
         plan.user_query = query
         return plan
 
-    def _execute(self, plan: MissionPlan) -> tuple[str, list[ToolCall]] | None:
-        """Execute the plan's steps in order.
+    def _execute(self, plan: MissionPlan) -> tuple[ToolResult, list[ToolCall]] | None:
+        """Execute the plan's steps in order, stopping at the first one that did not succeed.
 
         Returns:
-            None when every step succeeded, else the failed step's result message and
+            None when every step succeeded, else the failed or aborted step's result and
             the steps completed before it.
 
         Raises:
@@ -117,20 +124,21 @@ class PlannerExecutorAgent(Agent):
                 message=f"Step {i + 1}/{len(steps)}: {step.tool}", current_step=i + 1
             )
             result = self._tools.execute(step.tool, step.args)
-            outcome = "ok" if result.ok else "FAILED"
-            logger.info(f"[STEP {i + 1}/{len(steps)}] {step.tool} -> {outcome}: {result.message}")
+            logger.info(
+                f"[STEP {i + 1}/{len(steps)}] {step.tool} -> {result.outcome}: {result.message}"
+            )
             self._append_executed_step(
                 ExecutedStep(
                     tool=step.tool,
                     args=step.args,
-                    ok=result.ok,
+                    outcome=result.outcome,
                     result=result.message,
                     reasoning=step.reasoning,
                     plan_id=plan.plan_id,
                 )
             )
-            if not result.ok:
-                return result.message, completed
+            if result.outcome != "succeeded":
+                return result, completed
             completed.append(step)
         return None
 

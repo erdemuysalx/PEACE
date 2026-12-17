@@ -3,7 +3,7 @@
 Defines the platform-agnostic motion primitives an agent can call
 (forward/back/left/right/rotate/waypoint/navigate_to_object/localize_object) plus
 the @tool registry used by execute() to dispatch ToolCall steps. Every tool returns a
-ToolResult: an explicit ok flag plus the message the agent reads. Subclasses
+ToolResult: a Tool outcome plus the message the agent reads. Subclasses
 (UAVTools, future MobileRobotTools, ...) implement the actuation backend by
 providing _navigate_to_waypoint, _hold_position, and stop_safely.
 """
@@ -31,7 +31,9 @@ _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint du
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
 
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
-CONTROL_DISABLED = ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+CONTROL_DISABLED = ToolResult(
+    outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
+)
 
 
 def tool(fn: Callable) -> Callable:
@@ -50,7 +52,7 @@ def _vocabulary_error(label: str) -> ToolResult | None:
     """Return the failed result for a normalised label outside the label vocabulary, else None."""
     if label in LABEL_VOCABULARY:
         return None
-    return ToolResult(ok=False, message=f"ERROR: '{label}' is not in the label vocabulary")
+    return ToolResult(outcome="failed", message=f"ERROR: '{label}' is not in the label vocabulary")
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -107,21 +109,23 @@ class RobotTools(ABC):
         """Dispatch an LLM ToolCall by name with the given keyword arguments.
 
         Returns:
-            The tool's result; an unknown tool, bad arguments, an interruption or an
-            exception inside the tool become a failed result.
+            The tool's result; an interruption becomes an aborted result, and an unknown
+            tool, bad arguments or an exception inside the tool a failed one.
         """
         fn = self._tools.get(tool_name)
         if fn is None:
-            return ToolResult(ok=False, message=f"ERROR: Unknown tool '{tool_name}'")
+            return ToolResult(outcome="failed", message=f"ERROR: Unknown tool '{tool_name}'")
         try:
             return fn(self, **arguments)
         except ToolInterrupted:
-            message = f"Interrupted: '{tool_name}' stopped before completion"
+            return ToolResult(
+                outcome="aborted", message=f"Interrupted: '{tool_name}' stopped before completion"
+            )
         except TypeError as e:
             message = f"ERROR: Bad arguments for '{tool_name}': {e}"
         except Exception as e:
             message = f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
-        return ToolResult(ok=False, message=message)
+        return ToolResult(outcome="failed", message=message)
 
     @classmethod
     def tool_names(cls) -> list[str]:
@@ -302,7 +306,8 @@ class RobotTools(ABC):
 
         state_after = self._observation.get_robot_state()
         return ToolResult(
-            ok=True, message=f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°"
+            outcome="succeeded",
+            message=f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°",
         )
 
     @tool
@@ -362,12 +367,12 @@ class RobotTools(ABC):
         target = next((o for o in scene.objects if o.label == label and o.depth_valid), None)
         if target is None:
             return ToolResult(
-                ok=False, message=f"ERROR: Object '{label}' not found or depth invalid"
+                outcome="failed", message=f"ERROR: Object '{label}' not found or depth invalid"
             )
         age = time.time() - scene.timestamp
         if age > _MAX_SCENE_AGE_S:
             return ToolResult(
-                ok=False,
+                outcome="failed",
                 message=(
                     f"ERROR: Object '{label}' was last seen {age:.1f} s ago "
                     f"(limit {_MAX_SCENE_AGE_S:g} s)"
@@ -383,7 +388,9 @@ class RobotTools(ABC):
             self._node.get_logger().info(
                 f"Already within {stop_distance}m of '{label}', skipping approach"
             )
-            return ToolResult(ok=True, message=f"Already within {stop_distance}m of '{label}'")
+            return ToolResult(
+                outcome="succeeded", message=f"Already within {stop_distance}m of '{label}'"
+            )
 
         scale = (dist - stop_distance) / dist
         ap_x = state.position_x + dx * scale
@@ -440,7 +447,7 @@ class RobotTools(ABC):
                     hold_x, hold_y, hold_z, current=(state.position_x, state.position_y)
                 )
             except SafetyViolationError as e:
-                return ToolResult(ok=False, message=f"ERROR: Safety violation — {e}")
+                return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
         start_yaw_deg = state.orientation_yaw
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
@@ -484,11 +491,15 @@ class RobotTools(ABC):
                 self._hold_position(hold_x, hold_y, hold_z, bearing_rad)
                 self._wait(self.SCAN_SETTLE_TIME)
                 message = f"Found '{label}' at yaw={bearing_deg:.1f}°"
-            return ToolResult(ok=True, message=". ".join(filter(None, [message, clamp_note])))
+            return ToolResult(
+                outcome="succeeded", message=". ".join(filter(None, [message, clamp_note]))
+            )
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()
-        return ToolResult(ok=False, message=f"ERROR: '{label}' not found after full 360° scan")
+        return ToolResult(
+            outcome="failed", message=f"ERROR: '{label}' not found after full 360° scan"
+        )
 
     # ── Abstract — actuation backend; subclass implements ────────────────────
 
@@ -513,7 +524,7 @@ class RobotTools(ABC):
         grows with the move's distance divided by its speed. On a timeout the platform holds
         at its measured position and heading, and the result is failed. A measured height
         above ground below the minimum clearance during the move stops it, climbs back to
-        the minimum clearance at the current x/y, and fails the result.
+        the minimum clearance at the current x/y, and the result is aborted.
         """
 
     @abstractmethod

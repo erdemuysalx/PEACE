@@ -188,10 +188,19 @@ class MissionPlan(BaseModel):
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
-class ToolResult(BaseModel):
-    """Outcome of one tool call: whether it achieved its goal, and the message the agent reads."""
+ToolOutcome = Literal["succeeded", "failed", "aborted"]
 
-    ok: bool = Field(..., description="True when the tool achieved what it was asked to do")
+
+class ToolResult(BaseModel):
+    """How one tool call ended, and the message the agent reads."""
+
+    outcome: ToolOutcome = Field(
+        ...,
+        description=(
+            "succeeded; failed (could not do it, or refused before commanding anything); "
+            "aborted (stopped by a safety rule or the operator while it ran)"
+        ),
+    )
     message: str = Field(..., description="What happened, in words the language model reads")
 
 
@@ -204,7 +213,7 @@ class ExecutedStep(BaseModel):
 
     tool: str
     args: dict = Field(default_factory=dict)
-    ok: bool = Field(..., description="The tool result's ok flag; False makes the agent replan")
+    outcome: ToolOutcome = Field(..., description="The tool result's outcome")
     result: str = Field(..., description="The tool result's message")
     reasoning: str = ""
     plan_id: str

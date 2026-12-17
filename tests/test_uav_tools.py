@@ -306,7 +306,7 @@ def test_a_reached_waypoint_succeeds_and_reports_the_measured_position(seam):
 
     result = s.tools.execute("waypoint", {"x": 10.0, "y": -5.0})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert result.message == (
         "Moved to waypoint (10.0,-5.0,5.0)m. Position: (10.0,-5.0,5.0)m, yaw=90°, alt=5.0m"
     )
@@ -327,7 +327,7 @@ def test_an_unreached_target_fails_and_holds_at_the_measured_position_and_headin
     result = s.tools.execute(tool, args)
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert "(arrival timeout)" in result.message
     stopped = s.measured()
     assert math.dist(stopped[:3], (0.0, 0.0, 5.0)) == pytest.approx(4.0)
@@ -341,7 +341,7 @@ def test_a_takeoff_that_does_not_reach_its_altitude_fails_and_holds(seam):
     result = s.tools.execute("takeoff", {"height": 5.0})
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message == "Takeoff timeout — current altitude=1.0m (target=5.0m)"
     _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 1.0, 45.0))
 
@@ -352,7 +352,7 @@ def test_a_takeoff_that_reaches_its_altitude_succeeds(seam):
 
     result = s.tools.execute("takeoff", {"height": 5.0})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert result.message == "Takeoff complete. Altitude=5.0m"
 
 
@@ -363,7 +363,7 @@ def test_a_takeoff_whose_arming_is_rejected_fails_and_holds_on_the_ground(seam):
     result = s.tools.execute("takeoff", {"height": 5.0})
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message == "ERROR: Arming failed before takeoff"
     _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 0.0, 45.0))
 
@@ -377,7 +377,7 @@ def test_a_landing_without_touchdown_in_time_fails(seam, monkeypatch):
 
     result = s.tools.execute("land", {})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith("Land timeout")
     assert s.drone.modes == ["AUTO.LAND"]
 
@@ -388,7 +388,7 @@ def test_a_landing_succeeds_at_touchdown_before_the_drone_disarms(seam):
 
     result = s.tools.execute("land", {})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert result.message == "Landed at (0.0,0.0), altitude=0.00m"
     assert s.observation.get_robot_state().armed
 
@@ -417,7 +417,7 @@ def test_a_landing_whose_move_falls_short_fails_and_holds_without_landing(seam):
     result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith("Navigating to landing position (arrival timeout)")
     assert "AUTO.LAND" not in s.drone.modes
     _assert_pose(s.drone.next_setpoint(after=published), s.measured())
@@ -430,7 +430,7 @@ def test_a_landing_outside_the_geofence_fails_without_commanding_anything(seam):
 
     result = s.tools.execute("land", {"x": 150.0, "y": 0.0})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith("ERROR: Safety violation")
     assert s.drone.setpoints == []
     assert s.drone.modes == []
@@ -444,7 +444,7 @@ def test_a_landing_here_near_an_object_is_refused_without_commanding_anything(se
     result = s.tools.execute("land", {})
 
     assert result == ToolResult(
-        ok=False,
+        outcome="failed",
         message=(
             "ERROR: Safety violation — Landing keep-out violated: 'person' at (2.0, 0.0) is "
             "2.0 m from the landing spot (0.0, 0.0); at least 3 m required"
@@ -463,7 +463,7 @@ def test_a_landing_at_a_spot_near_an_object_is_refused_and_the_drone_holds_there
     result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith("ERROR: Safety violation — Landing keep-out violated: ")
     assert "AUTO.LAND" not in s.drone.modes
     _assert_pose(s.drone.next_setpoint(after=published), (10.0, 0.0, 5.0, 0.0))
@@ -477,7 +477,7 @@ def test_a_landing_spot_clear_of_objects_lands_even_when_the_drone_hovers_just_s
 
     result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
 
-    assert result == ToolResult(ok=True, message="Landed at (10.0,0.0), altitude=0.00m")
+    assert result == ToolResult(outcome="succeeded", message="Landed at (10.0,0.0), altitude=0.00m")
     assert s.drone.modes == ["AUTO.LAND"]
 
 
@@ -488,7 +488,7 @@ def test_a_landing_clear_of_objects_ignores_objects_without_a_position(seam):
 
     result = s.tools.execute("land", {})
 
-    assert result == ToolResult(ok=True, message="Landed at (0.0,0.0), altitude=0.00m")
+    assert result == ToolResult(outcome="succeeded", message="Landed at (0.0,0.0), altitude=0.00m")
     assert s.drone.modes == ["AUTO.LAND"]
 
 
@@ -498,7 +498,7 @@ def test_a_rejected_arming_fails(seam):
 
     result = s.tools.execute("arm", {})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message == "ERROR: Arming failed"
 
 
@@ -508,7 +508,7 @@ def test_disarming_an_already_disarmed_drone_succeeds_without_an_arming_call(sea
 
     result = s.tools.execute("disarm", {})
 
-    assert result == ToolResult(ok=True, message="Already disarmed")
+    assert result == ToolResult(outcome="succeeded", message="Already disarmed")
     assert s.drone.arming_calls == []
 
 
@@ -518,7 +518,7 @@ def test_arming_on_the_ground_is_allowed(seam):
 
     result = s.tools.execute("arm", {})
 
-    assert result == ToolResult(ok=True, message="Armed successfully")
+    assert result == ToolResult(outcome="succeeded", message="Armed successfully")
     assert s.drone.arming_calls == [True]
 
 
@@ -562,7 +562,7 @@ def test_a_movement_on_the_ground_fails_at_once_without_commanding_anything(
     result = s.tools.execute(tool, args)
 
     assert result == ToolResult(
-        ok=False, message=f"ERROR: Not airborne ({reason}) — take off first"
+        outcome="failed", message=f"ERROR: Not airborne ({reason}) — take off first"
     )
     assert time.time() - started < _COMMAND_TIMEOUT
     assert s.drone.setpoints == []
@@ -576,7 +576,7 @@ def test_a_missing_object_fails(seam):
 
     result = s.tools.execute("navigate_to_object", {"label": "car"})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message == "ERROR: Object 'car' not found or depth invalid"
 
 
@@ -588,7 +588,7 @@ def test_an_object_without_depth_cannot_be_approached(seam):
     result = s.tools.execute("navigate_to_object", {"label": "person"})
 
     assert result == ToolResult(
-        ok=False, message="ERROR: Object 'person' not found or depth invalid"
+        outcome="failed", message="ERROR: Object 'person' not found or depth invalid"
     )
     assert s.drone.setpoints == []
 
@@ -600,7 +600,7 @@ def test_an_object_last_seen_more_than_5_s_ago_is_refused_with_its_age(seam):
 
     result = s.tools.execute("navigate_to_object", {"label": "person"})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     match = re.fullmatch(
         r"ERROR: Object 'person' was last seen (\d+\.\d) s ago \(limit 5 s\)", result.message
     )
@@ -618,7 +618,7 @@ def test_an_object_last_seen_within_5_s_is_approached(seam):
 
     result = s.tools.execute("navigate_to_object", {"label": "person"})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     assert result.message.startswith("Approached 'person' to 2.0m")
 
 
@@ -628,7 +628,7 @@ def test_a_geofence_violation_fails_without_moving(seam):
 
     result = s.tools.execute("waypoint", {"x": 150.0, "y": 0.0})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith("ERROR: Safety violation")
     assert s.drone.setpoints == []
 
@@ -655,7 +655,7 @@ def test_a_target_inside_a_no_fly_zone_is_refused_without_commanding_anything(se
 
     result = s.tools.execute(tool, args)
 
-    assert result == ToolResult(ok=False, message=_GARDEN_REFUSAL)
+    assert result == ToolResult(outcome="failed", message=_GARDEN_REFUSAL)
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
@@ -667,7 +667,7 @@ def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
 
     result = s.tools.execute("waypoint", {"x": -19.0, "y": 10.0})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     _assert_pose(s.measured()[:2], (-19.0, 10.0))
 
 
@@ -698,7 +698,7 @@ def test_a_path_across_a_no_fly_zone_is_refused_without_commanding_anything(
 
     result = s.tools.execute(tool, args)
 
-    assert result == ToolResult(ok=False, message=_GARDEN_CROSSING)
+    assert result == ToolResult(outcome="failed", message=_GARDEN_CROSSING)
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
@@ -720,7 +720,7 @@ def test_navigating_to_an_object_inside_or_behind_a_no_fly_zone_is_refused(seam,
     result = s.tools.execute("navigate_to_object", {"label": "person"})
 
     assert result == ToolResult(
-        ok=False,
+        outcome="failed",
         message=(
             f"ERROR: Safety violation — No-fly zone violated: {refusal} "
             "'private garden' (x -40 to -20 m, y 0 to 20 m)"
@@ -739,7 +739,7 @@ def test_a_detour_around_a_no_fly_zone_is_flown(seam):
         s.tools.execute("waypoint", {"x": -50.0, "y": 10.0}),
     ]
 
-    assert all(r.ok for r in results), [r.message for r in results]
+    assert all(r.outcome == "succeeded" for r in results), [r.message for r in results]
     _assert_pose(s.measured()[:2], (-50.0, 10.0))
 
 
@@ -749,7 +749,7 @@ def test_a_move_out_of_a_no_fly_zone_is_flown(seam):
 
     result = s.tools.execute("waypoint", {"x": -10.0, "y": 10.0})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     _assert_pose(s.measured()[:2], (-10.0, 10.0))
 
 
@@ -767,7 +767,7 @@ def test_dispatch_errors_are_failed_results(seam, tool, args, message):
 
     result = s.tools.execute(tool, args)
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith(message)
 
 
@@ -780,7 +780,7 @@ def test_a_scan_that_finds_nothing_fails_and_holds_at_the_measured_position_and_
     result = s.tools.execute("localize_object", {"label": "car"})
     published = s.drone.setpoint_count()
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message == "ERROR: 'car' not found after full 360° scan"
     _assert_pose(s.drone.next_setpoint(after=published), s.measured())
 
@@ -795,7 +795,7 @@ def test_a_scan_that_finds_an_object_without_depth_holds_the_scan_heading_and_su
     result = s.tools.execute("localize_object", {"label": "person"})
     published = s.drone.setpoint_count()
 
-    assert result == ToolResult(ok=True, message="Found 'person' (position uncertain)")
+    assert result == ToolResult(outcome="succeeded", message="Found 'person' (position uncertain)")
     # The first scan step faces 90 deg; turning toward the Origin would face -116.6 deg.
     _assert_pose(s.drone.next_setpoint(after=published), (1.0, 2.0, 5.0, 90.0))
 
@@ -810,7 +810,7 @@ def test_a_scan_prefers_an_object_with_a_position_over_one_without(seam):
     result = s.tools.execute("localize_object", {"label": "person"})
     published = s.drone.setpoint_count()
 
-    assert result == ToolResult(ok=True, message="Found 'person' at yaw=-90.0°")
+    assert result == ToolResult(outcome="succeeded", message="Found 'person' at yaw=-90.0°")
     _assert_pose(s.drone.next_setpoint(after=published), (0.0, 0.0, 5.0, -90.0))
 
 
@@ -845,7 +845,7 @@ def test_a_clamped_altitude_succeeds_and_names_the_clamp(seam, tool, args, airbo
 
     result = s.tools.execute(tool, args)
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert (
         f"Altitude clamped to 50.0 m (requested {requested:.1f} m) "
         "by the ceiling of 50 m above the Origin"
@@ -873,7 +873,7 @@ def test_a_scan_at_a_clamped_altitude_names_the_clamp(seam):
 
     result = s.tools.execute("localize_object", {"label": "car", "z": 60.0})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert result.message == (
         "Found 'car' at yaw=90.0°. "
         "Altitude clamped to 50.0 m (requested 60.0 m) by the ceiling of 50 m above the Origin"
@@ -886,7 +886,7 @@ def test_an_unclamped_move_does_not_mention_a_clamp(seam):
 
     result = s.tools.execute("up", {"dist": 10.0})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert "clamped" not in result.message
 
 
@@ -900,7 +900,7 @@ def test_a_descent_over_a_roof_is_raised_to_the_minimum_clearance(seam):
     result = s.tools.execute("down", {"dist": 3.0})
 
     assert result == ToolResult(
-        ok=True,
+        outcome="succeeded",
         message=(
             "Moved down 3.0m. Altitude clamped to 4.7 m (requested 3.0 m) by the minimum "
             "clearance of 0.5 m above the ground plus a 0.2 m margin. "
@@ -916,7 +916,7 @@ def test_a_takeoff_from_a_roof_is_raised_to_the_minimum_clearance(seam):
     result = s.tools.execute("takeoff", {"height": 3.0})
     published = s.drone.setpoint_count()
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert (
         "Altitude clamped to 4.7 m (requested 3.0 m) by the minimum clearance of 0.5 m "
         "above the ground plus a 0.2 m margin"
@@ -930,7 +930,7 @@ def test_a_climb_over_a_quarry_is_capped_by_the_ceiling_above_the_ground(seam):
 
     result = s.tools.execute("up", {"dist": 43.0})
 
-    assert result.ok
+    assert result.outcome == "succeeded"
     assert (
         "Altitude clamped to 40.0 m (requested 45.0 m) by the ceiling of 50 m above the ground"
     ) in result.message
@@ -949,7 +949,7 @@ def _roof_between_x_4_and_8(x: float, y: float) -> float:
         ("navigate_to_object", {"label": "person"}, "Approached 'person' to 2.0m"),
     ],
 )
-def test_a_move_that_drops_below_the_minimum_clearance_climbs_back_and_fails(
+def test_a_move_that_drops_below_the_minimum_clearance_climbs_back_and_is_aborted(
     seam, tool, args, label
 ):
     # Planned over flat ground at altitude 5 m, the move ends 0.2 m above a 4.8 m roof.
@@ -961,7 +961,7 @@ def test_a_move_that_drops_below_the_minimum_clearance_climbs_back_and_fails(
     published = s.drone.setpoint_count()
 
     assert result == ToolResult(
-        ok=False,
+        outcome="aborted",
         message=(
             f"{label} (minimum clearance breached: height above ground 0.2 m, below 0.5 m; "
             "climbed back at altitude 5.5 m, height above ground 0.7 m). "
@@ -978,7 +978,7 @@ def test_the_climb_after_a_breach_is_not_done_while_the_drone_still_moves(seam):
     result = s.tools.execute("waypoint", {"x": 6.0, "y": 0.0})
 
     assert result == ToolResult(
-        ok=False,
+        outcome="aborted",
         message=(
             "Moved to waypoint (6.0,0.0,5.0)m (minimum clearance breached: height above ground "
             "0.2 m, below 0.5 m; climb to altitude 5.5 m timed out). "
@@ -987,7 +987,7 @@ def test_the_climb_after_a_breach_is_not_done_while_the_drone_still_moves(seam):
     )
 
 
-def test_a_landing_whose_move_to_the_spot_breaches_the_minimum_clearance_fails_without_landing(
+def test_a_landing_whose_move_to_the_spot_breaches_the_minimum_clearance_aborts_without_landing(
     seam,
 ):
     s = seam(ground=_roof_between_x_4_and_8)
@@ -996,7 +996,7 @@ def test_a_landing_whose_move_to_the_spot_breaches_the_minimum_clearance_fails_w
     result = s.tools.execute("land", {"x": 6.0, "y": 0.0})
 
     assert result == ToolResult(
-        ok=False,
+        outcome="aborted",
         message=(
             "Navigating to landing position (minimum clearance breached: height above ground "
             "0.2 m, below 0.5 m; climbed back at altitude 5.5 m, height above ground 0.7 m). "
@@ -1017,7 +1017,7 @@ def test_a_move_that_starts_below_the_minimum_clearance_is_not_a_breach(seam, to
 
     result = s.tools.execute(tool, args)
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert "(arrival timeout)" in result.message
     assert "breached" not in result.message
 
@@ -1029,7 +1029,7 @@ def test_a_move_that_starts_below_the_minimum_clearance_climbs_to_the_margin_and
     result = s.tools.execute("forward", {"dist": 2.0})
 
     assert result == ToolResult(
-        ok=True,
+        outcome="succeeded",
         message=(
             "Moved forward 2.0m. Altitude clamped to 4.7 m (requested 4.3 m) by the minimum "
             "clearance of 0.5 m above the ground plus a 0.2 m margin. "
@@ -1044,7 +1044,7 @@ def test_a_landing_is_not_stopped_by_the_minimum_clearance_on_its_way_down(seam)
 
     result = s.tools.execute("land", {})
 
-    assert result == ToolResult(ok=True, message="Landed at (0.0,0.0), altitude=0.00m")
+    assert result == ToolResult(outcome="succeeded", message="Landed at (0.0,0.0), altitude=0.00m")
     assert s.drone.modes == ["AUTO.LAND"]
 
 
@@ -1073,7 +1073,7 @@ def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_comman
     result = s.tools.execute(tool, args)
 
     assert result == ToolResult(
-        ok=False,
+        outcome="failed",
         message=f"ERROR: Safety violation — Height above ground unknown: {refusal}",
     )
     assert s.drone.setpoints == []
@@ -1095,7 +1095,7 @@ def test_level_and_climbing_moves_with_unknown_height_above_ground_proceed(seam,
 
     result = s.tools.execute(tool, args)
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
 
 
 # ── Speed limit ───────────────────────────────────────────────────────────────
@@ -1128,7 +1128,7 @@ def test_with_a_speed_limit_a_move_paces_its_setpoint_along_the_straight_line_fr
     result = s.tools.execute("waypoint", {"x": 7.0, "y": 10.0, "z": 9.0, "yaw": 90.0})
     setpoints = list(s.drone.setpoints)
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     # 10 m/s at the 10 Hz stream rate: at most 1 m per setpoint, over the 10.8 m move.
     assert max(_gaps(start, setpoints)) <= 1.0 + 1e-9
     assert len({setpoint[:3] for setpoint in setpoints}) == 11
@@ -1150,21 +1150,21 @@ def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
 
     result = s.tools.execute("waypoint", {"x": 7.0, "y": 10.0, "z": 9.0, "yaw": 90.0})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     _assert_pose(s.drone.setpoints[0], (7.0, 10.0, 9.0, 90.0))
 
 
 @pytest.mark.parametrize(
-    ("drone", "spawn", "tool", "args", "ok", "end"),
+    ("drone", "spawn", "tool", "args", "outcome", "end"),
     [
-        ({}, (0.0, 0.0, 0.0, False), "takeoff", {"height": 5.0}, True, (0.0, 0.0, 5.0)),
-        ({}, (0.0, 0.0, 5.0, True), "land", {"x": 10.0, "y": 0.0}, True, (10.0, 0.0, 5.0)),
+        ({}, (0.0, 0.0, 0.0, False), "takeoff", {"height": 5.0}, "succeeded", (0.0, 0.0, 5.0)),
+        ({}, (0.0, 0.0, 5.0, True), "land", {"x": 10.0, "y": 0.0}, "succeeded", (10.0, 0.0, 5.0)),
         (
             {},
             (0.0, 0.0, 5.0, True),
             "localize_object",
             {"label": "person", "x": 10.0, "y": 0.0},
-            True,
+            "succeeded",
             (10.0, 0.0, 5.0),
         ),
         (
@@ -1172,7 +1172,7 @@ def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
             (0.0, 0.0, 5.0, True),
             "waypoint",
             {"x": 10.0, "y": 0.0},
-            False,
+            "failed",
             (4.0, 0.0, 5.0),
         ),
         (
@@ -1180,7 +1180,7 @@ def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
             (0.0, 0.0, 5.0, True),
             "waypoint",
             {"x": 6.0, "y": 0.0},
-            False,
+            "aborted",
             (None, 0.0, 5.5),
         ),
     ],
@@ -1193,7 +1193,7 @@ def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
     ],
 )
 def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
-    seam, monkeypatch, drone, spawn, tool, args, ok, end
+    seam, monkeypatch, drone, spawn, tool, args, outcome, end
 ):
     s = seam(max_speed=10.0, **drone)
     from peace.platforms import uav_tools
@@ -1209,7 +1209,7 @@ def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
     result = s.tools.execute(tool, args)
     setpoints = _settled_setpoints(s)
 
-    assert result.ok is ok, result.message
+    assert result.outcome == outcome, result.message
     assert max(_gaps((x, y, z), setpoints)) <= 1.0 + 1e-9
     for actual, expected in zip(setpoints[-1][:3], end):
         if expected is not None:
@@ -1223,7 +1223,7 @@ def test_a_paced_move_longer_than_the_command_timeout_still_arrives(seam):
 
     result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     # 10 m at 5 m/s takes 2 s, four times the command timeout.
     assert time.time() - started > 1.5
     assert math.dist(s.measured()[:3], (10.0, 0.0, 5.0)) <= 0.5
@@ -1240,7 +1240,7 @@ def test_a_paced_move_waits_its_distance_over_its_speed_plus_the_slack(seam, mon
     result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
     elapsed = time.time() - started
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert "(arrival timeout)" in result.message
     # 10 m at 10 m/s plus 1 s slack: a 2 s wait after the 0.3 s OFFBOARD pre-stream.
     assert 2.0 <= elapsed < 3.0
@@ -1253,7 +1253,7 @@ def test_an_unpaced_move_keeps_the_fixed_command_timeout(seam):
 
     result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert time.time() - started < _COMMAND_TIMEOUT + 1.0
 
 
@@ -1281,7 +1281,9 @@ def test_a_dry_run_with_a_speed_limit_succeeds_without_commanding_anything(seam,
 
     result = s.tools.execute(tool, args)
 
-    assert result == ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+    assert result == ToolResult(
+        outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
+    )
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
@@ -1293,7 +1295,7 @@ def test_with_a_speed_limit_a_path_across_a_no_fly_zone_is_still_refused(seam):
 
     result = s.tools.execute("waypoint", {"x": -50.0, "y": 10.0})
 
-    assert result == ToolResult(ok=False, message=_GARDEN_CROSSING)
+    assert result == ToolResult(outcome="failed", message=_GARDEN_CROSSING)
     assert s.drone.setpoints == []
     assert s.drone.modes == []
 
@@ -1330,7 +1332,7 @@ def test_a_move_with_a_speed_is_paced_at_that_speed(seam, tool, args, end, max_s
     result = s.tools.execute(tool, {**args, "speed": 5.0})
     setpoints = _settled_setpoints(s)
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     assert "Speed clamped" not in result.message
     # 5 m/s at the 10 Hz stream rate: 0.5 m per setpoint.
     gaps = _gaps((0.0, 0.0, 10.0), setpoints)
@@ -1346,7 +1348,7 @@ def test_a_speed_above_the_limit_flies_at_the_limit_and_names_the_clamp(seam, to
     result = s.tools.execute(tool, {**args, "speed": 50.0})
     setpoints = _settled_setpoints(s)
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     assert "Speed clamped to 10.0 m/s (requested 50.0 m/s) by the speed limit" in result.message
     # 10 m/s at the 10 Hz stream rate: 1 m per setpoint.
     gaps = _gaps((0.0, 0.0, 10.0), setpoints)
@@ -1361,7 +1363,7 @@ def test_the_speed_clamp_note_follows_the_altitude_clamp_note(seam):
 
     result = s.tools.execute("waypoint", {"x": 1.0, "y": 0.0, "z": 60.0, "speed": 50.0})
 
-    assert result.ok, result.message
+    assert result.outcome == "succeeded", result.message
     assert result.message.startswith(
         "Moved to waypoint (1.0,0.0,60.0)m. "
         "Altitude clamped to 50.0 m (requested 60.0 m) by the ceiling of 50 m above the Origin. "
@@ -1380,7 +1382,7 @@ def test_a_speed_of_zero_or_less_fails_without_commanding_anything(
     result = s.tools.execute(tool, {**args, "speed": speed})
 
     assert result == ToolResult(
-        ok=False,
+        outcome="failed",
         message=f"ERROR: Safety violation — Speed must be above 0 m/s (requested {speed:g} m/s)",
     )
     assert s.drone.setpoints == []
@@ -1395,7 +1397,9 @@ def test_a_dry_run_with_a_speed_succeeds_without_commanding_anything(seam, tool,
 
     result = s.tools.execute(tool, {**args, "speed": 1.0})
 
-    assert result == ToolResult(ok=True, message="Control disabled (ACTION_ENABLE_CONTROL=False)")
+    assert result == ToolResult(
+        outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
+    )
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
@@ -1415,7 +1419,7 @@ def test_tools_without_a_speed_argument_reject_one_without_commanding_anything(s
 
     result = s.tools.execute(tool, {**args, "speed": 1.0})
 
-    assert not result.ok
+    assert result.outcome == "failed"
     assert result.message.startswith(f"ERROR: Bad arguments for '{tool}':")
     assert s.drone.setpoints == []
     assert s.drone.modes == []
@@ -1496,8 +1500,8 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
 
     assert not flight.is_alive()
     assert time.time() - started < 0.5
-    assert [(r.ok, r.message) for r in results] == [
-        (False, "Interrupted: 'waypoint' stopped before completion")
+    assert [(r.outcome, r.message) for r in results] == [
+        ("aborted", "Interrupted: 'waypoint' stopped before completion")
     ]
     tools.stop_safely()
     assert modes == ["AUTO.LOITER"]
