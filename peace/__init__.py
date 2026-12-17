@@ -20,8 +20,9 @@ __all__ = [
     "RobotState",
     "ToolCall",
     "MissionPlan",
-    "Mission",
-    "ExecutionStatus",
+    "ToolOutcome",
+    "ToolRecord",
+    "ExecutionState",
     # Configuration
     "get_settings",
     "PeaceSettings",
@@ -54,7 +55,8 @@ def __getattr__(name: str):
         return PlannerExecutorAgent
 
     if name in {"Object", "LocalizedObject", "Pose", "Scene", "RobotState",
-                "ToolCall", "MissionPlan", "Mission", "ExecutionStatus"}:
+                "ToolCall", "MissionPlan", "ToolOutcome", "ToolRecord",
+                "ExecutionState"}:
         import peace.schemas as _s
         return getattr(_s, name)
 

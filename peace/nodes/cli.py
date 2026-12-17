@@ -19,18 +19,11 @@ from std_msgs.msg import String
 
 import peace
 from peace.core.config import get_settings
+from peace.schemas import TERMINAL_MISSION_STATES, ExecutionState, ToolCall
 
 _ACCENT = "#ffb86c"
 
-_TERMINAL_STATES = frozenset({"completed", "aborted", "failed"})
-_STATE_STYLE = {
-    "completed": "green",
-    "failed": "red",
-    "aborted": "red",
-    "executing": "dim white",
-    "idle": "dim white",
-    "paused": "yellow",
-}
+_STATE_STYLE = {"succeeded": "green", "failed": "red", "aborted": "red"}
 
 _console = Console()
 
@@ -76,56 +69,38 @@ def _print_welcome(model: str) -> None:
 
 
 class AgentCLI(Node):
-    """CLI client — publishes queries and displays execution status updates."""
+    """CLI client: publishes queries and follows the live Execution state."""
 
     def __init__(self) -> None:
-        """Create the query publisher, status subscriber, and mission state fields."""
+        """Create the query publisher and the Execution state subscriber."""
         super().__init__("agent_cli")
 
         settings = get_settings()
-        self._status_sub = self.create_subscription(
-            String, settings.topic_execution_status, self._status_cb, 10
+        self._state_sub = self.create_subscription(
+            String, settings.topic_execution_state, self._execution_state_cb, 10
         )
         self._query_pub = self.create_publisher(String, settings.topic_query, 10)
 
-        self._mission_done = False
-        self._current_step = "Planning..."
-        self._terminal_state: str = ""
-        self._terminal_message: str = ""
-        self._reasoning: str = ""
-        self._steps: list[str] = []
-        self._current_index: int = 0
-        self._total: int = 0
+        self._state: ExecutionState | None = None
 
         # Brief pause so publishers register before first message
         time.sleep(0.5)
 
-    def _status_cb(self, msg: String) -> None:
-        """Parse an ExecutionStatus JSON message and update mission state flags."""
+    @property
+    def _mission_done(self) -> bool:
+        return self._state is not None and self._state.state in TERMINAL_MISSION_STATES
+
+    def _execution_state_cb(self, msg: String) -> None:
+        """Keep the latest Execution state."""
         try:
-            status = json.loads(msg.data)
-            state = status.get("state", "unknown")
-            message = status.get("message", "")
-            reasoning = status.get("reasoning", "")
-            steps = status.get("steps") or []
-            if reasoning:
-                self._reasoning = reasoning
-            if steps:
-                self._steps = steps
-                self._total = status.get("total_waypoints", len(steps)) or len(steps)
-            self._current_index = status.get("current_waypoint_index", self._current_index) or self._current_index
-            self._current_step = message or state
-            if state in _TERMINAL_STATES:
-                self._terminal_state = state
-                self._terminal_message = message
-                self._mission_done = True
-        except Exception as e:
-            self.get_logger().debug(f"Failed to parse status: {e}")
+            self._state = ExecutionState.model_validate_json(msg.data)
+        except ValueError as e:
+            self.get_logger().debug(f"Failed to parse the Execution state: {e}")
 
     def send_query(
         self, query: str, metadata: Optional[dict[str, str]] = None
     ) -> bool:
-        """Publish a query to the agent and reset mission state.
+        """Publish a query to the agent and forget the last Execution state.
 
         When ``metadata`` is non-empty the message is sent as a JSON envelope
         so callers (e.g. an evaluation harness) can attach arbitrary tags that
@@ -135,14 +110,7 @@ class AgentCLI(Node):
         if not query.strip():
             _console.print("[red]Query cannot be empty[/red]")
             return False
-        self._mission_done = False
-        self._terminal_state = ""
-        self._terminal_message = ""
-        self._current_step = "Planning..."
-        self._reasoning = ""
-        self._steps = []
-        self._current_index = 0
-        self._total = 0
+        self._state = None
         msg = String()
         if metadata:
             msg.data = json.dumps({"query": query, "metadata": metadata})
@@ -152,34 +120,38 @@ class AgentCLI(Node):
         return True
 
     def _render(self) -> Group:
-        """Build the persistent step-list renderable for the Live region."""
+        """Build the last plan's reasoning and step list, marking each step by its Tool record."""
         spinner = Spinner("dots")
         items: list = []
-        if self._reasoning:
-            items.append(Text(f"  {self._reasoning}", style="dim italic"))
-        total = self._total or len(self._steps)
-        for i, summary in enumerate(self._steps, start=1):
-            label = f"Step {i}/{total}: {summary}"
-            if self._mission_done and self._terminal_state == "completed":
-                items.append(Text(f"  ✔ {label}", style="green"))
-            elif self._mission_done and i >= self._current_index and self._terminal_state in ("failed", "aborted"):
-                items.append(Text(f"  ✖ {label}", style="red"))
-            elif i < self._current_index:
-                items.append(Text(f"  ✔ {label}", style="green"))
-            elif i == self._current_index and not self._mission_done:
-                line = Table.grid(padding=(0, 1))
-                line.add_row(Text("  ", style=""), spinner, Text(label))
-                items.append(line)
-            else:
-                items.append(Text(f"  · {label}", style="dim"))
-        if not self._steps:
+        state = self._state
+        if state is not None and state.plans:
+            plan = state.plans[-1]
+            records = [r for r in state.tool_records if r.plan_id == plan.plan_id]
+            if plan.reasoning:
+                items.append(Text(f"  {plan.reasoning}", style="dim italic"))
+            total = len(plan.steps)
+            for i, step in enumerate(plan.steps):
+                label = f"Step {i + 1}/{total}: {_format_step_call(step)}"
+                if i < len(records):
+                    ok = records[i].outcome == "succeeded"
+                    items.append(
+                        Text(f"  {'✔' if ok else '✖'} {label}", style="green" if ok else "red")
+                    )
+                elif i == len(records) and state.state == "executing":
+                    line = Table.grid(padding=(0, 1))
+                    line.add_row(Text("  ", style=""), spinner, Text(label))
+                    items.append(line)
+                else:
+                    items.append(Text(f"  · {label}", style="dim"))
+        if state is None or state.state == "planning":
+            message = state.message if state is not None else "Planning..."
             line = Table.grid(padding=(0, 1))
-            line.add_row(Text("  ", style=""), spinner, Text(self._current_step))
+            line.add_row(Text("  ", style=""), spinner, Text(message))
             items.append(line)
         return Group(*items)
 
     def wait_for_completion(self, timeout: float = 300.0) -> None:
-        """Block until a terminal status is received or timeout expires."""
+        """Block until a terminal Execution state is received or timeout expires."""
         deadline = time.time() + timeout
         with Live(self._render(), console=_console, refresh_per_second=10, transient=False) as live:
             while not self._mission_done and time.time() < deadline:
@@ -188,11 +160,20 @@ class AgentCLI(Node):
             live.update(self._render())
 
         if not self._mission_done:
-            _console.print("[yellow]No completion status received — returning to prompt[/yellow]")
+            _console.print(
+                "[yellow]No terminal Execution state received — returning to prompt[/yellow]"
+            )
             return
 
-        style = _STATE_STYLE.get(self._terminal_state, "white")
-        _console.print(Text(f"  {self._terminal_message}", style=style))
+        style = _STATE_STYLE[self._state.state]
+        _console.print(Text(f"  {self._state.message}", style=style))
+
+
+def _format_step_call(step: ToolCall) -> str:
+    """Render a step as `tool(k=v, ...)`, or the bare tool name without arguments."""
+    if not step.args:
+        return step.tool
+    return f"{step.tool}({', '.join(f'{k}={v}' for k, v in step.args.items())})"
 
 
 def main(args=None) -> None:
@@ -200,7 +181,7 @@ def main(args=None) -> None:
     parser = argparse.ArgumentParser(description="PEACE CLI")
     parser.add_argument("--query", nargs="*", help="Query to send (omit for interactive mode)")
     parser.add_argument(
-        "--monitor", action="store_true", help="Keep running to monitor execution status"
+        "--monitor", action="store_true", help="Keep running to monitor the Execution state"
     )
 
     # Separate CLI args from ROS 2 args

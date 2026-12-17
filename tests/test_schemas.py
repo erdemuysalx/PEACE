@@ -1,8 +1,9 @@
-"""LocalizedObject accepts only a depth flag that agrees with its depth and position."""
+"""Schema contracts: LocalizedObject's depth flag and the package's schema exports."""
 
 import pytest
 from pydantic import ValidationError
 
+from peace import schemas
 from peace.schemas import LocalizedObject
 
 _BASE = {"id": 0, "label": "person", "bbox": [10, 10, 50, 50], "confidence": 0.9}
@@ -44,3 +45,14 @@ def test_valid_depth_without_its_depth_or_full_position_is_rejected(missing):
 def test_invalid_depth_with_a_depth_or_position_component_is_rejected(present):
     with pytest.raises(ValidationError, match="depth_valid"):
         LocalizedObject(**_BASE, depth_valid=False, **{present: 1.0})
+
+
+def test_the_package_exports_the_execution_state_schemas_and_not_the_old_ones():
+    import peace
+
+    for name in ("ExecutionState", "ToolRecord", "ToolOutcome"):
+        assert name in peace.__all__
+        assert getattr(peace, name) is getattr(schemas, name)
+    for name in ("Mission", "ExecutedStep", "ExecutionStatus"):
+        assert name not in peace.__all__
+        assert not hasattr(schemas, name)

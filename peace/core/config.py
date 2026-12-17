@@ -143,9 +143,9 @@ class PeaceSettings(BaseSettings):
         default="/agent/query",
         description="Mission query topic (CLI -> Agent node)",
     )
-    topic_execution_status: str = Field(
-        default="/agent/execution_status",
-        description="Execution status topic (Agent node -> CLI)",
+    topic_execution_state: str = Field(
+        default="/agent/execution_state",
+        description="Execution state topic (Agent node -> CLI)",
     )
 
     # RUNTIME CONFIGURATION

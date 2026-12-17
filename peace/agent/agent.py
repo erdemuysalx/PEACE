@@ -2,21 +2,14 @@
 
 import threading
 import time
-import uuid
 from abc import ABC, abstractmethod
 
 from peace.llm import LlmClient
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
-from peace.schemas import (
-    TERMINAL_MISSION_STATES,
-    ExecutedStep,
-    Mission,
-    MissionState,
-    RobotState,
-    Scene,
-)
+from peace.schemas import ExecutionState, RobotState, Scene, ToolCall, ToolRecord, ToolResult
+from peace.services.execution_state_monitor import ExecutionStateMonitor
 from peace.system_prompts import build_context
 
 
@@ -24,8 +17,9 @@ class Agent(ABC):
     """Decision-making logic that turns one mission query into tool calls.
 
     An agent uses only the objects it is handed: it never publishes, never logs
-    missions and never stops the robot. Drivers call `run` on a worker thread,
-    read progress through `mission` from any thread, and may `cancel` the run.
+    missions and never stops the robot. It records the Mission in the Execution
+    state monitor it is handed. Drivers call `run` on a worker thread, read
+    progress through `execution_state` from any thread, and may `cancel` the run.
     """
 
     def __init__(
@@ -33,6 +27,7 @@ class Agent(ABC):
         llm: LlmClient,
         observation: ObservationNode,
         tools: RobotTools,
+        monitor: ExecutionStateMonitor,
         system_prompt: str,
         memory: Memory | None = None,
     ) -> None:
@@ -42,16 +37,18 @@ class Agent(ABC):
             llm: Language model client.
             observation: Source of the live robot state and latest Scene.
             tools: Tool set the agent executes steps with.
+            monitor: Execution state monitor the agent records each Mission in.
             system_prompt: System prompt sent with every language model call.
             memory: Past robot states and Scenes for the context, or None to omit histories.
         """
         self._llm = llm
         self._observation = observation
         self._tools = tools
+        self._monitor = monitor
         self._system_prompt = system_prompt
         self._memory = memory
-        self._lock = threading.Lock()
-        self._mission: Mission | None = None
+        # Makes starting a Mission and cancelling it atomic, so a cancel is never cleared.
+        self._cancel_lock = threading.Lock()
         self._cancel_requested = threading.Event()
 
     @abstractmethod
@@ -72,52 +69,46 @@ class Agent(ABC):
         abandoned, no further steps or replans start, and the Mission ends as
         `aborted`.
         """
-        with self._lock:
-            if self._mission is not None and self._mission.state not in TERMINAL_MISSION_STATES:
+        with self._cancel_lock:
+            if self._monitor.running:
                 self._cancel_requested.set()
                 self._tools.interrupt()
 
     @property
-    def mission(self) -> Mission | None:
-        """A copy of the current or last Mission, or None before the first run."""
-        with self._lock:
-            return self._mission.model_copy(deep=True) if self._mission is not None else None
+    def execution_state(self) -> ExecutionState | None:
+        """A copy of the current or last Execution state, or None before the first run."""
+        return self._monitor.execution_state
 
     # ── Helpers for subclasses ────────────────────────────────────────────────
 
     def _start_mission(self, query: str) -> None:
-        """Begin a new Mission in state `planning`.
+        """Begin a new Mission in state `planning` and clear the last one's cancel.
 
         Raises:
             RuntimeError: If a mission is already running.
         """
-        with self._lock:
-            if self._mission is not None and self._mission.state not in TERMINAL_MISSION_STATES:
-                raise RuntimeError("A mission is already running")
+        with self._cancel_lock:
+            self._monitor.start(query)
             self._cancel_requested.clear()
             self._tools.clear_interrupt()
-            self._mission = Mission(
-                mission_id=str(uuid.uuid4()),
-                query=query,
-                state="planning",
-                message="Planning mission",
-                started_at=time.time(),
+
+    def _execute_tool(self, step: ToolCall, plan_id: str) -> ToolResult:
+        """Execute one tool call and record it, with its start and end times, as a Tool record."""
+        started_at = time.time()
+        result = self._tools.execute(step.tool, step.args)
+        self._monitor.add_tool_record(
+            ToolRecord(
+                plan_id=plan_id,
+                tool=step.tool,
+                args=step.args,
+                reasoning=step.reasoning,
+                outcome=result.outcome,
+                message=result.message,
+                started_at=started_at,
+                ended_at=time.time(),
             )
-
-    def _update_mission(self, **changes) -> None:
-        """Replace fields of the current Mission."""
-        with self._lock:
-            self._mission = self._mission.model_copy(update=changes)
-
-    def _append_executed_step(self, step: ExecutedStep) -> None:
-        """Add a step to the current Mission's executed steps."""
-        with self._lock:
-            steps = [*self._mission.executed_steps, step]
-            self._mission = self._mission.model_copy(update={"executed_steps": steps})
-
-    def _end_mission(self, state: MissionState, message: str) -> None:
-        """Move the current Mission to a terminal state and stamp its end time."""
-        self._update_mission(state=state, message=message, ended_at=time.time())
+        )
+        return result
 
     def _build_context(self) -> str:
         """Format the live robot state and latest Scene, plus Memory's histories if attached."""

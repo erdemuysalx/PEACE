@@ -169,7 +169,7 @@ Opens an interactive prompt. Type natural language mission queries:
 peace-cli "takeoff to 10 meters and hold position"
 ```
 
-Add `--monitor` to keep the terminal open and watch execution status after the query is sent.
+Add `--monitor` to keep the terminal open and follow the live Execution state after the query is sent.
 
 ## Evaluation
 

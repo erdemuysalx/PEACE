@@ -184,7 +184,6 @@ class MissionPlan(BaseModel):
     )
     steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
     reasoning: str = Field(..., description="Step-by-step thinking that led to this plan")
-    user_query: Optional[str] = Field(default=None, description="Original user query")
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
@@ -204,60 +203,42 @@ class ToolResult(BaseModel):
     message: str = Field(..., description="What happened, in words the language model reads")
 
 
-MissionState = Literal["planning", "executing", "completed", "failed", "aborted"]
-TERMINAL_MISSION_STATES: frozenset[MissionState] = frozenset({"completed", "failed", "aborted"})
+MissionState = Literal["planning", "executing", "succeeded", "failed", "aborted"]
+TERMINAL_MISSION_STATES: frozenset[MissionState] = frozenset({"succeeded", "failed", "aborted"})
 
 
-class ExecutedStep(BaseModel):
-    """One tool call the agent executed, with its result and the plan it came from."""
+class ToolRecord(BaseModel):
+    """One executed tool call: the plan it came from, its Tool outcome and when it ran."""
 
+    plan_id: str = Field(..., description="Id of the plan the call came from")
     tool: str
     args: dict = Field(default_factory=dict)
-    outcome: ToolOutcome = Field(..., description="The tool result's outcome")
-    result: str = Field(..., description="The tool result's message")
-    reasoning: str = ""
-    plan_id: str
+    reasoning: str = Field(default="", description="The planner's reasoning for the call")
+    outcome: ToolOutcome = Field(..., description="How the call ended, as the tool reported")
+    message: str = Field(..., description="The tool's message saying what happened")
+    started_at: float = Field(..., description="Wall-clock time the call started (seconds)")
+    ended_at: float = Field(..., description="Wall-clock time the call ended (seconds)")
 
 
-class Mission(BaseModel):
-    """One mission query from acceptance to a terminal state, across every replan."""
+class ExecutionState(BaseModel):
+    """Everything known about one Mission, from acceptance to a terminal state.
 
-    mission_id: str = Field(..., description="Fixed when the mission starts; kept across replans")
+    The current plan is the last of `plans`; the running step follows from how many
+    Tool records that plan has.
+    """
+
+    mission_id: str = Field(..., description="Fixed when the Mission starts; kept across replans")
     query: str
     state: MissionState
-    message: str = ""
-    reasoning: str = Field(default="", description="Reasoning of the current plan")
-    plan_id: str = Field(default="", description="Id of the current plan")
-    planned_steps: list[str] = Field(
-        default_factory=list, description="Human-readable summaries of the current plan's steps"
-    )
-    current_step: int = Field(default=0, description="1-based index of the running step, 0 before")
-    total_steps: int = Field(default=0, description="Number of steps in the current plan")
-    executed_steps: list[ExecutedStep] = Field(
-        default_factory=list, description="Every executed step, across all plans"
-    )
-    replan_count: int = 0
+    message: str = Field(default="", description="What is happening, or why the Mission ended")
     started_at: float = Field(..., description="Wall-clock start time (seconds)")
     ended_at: float | None = Field(
-        default=None, description="Wall-clock time the mission reached a terminal state"
+        default=None, description="Wall-clock time the Mission reached a terminal state"
     )
-
-
-class ExecutionStatus(BaseModel):
-    """Execution status of a mission plan."""
-
-    timestamp: float
-    mission_id: str
-    current_waypoint_index: int
-    total_waypoints: int
-    position_error: float = Field(..., description="Current distance from target (metres)")
-    message: str
-    state: str = Field(
-        ...,
-        description="One of: idle, executing, paused, completed, aborted, failed",
+    plans: list[MissionPlan] = Field(
+        default_factory=list, description="Every plan of the Mission, oldest first"
     )
-    reasoning: str = Field(default="", description="Planner reasoning for the current mission")
-    steps: list[str] = Field(
-        default_factory=list,
-        description="Human-readable summaries of the current plan's steps",
+    tool_records: list[ToolRecord] = Field(
+        default_factory=list, description="A Tool record per executed tool call, across all plans"
     )
+    replan_count: int = 0

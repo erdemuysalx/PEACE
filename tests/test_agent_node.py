@@ -15,6 +15,7 @@ from peace.exceptions import InferenceError, SafetyViolationError
 from peace.memory import Memory
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
+    ExecutionState,
     LocalizedObject,
     RobotState,
     Scene,
@@ -167,6 +168,7 @@ class _Harness:
         from peace.agent import agent as agent_module
         from peace.nodes import agent as agent_node
         from peace.nodes import observation
+        from peace.services import execution_state_monitor
 
         self.settings = PeaceSettings(
             _env_file=None, log_enable=True, log_output_dir=str(log_dir), **settings
@@ -179,6 +181,7 @@ class _Harness:
         monkeypatch.setattr(agent_node, "UAVTools", _FakeTools)
         monkeypatch.setattr(observation, "time", self.clock)
         monkeypatch.setattr(agent_module, "time", self.clock)
+        monkeypatch.setattr(execution_state_monitor, "time", self.clock)
 
         # Wired the way main() does it.
         self.memory = Memory(self.settings.memory_window) if self.settings.memory_enable else None
@@ -190,17 +193,19 @@ class _Harness:
     def query(self, data: str) -> None:
         self.node.subscriptions[self.settings.topic_query](_String(data))
 
-    def poll_status(self) -> None:
+    def poll_execution_state(self) -> None:
         (_, poll) = self.node.timers[0]
         poll()
 
-    def statuses(self) -> list[dict]:
-        publisher = self.node.publishers[self.settings.topic_execution_status]
+    def execution_states(self) -> list[dict]:
+        publisher = self.node.publishers[self.settings.topic_execution_state]
         return [json.loads(c.args[0].data) for c in publisher.publish.call_args_list]
 
     def wait_until_terminal(self, count: int = 1) -> None:
         _wait_for(
-            lambda: sum(s["state"] in TERMINAL_MISSION_STATES for s in self.statuses()) >= count
+            lambda: (
+                sum(s["state"] in TERMINAL_MISSION_STATES for s in self.execution_states()) >= count
+            )
         )
 
     def rows(self) -> list[dict]:
@@ -266,6 +271,7 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     assert [period for period, _ in node.timers] == [0.1]
     assert node.tools._observation is observation_node
     assert isinstance(node.agent, PlannerExecutorAgent)
+    assert node.agent._monitor is node.monitor
 
 
 def test_main_spins_agent_and_observation_nodes_in_one_single_threaded_executor(
@@ -547,19 +553,22 @@ def test_relative_times_round_to_whole_seconds():
     assert "t-8s  pos=" in context
 
 
-# ── Status, CSV row and safety stop ───────────────────────────────────────────
+# ── Execution state, CSV row and safety stop ──────────────────────────────────
 
 
-def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harness):
+def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_row(harness):
     h = harness(language_model="test-model", agent_max_replan_depth=2)
     planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
+    replanning = _Gate(
+        _plan(("localize_object", {"label": "car"}), ("land", {}), reasoning="again")
+    )
     replanned = _Gate(_succeeded("Found 'car'"))
 
     def land() -> ToolResult:
         h.clock.now = 112.5
         return _succeeded("Landed")
 
-    h.llm.responses = [planning, _plan(("localize_object", {"label": "car"}), ("land", {}))]
+    h.llm.responses = [planning, replanning]
     h.tools.results = [
         _succeeded("Takeoff complete"),
         _failed("ERROR: Object 'car' not found"),
@@ -569,33 +578,41 @@ def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harn
 
     h.query(json.dumps({"query": "find the car", "metadata": {"prompt_id": "p1", "n": 3}}))
     assert planning.entered.wait(_TIMEOUT)
-    h.poll_status()
-    h.poll_status()
+    h.poll_execution_state()
+    h.poll_execution_state()
     planning.release.set()
+    assert replanning.entered.wait(_TIMEOUT)
+    h.poll_execution_state()
+    replanning.release.set()
     assert replanned.entered.wait(_TIMEOUT)
-    h.poll_status()
+    h.poll_execution_state()
     replanned.release.set()
     h.wait_until_terminal()
-    h.poll_status()
+    h.poll_execution_state()
 
-    statuses = h.statuses()
-    assert [(s["state"], s["message"]) for s in statuses] == [
-        ("executing", "Planning mission"),
-        ("executing", "Step 1/2: localize_object"),
-        ("completed", "Mission complete"),
+    states = [ExecutionState.model_validate(s) for s in h.execution_states()]
+    assert [(s.state, s.message) for s in states] == [
+        ("planning", "Planning mission"),
+        ("planning", "Replanning"),
+        ("executing", "Executing plan"),
+        ("succeeded", "Mission complete"),
     ]
-    assert statuses[0]["steps"] == []
-    assert statuses[1]["steps"] == ["localize_object(label=car)", "land"]
-    assert statuses[1]["current_waypoint_index"] == 1
-    assert statuses[1]["total_waypoints"] == 2
-    assert len({s["mission_id"] for s in statuses}) == 1
+    assert [len(s.plans) for s in states] == [0, 1, 2, 2]
+    assert [len(s.tool_records) for s in states] == [0, 2, 2, 4]
+    assert states[2].plans[-1].reasoning == "again"
+    assert [s.tool for s in states[2].plans[-1].steps] == ["localize_object", "land"]
+    assert {s.query for s in states} == {"find the car"}
+    assert len({s.mission_id for s in states}) == 1
+    assert states[-1].replan_count == 1
+    assert (states[-1].started_at, states[-1].ended_at) == (100.0, 112.5)
     assert h.tools.stops == 1
 
     (row,) = h.rows()
-    assert row["mission_id"] == statuses[0]["mission_id"]
+    assert row["mission_id"] == states[0].mission_id
     assert row["query"] == "find the car"
     assert json.loads(row["metadata_json"]) == {"prompt_id": "p1", "n": "3"}
-    assert row["final_state"] == "completed"
+    assert row["plan_reasoning"] == "again"
+    assert row["final_state"] == "succeeded"
     assert row["replan_count"] == "1"
     assert row["model"] == "test-model"
     assert row["started_at"] == "100.000000"
@@ -608,7 +625,7 @@ def test_mission_publishes_polled_statuses_ending_terminal_and_logs_one_row(harn
         "land",
     ]
     assert steps[0]["plan_id"] == steps[1]["plan_id"] != steps[2]["plan_id"] == steps[3]["plan_id"]
-    assert [(s["outcome"], s["result"]) for s in steps] == [
+    assert [(s["outcome"], s["message"]) for s in steps] == [
         ("succeeded", "Takeoff complete"),
         ("failed", "ERROR: Object 'car' not found"),
         ("succeeded", "Found 'car'"),
@@ -631,8 +648,8 @@ def test_the_logged_row_holds_the_latest_scene_at_query_time(harness):
     )
 
 
-def test_queries_and_statuses_use_the_configured_topics(harness):
-    h = harness(topic_query="/x/query", topic_execution_status="/x/status")
+def test_queries_and_execution_states_use_the_configured_topics(harness):
+    h = harness(topic_query="/x/query", topic_execution_state="/x/state")
     h.llm.responses = [_plan(("land", {}))]
     h.tools.results = [_succeeded("Landed")]
 
@@ -640,8 +657,10 @@ def test_queries_and_statuses_use_the_configured_topics(harness):
     h.wait_until_terminal()
 
     assert set(h.node.subscriptions) == {"/x/query"}
-    assert set(h.node.publishers) == {"/x/status"}
-    assert [(s["state"], s["message"]) for s in h.statuses()] == [("completed", "Mission complete")]
+    assert set(h.node.publishers) == {"/x/state"}
+    assert [(s["state"], s["message"]) for s in h.execution_states()] == [
+        ("succeeded", "Mission complete")
+    ]
     assert h.tools.calls == [("land", {})]
 
 
@@ -652,9 +671,9 @@ def test_failure_before_planning_publishes_failed_and_stops_safely(harness):
     h.query("plan fails")
     h.wait_until_terminal()
 
-    (status,) = h.statuses()
-    assert (status["state"], status["message"]) == ("failed", "Ollama chat failed: boom")
-    assert status["mission_id"]
+    (state,) = h.execution_states()
+    assert (state["state"], state["message"]) == ("failed", "Ollama chat failed: boom")
+    assert state["mission_id"]
     assert h.tools.stops == 1
     (row,) = h.rows()
     assert (row["final_state"], row["steps_json"]) == ("failed", "[]")
@@ -687,7 +706,7 @@ def test_query_is_dropped_when_the_llm_is_unavailable(harness):
     h.query("land")
 
     assert h.llm.messages == []
-    assert h.statuses() == []
+    assert h.execution_states() == []
     h.node.get_logger().error.assert_any_call("LLM not available — check Ollama connection")
 
 
@@ -705,7 +724,7 @@ def test_stop_mid_mission_interrupts_the_step_stops_safely_and_logs_aborted(harn
 
     assert h.tools.calls == [("takeoff", {})]
     assert h.tools.stops == 1
-    assert (h.statuses()[-1]["state"], h.statuses()[-1]["message"]) == (
+    assert (h.execution_states()[-1]["state"], h.execution_states()[-1]["message"]) == (
         "aborted",
         "Mission aborted",
     )
@@ -741,7 +760,7 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
 
     assert not stop.is_alive()
     assert h.tools.calls == []
-    assert h.statuses()[-1]["state"] == "aborted"
+    assert h.execution_states()[-1]["state"] == "aborted"
     assert h.rows()[0]["final_state"] == "aborted"
 
 
@@ -763,4 +782,4 @@ def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):
     h.query("land")
     h.wait_until_terminal()
 
-    assert h.statuses()[-1]["state"] == "completed"
+    assert h.execution_states()[-1]["state"] == "succeeded"

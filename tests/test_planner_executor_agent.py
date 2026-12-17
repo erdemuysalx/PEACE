@@ -117,15 +117,28 @@ class Gate:
         return self.result
 
 
+class TickingClock:
+    """Stand-in for the time module whose time() moves forward by one second per call."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def time(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
 @pytest.fixture
 def make_agent(ros_stubs):
     from peace.agent import PlannerExecutorAgent
+    from peace.services.execution_state_monitor import ExecutionStateMonitor
 
     def make(llm, tools, observation=None, memory=None, max_replan_depth=2):
         return PlannerExecutorAgent(
             llm=llm,
             observation=observation or FakeObservationNode(),
             tools=tools,
+            monitor=ExecutionStateMonitor(),
             system_prompt=_SYSTEM_PROMPT,
             max_replan_depth=max_replan_depth,
             memory=memory,
@@ -140,28 +153,43 @@ def _run_in_thread(agent, query: str) -> threading.Thread:
     return thread
 
 
-def test_happy_path_completes_and_reports_executed_steps(make_agent):
+def test_happy_path_succeeds_with_a_tool_record_per_call(make_agent, monkeypatch):
+    from peace.agent import agent as agent_module
+    from peace.services import execution_state_monitor
+
+    clock = TickingClock()
+    monkeypatch.setattr(agent_module, "time", clock)
+    monkeypatch.setattr(execution_state_monitor, "time", clock)
     llm = FakeLlm(_plan(("takeoff", {"height": 5.0}), ("land", {})))
     tools = FakeTools(_succeeded("Takeoff complete"), _succeeded("Landed"))
     agent = make_agent(llm, tools)
-    assert agent.mission is None
+    assert agent.execution_state is None
 
     agent.run("take off and land")
 
-    mission = agent.mission
-    assert mission.query == "take off and land"
-    assert mission.state == "completed"
-    assert mission.message == "Mission complete"
-    assert mission.reasoning == "because"
-    assert mission.planned_steps == ["takeoff(height=5.0)", "land"]
-    assert mission.total_steps == 2
-    assert mission.replan_count == 0
-    assert [(s.tool, s.args, s.result, s.reasoning) for s in mission.executed_steps] == [
-        ("takeoff", {"height": 5.0}, "Takeoff complete", "why takeoff"),
-        ("land", {}, "Landed", "why land"),
+    state = agent.execution_state
+    assert state.query == "take off and land"
+    assert state.state == "succeeded"
+    assert state.message == "Mission complete"
+    (plan,) = state.plans
+    assert plan.reasoning == "because"
+    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"height": 5.0}), ("land", {})]
+    assert state.replan_count == 0
+    assert [
+        (r.plan_id, r.tool, r.args, r.reasoning, r.outcome, r.message) for r in state.tool_records
+    ] == [
+        (plan.plan_id, "takeoff", {"height": 5.0}, "why takeoff", "succeeded", "Takeoff complete"),
+        (plan.plan_id, "land", {}, "why land", "succeeded", "Landed"),
     ]
-    assert [s.outcome for s in mission.executed_steps] == ["succeeded", "succeeded"]
-    assert mission.ended_at >= mission.started_at > 0
+    takeoff, land = state.tool_records
+    assert (
+        state.started_at
+        < takeoff.started_at
+        < takeoff.ended_at
+        < land.started_at
+        < land.ended_at
+        < state.ended_at
+    )
     assert tools.calls == [("takeoff", {"height": 5.0}), ("land", {})]
     ((system, user),) = llm.messages
     assert system == {"role": "system", "content": _SYSTEM_PROMPT}
@@ -185,7 +213,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
 
     agent.run("fly to the car")
 
-    assert agent.mission.replan_count == 1
+    assert agent.execution_state.replan_count == 1
     # Ollama's grammar enforces schema key order; an example in another order makes the model loop.
     examples = re.findall(r"```json\n(.*?)```", prompt, re.DOTALL)
     assert len(examples) == 2
@@ -216,7 +244,7 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
     assert replan.startswith("Original query: fly to the car\n\n")
     assert "Failure reason: ERROR: Object 'car' not found" in replan
     assert "Current world context:\nPosition: (7.00m, 0.00m, 4.00m)" in replan
-    assert agent.mission.state == "completed"
+    assert agent.execution_state.state == "succeeded"
 
 
 def _memory_with_past_snapshots() -> Memory:
@@ -255,11 +283,11 @@ def test_a_failed_result_replans_whatever_its_wording(make_agent):
 
     agent.run("fly east")
 
-    mission = agent.mission
-    assert mission.state == "completed"
-    assert mission.replan_count == 1
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 1
     assert "Failure reason: Stopped 4.0m short of the waypoint\n" in llm.user_message(1)
-    assert [(s.tool, s.outcome) for s in mission.executed_steps] == [
+    assert [(s.tool, s.outcome) for s in state.tool_records] == [
         ("waypoint", "failed"),
         ("land", "succeeded"),
     ]
@@ -280,13 +308,13 @@ def test_an_aborted_result_ends_the_mission_as_aborted_without_asking_the_langua
 
     agent.run("fly forward and land")
 
-    mission = agent.mission
-    assert mission.state == "aborted"
-    assert mission.message == _BREACH
-    assert mission.replan_count == 0
+    state = agent.execution_state
+    assert state.state == "aborted"
+    assert state.message == _BREACH
+    assert state.replan_count == 0
     assert len(llm.messages) == 1
     assert tools.calls == [("forward", {"dist": 3.0})]
-    assert [(s.tool, s.outcome, s.result) for s in mission.executed_steps] == [
+    assert [(s.tool, s.outcome, s.message) for s in state.tool_records] == [
         ("forward", "aborted", _BREACH)
     ]
 
@@ -302,10 +330,10 @@ def test_an_aborted_result_after_a_replan_ends_the_mission_without_another_repla
 
     agent.run("fly to the car")
 
-    mission = agent.mission
-    assert mission.state == "aborted"
-    assert mission.message == _BREACH
-    assert mission.replan_count == 1
+    state = agent.execution_state
+    assert state.state == "aborted"
+    assert state.message == _BREACH
+    assert state.replan_count == 1
     assert len(llm.messages) == 2
 
 
@@ -316,9 +344,9 @@ def test_a_successful_result_that_mentions_failed_does_not_replan(make_agent):
 
     agent.run("arm and land")
 
-    mission = agent.mission
-    assert mission.state == "completed"
-    assert mission.replan_count == 0
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 0
     assert len(llm.messages) == 1
     assert tools.calls == [("arm", {}), ("land", {})]
 
@@ -330,12 +358,12 @@ def test_replan_depth_limit_ends_mission_as_failed(make_agent):
 
     agent.run("go to the dog")
 
-    mission = agent.mission
-    assert mission.state == "failed"
-    assert mission.message == "Approach failed"
-    assert mission.replan_count == 1
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.message == "Approach failed"
+    assert state.replan_count == 1
     assert len(llm.messages) == 2
-    assert len(mission.executed_steps) == 2
+    assert len(state.tool_records) == 2
 
 
 def test_empty_plan_fails_without_running_tools(make_agent):
@@ -345,8 +373,10 @@ def test_empty_plan_fails_without_running_tools(make_agent):
 
     agent.run("do nothing")
 
-    assert agent.mission.state == "failed"
-    assert agent.mission.message == "LLM returned empty plan"
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.message == "LLM returned empty plan"
+    assert [plan.steps for plan in state.plans] == [[]]
     assert tools.calls == []
 
 
@@ -356,9 +386,11 @@ def test_inference_error_fails_the_mission(make_agent):
 
     agent.run("plan fails")
 
-    assert agent.mission.state == "failed"
-    assert agent.mission.message == "Ollama chat failed: boom"
-    assert agent.mission.ended_at is not None
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.message == "Ollama chat failed: boom"
+    assert state.ended_at is not None
+    assert state.plans == []
 
 
 def test_tool_exception_fails_the_mission(make_agent):
@@ -367,8 +399,8 @@ def test_tool_exception_fails_the_mission(make_agent):
 
     agent.run("go up")
 
-    assert agent.mission.state == "failed"
-    assert agent.mission.message == "tool exploded"
+    assert agent.execution_state.state == "failed"
+    assert agent.execution_state.message == "tool exploded"
 
 
 @pytest.mark.parametrize(
@@ -383,21 +415,21 @@ def test_failed_replan_call_fails_the_mission_with_the_failing_steps_message(
 
     agent.run("take off and land")
 
-    mission = agent.mission
-    assert mission.state == "failed"
-    assert mission.message == "ERROR: takeoff failed"
-    assert mission.replan_count == 0
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.message == "ERROR: takeoff failed"
+    assert state.replan_count == 0
     assert len(llm.messages) == 2
     assert tools.calls == [("takeoff", {})]
 
 
-def test_replans_accumulate_steps_keep_mission_id_and_get_new_plan_ids(make_agent):
+def test_replans_accumulate_plans_and_tool_records_under_one_mission_id(make_agent):
     seen: list[tuple[str, str]] = []
 
     def record(result: ToolResult):
         def step() -> ToolResult:
-            mission = agent.mission
-            seen.append((mission.mission_id, mission.plan_id))
+            state = agent.execution_state
+            seen.append((state.mission_id, state.plans[-1].plan_id))
             return result
 
         return step
@@ -416,41 +448,69 @@ def test_replans_accumulate_steps_keep_mission_id_and_get_new_plan_ids(make_agen
 
     agent.run("find the car")
 
-    mission = agent.mission
-    assert mission.state == "completed"
-    assert mission.replan_count == 1
-    assert [s.tool for s in mission.executed_steps] == [
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 1
+    assert [s.tool for s in state.tool_records] == [
         "takeoff",
         "navigate_to_object",
         "localize_object",
         "land",
     ]
-    assert {mission_id for mission_id, _ in seen} == {mission.mission_id}
+    assert {mission_id for mission_id, _ in seen} == {state.mission_id}
     first, second = seen[0][1], seen[2][1]
     assert first != second
     assert "llm-id" not in (first, second)
-    assert [s.plan_id for s in mission.executed_steps] == [first, first, second, second]
-    assert mission.plan_id == second
-    assert mission.planned_steps == ["localize_object(label=car)", "land"]
+    assert [s.plan_id for s in state.tool_records] == [first, first, second, second]
+    assert [plan.plan_id for plan in state.plans] == [first, second]
+    assert [[s.tool for s in plan.steps] for plan in state.plans] == [
+        ["takeoff", "navigate_to_object"],
+        ["localize_object", "land"],
+    ]
 
 
-def test_mission_is_readable_from_another_thread_during_run(make_agent):
+def test_execution_state_is_readable_from_another_thread_during_run(make_agent):
+    planning = Gate(_plan(("takeoff", {"height": 5.0}), ("land", {})))
     gate = Gate(_succeeded("Takeoff complete"))
-    llm = FakeLlm(_plan(("takeoff", {"height": 5.0}), ("land", {})))
-    agent = make_agent(llm, FakeTools(gate, _succeeded("Landed")))
+    agent = make_agent(FakeLlm(planning), FakeTools(gate, _succeeded("Landed")))
 
     thread = _run_in_thread(agent, "take off and land")
+    assert planning.entered.wait(_TIMEOUT)
+    while_planning = agent.execution_state
+    planning.release.set()
     assert gate.entered.wait(_TIMEOUT)
-    mission = agent.mission
+    while_executing = agent.execution_state
+    while_executing.plans[0].steps.clear()
+    while_executing.tool_records.append(None)
     gate.release.set()
     thread.join(_TIMEOUT)
 
-    assert mission.state == "executing"
-    assert mission.message == "Step 1/2: takeoff"
-    assert mission.current_step == 1
-    assert mission.total_steps == 2
-    assert mission.ended_at is None
-    assert agent.mission.state == "completed"
+    assert (while_planning.state, while_planning.plans) == ("planning", [])
+    assert while_planning.message == "Planning mission"
+    assert while_executing.state == "executing"
+    assert while_executing.message == "Executing plan"
+    assert while_executing.ended_at is None
+    # Copies: mutating one never reaches the monitor.
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert [s.tool for s in state.plans[0].steps] == ["takeoff", "land"]
+    assert [r.tool for r in state.tool_records] == ["takeoff", "land"]
+
+
+def test_the_execution_state_is_planning_while_a_replan_is_requested(make_agent):
+    replanning = Gate(_plan(("land", {})))
+    llm = FakeLlm(_plan(("takeoff", {})), replanning)
+    agent = make_agent(llm, FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed")))
+
+    thread = _run_in_thread(agent, "take off")
+    assert replanning.entered.wait(_TIMEOUT)
+    state = agent.execution_state
+    replanning.release.set()
+    thread.join(_TIMEOUT)
+
+    assert (state.state, state.message) == ("planning", "Replanning")
+    assert [r.outcome for r in state.tool_records] == ["failed"]
+    assert agent.execution_state.state == "succeeded"
 
 
 def _cancel_during_first_step(agent, tools: FakeTools, gate: Gate, query: str) -> None:
@@ -480,12 +540,12 @@ def test_cancel_interrupts_the_running_step_and_aborts_without_further_steps_or_
 
     _cancel_during_first_step(agent, tools, gate, "take off and land")
 
-    mission = agent.mission
-    assert mission.state == "aborted"
-    assert mission.message == "Mission aborted"
+    state = agent.execution_state
+    assert state.state == "aborted"
+    assert state.message == "Mission aborted"
     assert tools.calls == [("takeoff", {})]
     assert len(llm.messages) == 1
-    assert [s.result for s in mission.executed_steps] == [step_result.message]
+    assert [s.message for s in state.tool_records] == [step_result.message]
 
 
 def test_cancel_during_the_last_step_aborts_even_when_the_step_succeeds(make_agent):
@@ -495,7 +555,7 @@ def test_cancel_during_the_last_step_aborts_even_when_the_step_succeeds(make_age
 
     _cancel_during_first_step(agent, tools, gate, "land")
 
-    assert agent.mission.state == "aborted"
+    assert agent.execution_state.state == "aborted"
 
 
 def test_a_mission_after_an_aborted_one_runs_with_the_interrupt_cleared(make_agent):
@@ -509,7 +569,7 @@ def test_a_mission_after_an_aborted_one_runs_with_the_interrupt_cleared(make_age
     agent.run("land")
 
     assert not tools.interrupted
-    assert agent.mission.state == "completed"
+    assert agent.execution_state.state == "succeeded"
 
 
 @pytest.mark.parametrize("call", ["plan", "replan"])
@@ -532,8 +592,8 @@ def test_cancel_during_a_language_model_call_aborts_without_waiting_for_it(make_
     gate.release.set()
 
     assert finished
-    assert agent.mission.state == "aborted"
-    assert agent.mission.message == "Mission aborted"
+    assert agent.execution_state.state == "aborted"
+    assert agent.execution_state.message == "Mission aborted"
     assert [name for name, _ in tools.calls] == ([] if call == "plan" else ["takeoff"])
 
 
@@ -546,7 +606,7 @@ def test_cancel_without_a_running_mission_does_nothing(make_agent):
     assert not tools.interrupted
     agent.run("land")
 
-    assert agent.mission.state == "completed"
+    assert agent.execution_state.state == "succeeded"
 
 
 def test_second_run_while_a_mission_runs_raises(make_agent):
@@ -561,5 +621,5 @@ def test_second_run_while_a_mission_runs_raises(make_agent):
     gate.release.set()
     thread.join(_TIMEOUT)
 
-    assert agent.mission.query == "land"
-    assert agent.mission.state == "completed"
+    assert agent.execution_state.query == "land"
+    assert agent.execution_state.state == "succeeded"
