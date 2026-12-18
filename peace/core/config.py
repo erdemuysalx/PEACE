@@ -48,10 +48,10 @@ class PeaceSettings(BaseSettings):
         description="Seconds between robot-state snapshots recorded into Memory",
     )
 
-    # Ollama Configuration
+    # Ollama Configuration (VLM detector)
     ollama_endpoint: str = Field(
         default="http://host.docker.internal:11434",
-        description="Ollama API endpoint URL",
+        description="Ollama API endpoint URL of the VLM detector",
     )
     ollama_api_key: str = Field(
         default="",
@@ -92,22 +92,35 @@ class PeaceSettings(BaseSettings):
         description="Inference device: 'cpu', 'cuda', or 'mps' (Apple Silicon)",
     )
 
-    # Language Node Configuration
-    language_model: str = Field(
-        default="qwen2.5:14b",
-        description="Ollama model to use for language/reasoning",
+    # Language model Configuration (OpenAI-compatible server)
+    llm_base_url: str = Field(
+        default="http://host.docker.internal:11434/v1",
+        description="Base URL of the language model's OpenAI-compatible server, including /v1",
     )
-    language_model_temperature: float = Field(
+    llm_api_key: str = Field(
+        default="",
+        description="API key for the language model's server (leave empty for keyless servers)",
+    )
+    llm_model: str = Field(
+        default="qwen2.5:14b",
+        description="Language model id, exactly as the server's /models lists it",
+    )
+    llm_temperature: float = Field(
         default=0.7,
         description="Temperature for language model (0.0-2.0, lower = more deterministic)",
     )
-    language_model_num_predict: int = Field(
+    llm_max_tokens: int = Field(
         default=2000,
-        description="Maximum number of tokens to predict for language model",
+        description="Token cap of a language model reply, sent as max_completion_tokens",
     )
-    language_model_timeout: int = Field(
+    llm_timeout: int = Field(
         default=120,
         description="Timeout for language model API calls (seconds)",
+    )
+    llm_reasoning_effort: str | None = Field(
+        default=None,
+        description="reasoning_effort sent with every language model call, passed through as is "
+        "(e.g. none, low, medium, high); unset = left out, so the model's default applies",
     )
 
     # Topic Configuration
@@ -238,13 +251,19 @@ class PeaceSettings(BaseSettings):
 
     # VALIDATORS & UTILITIES
 
-    @field_validator("ollama_endpoint")
+    @field_validator("ollama_endpoint", "llm_base_url")
     @classmethod
     def validate_endpoint(cls, v: str) -> str:
-        """Ensure endpoint starts with http:// or https://."""
+        """Ensure the URL starts with http:// or https://, and strip a trailing slash."""
         if not v.startswith(("http://", "https://")):
-            raise ValueError("Ollama endpoint must start with http:// or https://")
+            raise ValueError("URL must start with http:// or https://")
         return v.rstrip("/")
+
+    @field_validator("llm_reasoning_effort")
+    @classmethod
+    def empty_reasoning_effort_is_unset(cls, v: str | None) -> str | None:
+        """Treat an empty value (`LLM_REASONING_EFFORT=`) as unset."""
+        return v or None
 
     def validate_ollama_connection(self) -> bool:
         """Validate that Ollama is accessible."""

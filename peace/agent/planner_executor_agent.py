@@ -7,7 +7,7 @@ import threading
 from pydantic import BaseModel, Field, ValidationError
 
 from peace.agent.agent import Agent
-from peace.llm import LlmClient
+from peace.large_model import LargeModel
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
@@ -40,6 +40,20 @@ class _PlanResponse(BaseModel):
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
+def _plan_response_format() -> dict:
+    """Return the plan's standard `json_schema` response_format, with the tool call inlined."""
+    schema = _PlanResponse.model_json_schema()
+    # llama.cpp's $ref support is unverified; the tool call is the only definition.
+    schema["properties"]["steps"]["items"] = schema.pop("$defs")["ToolCall"]
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "mission_plan", "schema": schema, "strict": False},
+    }
+
+
+_PLAN_RESPONSE_FORMAT = _plan_response_format()
+
+
 class PlannerExecutorAgent(Agent):
     """Agent that has the language model write a complete plan, then executes it step by step.
 
@@ -54,7 +68,7 @@ class PlannerExecutorAgent(Agent):
 
     def __init__(
         self,
-        llm: LlmClient,
+        llm: LargeModel,
         observation: ObservationNode,
         tools: RobotTools,
         monitor: ExecutionStateMonitor,
@@ -184,7 +198,7 @@ class PlannerExecutorAgent(Agent):
         def call() -> None:
             try:
                 answer.set_result(
-                    self._llm.chat(messages=messages, format=_PlanResponse.model_json_schema())
+                    self._llm.chat(messages=messages, response_format=_PLAN_RESPONSE_FORMAT)
                 )
             except Exception as e:
                 answer.set_exception(e)

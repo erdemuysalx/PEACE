@@ -1,7 +1,7 @@
 """
 Agent node — the ROS driver that runs an Agent on mission queries.
 
-The node wires the language model client, the Observation node, the optional
+The node wires the language model, the Observation node, the optional
 Memory, the tools and the Execution state monitor into the agent, runs one
 mission at a time on a worker thread, publishes the Execution state by polling
 the monitor, and after every mission stops the robot safely and has the monitor
@@ -22,7 +22,7 @@ from std_msgs.msg import String
 
 from peace.agent import PlannerExecutorAgent
 from peace.core.config import get_settings
-from peace.llm import OllamaClient
+from peace.large_model import LargeModel, make_openai_client
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms import UAVTools
@@ -54,7 +54,7 @@ class AgentNode(Node):
     """
 
     def __init__(self, observation: ObservationNode, memory: Memory | None = None) -> None:
-        """Set up the LLM client, services, monitor, tools, agent, subscriber, publisher and timer.
+        """Set up the language model, services, monitor, tools, agent, subscriber, publisher, timer.
 
         Args:
             observation: Observation node the tools and the agent read the live state from.
@@ -78,20 +78,21 @@ class AgentNode(Node):
         self._publish_lock = threading.Lock()
         self._last_published: ExecutionState | None = None
 
-        # ── LLM client ───────────────────────────────────────────────────────
-        self.llm = OllamaClient(
-            endpoint=self.settings.ollama_endpoint,
-            model=self.settings.language_model,
-            temperature=self.settings.language_model_temperature,
-            num_predict=self.settings.language_model_num_predict,
-            timeout=self.settings.language_model_timeout,
-            api_key=self.settings.ollama_api_key,
+        # ── Language model ───────────────────────────────────────────────────
+        self.llm = LargeModel(
+            make_openai_client(
+                self.settings.llm_base_url, self.settings.llm_api_key, self.settings.llm_timeout
+            ),
+            model=self.settings.llm_model,
+            temperature=self.settings.llm_temperature,
+            max_tokens=self.settings.llm_max_tokens,
+            reasoning_effort=self.settings.llm_reasoning_effort,
         )
         if not self.llm.is_ready:
             available = ", ".join(self.llm.available_models) or "none"
             self.get_logger().error(
-                f"LLM '{self.settings.language_model}' not found at "
-                f"{self.settings.ollama_endpoint}. Available: {available}"
+                f"LLM_MODEL '{self.settings.llm_model}' not listed at LLM_BASE_URL "
+                f"{self.settings.llm_base_url}. Available: {available}"
             )
 
         # ── Services ─────────────────────────────────────────────────────────
@@ -145,7 +146,7 @@ class AgentNode(Node):
         self.create_timer(_POLL_PERIOD, self._poll_execution_state, callback_group=reentrant_cb)
 
         self.get_logger().info(
-            f"Agent Node ready | model={self.settings.language_model} | "
+            f"Agent Node ready | model={self.settings.llm_model} | "
             f"control={'enabled' if self.settings.action_enable_control else 'disabled'} | "
             f"min clearance={self.settings.action_min_clearance}m | "
             f"ceiling={self.settings.action_max_altitude}m"
@@ -180,7 +181,7 @@ class AgentNode(Node):
                 )
                 return
             if not self.llm.is_ready:
-                self.get_logger().error("LLM not available — check Ollama connection")
+                self.get_logger().error("LLM not available — check LLM_BASE_URL and LLM_MODEL")
                 return
             self._busy = True
 
@@ -212,7 +213,7 @@ class AgentNode(Node):
             with self._lock:
                 self._busy = False
         state = self.monitor.log(
-            model=self.settings.language_model,
+            model=self.settings.llm_model,
             start_robot_state=robot_state,
             end_robot_state=self.observation.get_robot_state(),
             start_scene=scene,

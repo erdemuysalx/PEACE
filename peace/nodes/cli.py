@@ -196,7 +196,7 @@ def main(args=None) -> None:
                 else:
                     cli.wait_for_completion()
         else:
-            model = get_settings().language_model
+            model = get_settings().llm_model
             _print_welcome(model)
             while True:
                 try:

@@ -4,7 +4,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 
-from peace.llm import LlmClient
+from peace.large_model import LargeModel
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
@@ -24,7 +24,7 @@ class Agent(ABC):
 
     def __init__(
         self,
-        llm: LlmClient,
+        llm: LargeModel,
         observation: ObservationNode,
         tools: RobotTools,
         monitor: ExecutionStateMonitor,
@@ -34,7 +34,7 @@ class Agent(ABC):
         """Store the collaborators.
 
         Args:
-            llm: Language model client.
+            llm: Language model.
             observation: Source of the live robot state and latest Scene.
             tools: Tool set the agent executes steps with.
             monitor: Execution state monitor the agent records each Mission in.

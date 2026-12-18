@@ -65,6 +65,68 @@ def test_rejects_removed_keys(tmp_path, line):
         _settings_from(tmp_path, [line])
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "LANGUAGE_MODEL=qwen2.5:14b",
+        "LANGUAGE_MODEL_TEMPERATURE=0.7",
+        "LANGUAGE_MODEL_NUM_PREDICT=2000",
+        "LANGUAGE_MODEL_TIMEOUT=120",
+    ],
+)
+def test_rejects_the_pre_rename_language_model_keys(tmp_path, line):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        _settings_from(tmp_path, [line])
+
+
+def test_language_model_settings_default_to_local_ollama_v1_and_qwen_at_temperature_0_7():
+    settings = PeaceSettings(_env_file=None)
+
+    assert (
+        settings.llm_base_url,
+        settings.llm_api_key,
+        settings.llm_model,
+        settings.llm_temperature,
+        settings.llm_max_tokens,
+        settings.llm_timeout,
+        settings.llm_reasoning_effort,
+    ) == ("http://host.docker.internal:11434/v1", "", "qwen2.5:14b", 0.7, 2000, 120, None)
+
+
+def test_language_model_settings_are_read_from_the_env_file(tmp_path):
+    settings = _settings_from(
+        tmp_path,
+        [
+            "LLM_BASE_URL=https://openrouter.ai/api/v1/",
+            "LLM_API_KEY=sk-test",
+            "LLM_MODEL=qwen/qwen3-8b",
+            "LLM_TEMPERATURE=0.2",
+            "LLM_MAX_TOKENS=4000",
+            "LLM_TIMEOUT=30",
+            "LLM_REASONING_EFFORT=low",
+        ],
+    )
+
+    assert (
+        settings.llm_base_url,
+        settings.llm_api_key,
+        settings.llm_model,
+        settings.llm_temperature,
+        settings.llm_max_tokens,
+        settings.llm_timeout,
+        settings.llm_reasoning_effort,
+    ) == ("https://openrouter.ai/api/v1", "sk-test", "qwen/qwen3-8b", 0.2, 4000, 30, "low")
+
+
+def test_an_empty_reasoning_effort_is_unset(tmp_path):
+    assert _settings_from(tmp_path, ["LLM_REASONING_EFFORT="]).llm_reasoning_effort is None
+
+
+def test_rejects_a_language_model_base_url_without_http_scheme(tmp_path):
+    with pytest.raises(ValidationError, match="must start with http:// or https://"):
+        _settings_from(tmp_path, ["LLM_BASE_URL=localhost:11434/v1"])
+
+
 def test_min_clearance_defaults_to_half_a_metre_and_is_read_from_the_env_file(tmp_path):
     assert PeaceSettings(_env_file=None).action_min_clearance == 0.5
     assert _settings_from(tmp_path, ["ACTION_MIN_CLEARANCE=1.5"]).action_min_clearance == 1.5
