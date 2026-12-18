@@ -2,8 +2,6 @@
 Configuration settings for PEACE using pydantic-settings.
 """
 
-import requests
-
 from functools import lru_cache
 from typing import Literal
 
@@ -48,38 +46,43 @@ class PeaceSettings(BaseSettings):
         description="Seconds between robot-state snapshots recorded into Memory",
     )
 
-    # Ollama Configuration (VLM detector)
-    ollama_endpoint: str = Field(
-        default="http://host.docker.internal:11434",
-        description="Ollama API endpoint URL of the VLM detector",
-    )
-    ollama_api_key: str = Field(
-        default="",
-        description="API key for Ollama cloud (leave empty for local instances)",
-    )
-
     # Detector
     detector: Literal["yolo", "vlm"] = Field(
         default="vlm",
-        description="Detector: 'yolo' (Ultralytics) or 'vlm' (vision-language model on Ollama)",
+        description="Detector: 'yolo' (Ultralytics) or 'vlm' (vision-language model)",
     )
 
-    # VLM detector Configuration
+    # VLM detector Configuration (OpenAI-compatible server)
+    vlm_base_url: str = Field(
+        default="http://host.docker.internal:11434/v1",
+        description="Base URL of the VLM's OpenAI-compatible server, including /v1",
+    )
+    vlm_api_key: str = Field(
+        default="",
+        description="API key for the VLM's server (leave empty for keyless servers)",
+    )
     vlm_model: str = Field(
         default="llava:13b",
-        description="Ollama vision-language model used by the VLM detector",
+        description="Vision-language model id of the VLM detector, exactly as the server's "
+        "/models lists it",
     )
     vlm_temperature: float = Field(
         default=0.1,
         description="Temperature for the VLM (0.0-2.0, lower = more deterministic)",
     )
-    vlm_num_predict: int = Field(
+    vlm_max_tokens: int = Field(
         default=800,
-        description="Maximum number of tokens to predict for the VLM",
+        description="Token cap of a VLM reply, sent as max_completion_tokens",
     )
     vlm_timeout: int = Field(
         default=120,
         description="Timeout for VLM API calls (seconds)",
+    )
+    vlm_reasoning_effort: str | None = Field(
+        default="none",
+        description="reasoning_effort sent with every VLM call, passed through as is; the "
+        "default none keeps a thinking VLM from spending its token cap on reasoning; "
+        "empty = left out, so the model's default applies",
     )
 
     # YOLO detector Configuration
@@ -251,7 +254,7 @@ class PeaceSettings(BaseSettings):
 
     # VALIDATORS & UTILITIES
 
-    @field_validator("ollama_endpoint", "llm_base_url")
+    @field_validator("llm_base_url", "vlm_base_url")
     @classmethod
     def validate_endpoint(cls, v: str) -> str:
         """Ensure the URL starts with http:// or https://, and strip a trailing slash."""
@@ -259,19 +262,11 @@ class PeaceSettings(BaseSettings):
             raise ValueError("URL must start with http:// or https://")
         return v.rstrip("/")
 
-    @field_validator("llm_reasoning_effort")
+    @field_validator("llm_reasoning_effort", "vlm_reasoning_effort")
     @classmethod
     def empty_reasoning_effort_is_unset(cls, v: str | None) -> str | None:
-        """Treat an empty value (`LLM_REASONING_EFFORT=`) as unset."""
+        """Treat an empty value (e.g. `VLM_REASONING_EFFORT=`) as unset."""
         return v or None
-
-    def validate_ollama_connection(self) -> bool:
-        """Validate that Ollama is accessible."""
-        try:
-            response = requests.get(f"{self.ollama_endpoint}/api/tags", timeout=5)
-            return response.status_code == 200
-        except Exception:
-            return False
 
 
 @lru_cache(maxsize=None)

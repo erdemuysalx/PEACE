@@ -6,36 +6,9 @@ import pytest
 
 from peace.exceptions import InferenceError
 from peace.large_model import LargeModel, make_openai_client
+from tests.fake_openai import FakeOpenAI
 
 _MESSAGES = [{"role": "user", "content": "hi"}]
-
-
-class FakeOpenAI:
-    """Stand-in for openai.OpenAI: `models.list()` lists ids, `chat.completions.create` replies."""
-
-    def __init__(
-        self,
-        ids: list[str] | Exception | None = None,
-        content: str | Exception | None = "hello",
-    ) -> None:
-        self.ids = ["qwen3:8b"] if ids is None else ids
-        self.content = content
-        self.requests: list[dict] = []
-        self.models = SimpleNamespace(list=self._list)
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-
-    def _list(self):
-        if isinstance(self.ids, Exception):
-            raise self.ids
-        return SimpleNamespace(data=[SimpleNamespace(id=i) for i in self.ids])
-
-    def _create(self, **kwargs):
-        self.requests.append(kwargs)
-        if isinstance(self.content, Exception):
-            raise self.content
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))]
-        )
 
 
 def _model(client: FakeOpenAI, reasoning_effort: str | None = None) -> LargeModel:

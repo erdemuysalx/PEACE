@@ -6,7 +6,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 
 - Natural language mission planning with a language model on any OpenAI-compatible server (vLLM, Ollama local or cloud, OpenRouter, llama.cpp, Llama.app)
 - Deterministic planner-executor pattern: LLM plans once, `UAVTools` executes without re-inference
-- Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model on Ollama)
+- Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model) on any OpenAI-compatible server, independent of the language model's server
 - 3D depth projection of detected objects from 2D bounding boxes
 - Replanning after a failed step or a failed plan, where the LLM can revise the plan or abort the mission (configurable max depth)
 - Observation node: thread-safe live robot state and latest Scene
@@ -18,7 +18,7 @@ A multi-modal AI agent that integrates robotics platforms with LLM-based mission
 ## Prerequisites
 
 1. **Docker** and **Docker Compose**
-2. **An OpenAI-compatible inference server** for the language model, reachable from inside the container: vLLM, Ollama (local or cloud), OpenRouter, llama.cpp `llama-server` or Llama.app. The VLM detector still needs **Ollama** (local or cloud).
+2. **An OpenAI-compatible inference server** for the language model and, with `DETECTOR=vlm`, for the VLM, reachable from inside the container: vLLM, Ollama (local or cloud), OpenRouter, llama.cpp `llama-server` or Llama.app. The two models can be on different servers.
 3. **YOLO model** — a COCO-pretrained Ultralytics model such as `yolov8n.pt` (auto-downloaded), or a local `.pt` file whose class names are all COCO-80 names (other models are rejected at startup)
 
 For native (non-Docker) usage:
@@ -95,16 +95,20 @@ LLM_MAX_TOKENS=2000                      # sent as max_completion_tokens
 LLM_TIMEOUT=120                          # seconds
 #LLM_REASONING_EFFORT=low                # e.g. none | low | medium | high (unset = model default)
 
-# Ollama (VLM detector)
-OLLAMA_ENDPOINT=http://host.docker.internal:11434
-OLLAMA_API_KEY=                          # leave empty for local Ollama
-VLM_MODEL=llava:13b
-
 # Detector
 DETECTOR=yolo                            # yolo | vlm
 DETECTOR_CONFIDENCE_THRESHOLD=0.5        # 0.0–1.0, applied to every detector
 YOLO_MODEL=yolov8n.pt                    # name (auto-download) or path to .pt file
 YOLO_DEVICE=cpu                          # cpu | cuda | mps
+
+# VLM detector (DETECTOR=vlm): any OpenAI-compatible server, set apart from the LLM_* one
+VLM_BASE_URL=http://host.docker.internal:11434/v1   # include /v1
+VLM_API_KEY=                             # leave empty for keyless servers
+VLM_MODEL=llava:13b                      # an id the server's /models lists, exactly
+VLM_TEMPERATURE=0.1
+VLM_MAX_TOKENS=800                       # sent as max_completion_tokens
+VLM_TIMEOUT=120                          # seconds
+VLM_REASONING_EFFORT=none                # none keeps a thinking VLM from spending its token cap
 
 # Flight control
 ACTION_ENABLE_CONTROL=false              # set to true to allow MAVROS commands
@@ -131,9 +135,9 @@ DEBUG_SAVE_IMAGES=false
 DEBUG_OUTPUT_DIR=./debug_images
 ```
 
-`LLM_BASE_URL` for each supported server, as seen from inside the container:
+`LLM_BASE_URL` and `VLM_BASE_URL` for each supported server, as seen from inside the container:
 
-| Server | `LLM_BASE_URL` | `LLM_API_KEY` |
+| Server | `LLM_BASE_URL` / `VLM_BASE_URL` | `LLM_API_KEY` / `VLM_API_KEY` |
 |---|---|---|
 | Ollama (local) | `http://host.docker.internal:11434/v1` | empty |
 | Ollama (cloud) | `https://ollama.com/v1` | Ollama API key |
@@ -142,7 +146,7 @@ DEBUG_OUTPUT_DIR=./debug_images
 | Llama.app | `http://host.docker.internal:9931/v1` | empty |
 | OpenRouter | `https://openrouter.ai/api/v1` | OpenRouter API key |
 
-The Agent node checks at startup that the server's `/models` lists `LLM_MODEL` exactly, and logs the ids it offers if not. llama.cpp lists the model file path unless `llama-server` is started with `--alias`. The plan is requested with its JSON schema as `response_format`. vLLM, llama.cpp, Llama.app and local Ollama enforce it, while Ollama cloud doesn't and OpenRouter depends on the upstream provider. There a reply that doesn't parse counts as a failed plan and goes back to the language model for a replan. Ollama's context size can't be set per request on `/v1`; set it in a Modelfile.
+At startup the Agent node checks that the server's `/models` lists `LLM_MODEL` exactly, and the Perception node does the same for `VLM_MODEL`; each logs the ids the server offers if not. llama.cpp lists the model file path unless `llama-server` is started with `--alias`. The plan and the VLM's Objects are requested with their JSON schema as `response_format`. vLLM, llama.cpp, Llama.app and local Ollama enforce it, while Ollama cloud doesn't and OpenRouter depends on the upstream provider. There a plan reply that doesn't parse counts as a failed plan and goes back to the language model for a replan, and a VLM reply that doesn't parse yields no Objects for that frame. Ollama's context size can't be set per request on `/v1`; set it in a Modelfile.
 
 ## Usage
 
