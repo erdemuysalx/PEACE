@@ -66,7 +66,7 @@ class _FakeLlm:
         self.responses: list = []
         self.messages: list[list[dict]] = []
 
-    def chat(self, messages: list[dict], *, format=None, num_predict_override=None) -> str:
+    def chat(self, messages: list[dict], *, response_format=None) -> str:
         self.messages.append(messages)
         response = self.responses.pop(0)
         if callable(response):
@@ -176,7 +176,7 @@ class _Harness:
         self.clock = _FakeClock(100.0)
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
         monkeypatch.setattr(agent_node, "get_settings", lambda: self.settings)
-        monkeypatch.setattr(agent_node, "OllamaClient", lambda **_: self.llm)
+        monkeypatch.setattr(agent_node, "LargeModel", lambda *_, **__: self.llm)
         monkeypatch.setattr(agent_node, "UAVTools", _FakeTools)
         monkeypatch.setattr(observation, "time", self.clock)
         monkeypatch.setattr(agent_module, "time", self.clock)
@@ -262,7 +262,7 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     settings = PeaceSettings(_env_file=None, log_enable=False)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
-    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
     observation_node = observation.ObservationNode()
 
     node = agent_node.AgentNode(observation_node)
@@ -274,6 +274,68 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     assert node.agent._monitor is node.monitor
 
 
+@pytest.mark.parametrize(("api_key", "sent_key"), [("sk-test", "sk-test"), ("", "EMPTY")])
+def test_agent_node_reaches_the_language_model_on_the_llm_settings(
+    ros_stubs, monkeypatch, api_key, sent_key
+):
+    from peace.nodes import agent as agent_node
+    from peace.nodes import observation
+
+    settings = PeaceSettings(
+        _env_file=None,
+        log_enable=False,
+        llm_base_url="http://vllm:8000/v1",
+        llm_api_key=api_key,
+        llm_model="Qwen/Qwen3-8B",
+        llm_temperature=0.2,
+        llm_max_tokens=3000,
+        llm_timeout=45,
+        llm_reasoning_effort="low",
+    )
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    large_model = MagicMock(name="LargeModel")
+    monkeypatch.setattr(agent_node, "LargeModel", large_model)
+
+    node = agent_node.AgentNode(observation.ObservationNode())
+
+    ((client,), kwargs) = large_model.call_args
+    assert (str(client.base_url), client.api_key, client.timeout) == (
+        "http://vllm:8000/v1/",
+        sent_key,
+        45,
+    )
+    assert kwargs == {
+        "model": "Qwen/Qwen3-8B",
+        "temperature": 0.2,
+        "max_tokens": 3000,
+        "reasoning_effort": "low",
+    }
+    assert node.agent._llm is large_model.return_value
+
+
+def test_a_model_the_server_does_not_list_is_logged_with_the_available_ids(ros_stubs, monkeypatch):
+    from peace.nodes import agent as agent_node
+    from peace.nodes import observation
+
+    settings = PeaceSettings(
+        _env_file=None, log_enable=False, llm_base_url="http://vllm:8000/v1", llm_model="qwen3:8"
+    )
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    llm = _FakeLlm()
+    llm.is_ready = False
+    llm.available_models = ["qwen3:8b", "llama3.2"]
+    monkeypatch.setattr(agent_node, "LargeModel", lambda *_, **__: llm)
+
+    node = agent_node.AgentNode(observation.ObservationNode())
+
+    node.get_logger().error.assert_any_call(
+        "LLM_MODEL 'qwen3:8' not listed at LLM_BASE_URL http://vllm:8000/v1. "
+        "Available: qwen3:8b, llama3.2"
+    )
+
+
 def test_main_spins_agent_and_observation_nodes_in_one_single_threaded_executor(
     ros_stubs, monkeypatch
 ):
@@ -283,7 +345,7 @@ def test_main_spins_agent_and_observation_nodes_in_one_single_threaded_executor(
     settings = PeaceSettings(_env_file=None, log_enable=False)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
-    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
     executor_cls = ros_stubs["rclpy.executors"].SingleThreadedExecutor
 
     agent_node.main()
@@ -305,7 +367,7 @@ def test_main_wires_one_shared_memory_or_none_into_both_nodes(
     settings = PeaceSettings(_env_file=None, log_enable=False, memory_enable=memory_enable)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
-    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
     executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
 
     agent_node.main()
@@ -325,7 +387,7 @@ def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
     settings = PeaceSettings(_env_file=None, log_enable=False)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
-    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
     calls: list[str] = []
     monkeypatch.setattr(agent_node.AgentNode, "stop", lambda self: calls.append("stop"))
     executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
@@ -349,7 +411,7 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
     settings = PeaceSettings(_env_file=None, log_enable=False)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
-    monkeypatch.setattr(agent_node, "OllamaClient", MagicMock(name="OllamaClient"))
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
     options = ros_stubs["rclpy.signals"].SignalHandlerOptions
 
     agent_node.main()
@@ -557,7 +619,7 @@ def test_relative_times_round_to_whole_seconds():
 
 
 def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_line(harness):
-    h = harness(language_model="test-model", agent_max_replan_depth=2)
+    h = harness(llm_model="test-model", agent_max_replan_depth=2)
     planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
     replanning = _Gate(
         _plan(("localize_object", {"label": "car"}), ("land", {}), reasoning="again")
@@ -737,17 +799,17 @@ def test_queries_and_execution_states_use_the_configured_topics(harness):
 
 def test_failure_before_planning_publishes_failed_and_stops_safely(harness):
     h = harness()
-    h.llm.responses = [InferenceError("Ollama chat failed: boom")]
+    h.llm.responses = [InferenceError("Chat completion failed: boom")]
 
     h.query("plan fails")
     h.wait_until_terminal()
 
     (state,) = h.execution_states()
-    assert (state["state"], state["message"]) == ("failed", "Ollama chat failed: boom")
+    assert (state["state"], state["message"]) == ("failed", "Chat completion failed: boom")
     assert state["mission_id"]
     assert h.tools.stops == 1
     (logged,) = h.mission_log()
-    assert (logged.state, logged.message) == ("failed", "Ollama chat failed: boom")
+    assert (logged.state, logged.message) == ("failed", "Chat completion failed: boom")
     assert logged.tool_records == []
 
 
@@ -779,7 +841,9 @@ def test_query_is_dropped_when_the_llm_is_unavailable(harness):
 
     assert h.llm.messages == []
     assert h.execution_states() == []
-    h.node.get_logger().error.assert_any_call("LLM not available — check Ollama connection")
+    h.node.get_logger().error.assert_any_call(
+        "LLM not available — check LLM_BASE_URL and LLM_MODEL"
+    )
 
 
 def test_stop_mid_mission_interrupts_the_step_stops_safely_and_logs_aborted(harness):

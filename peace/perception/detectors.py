@@ -6,10 +6,10 @@ from typing import Annotated, Any, Protocol, runtime_checkable
 
 import cv2
 import numpy as np
-from ollama import Client
 from pydantic import BaseModel, Field, ValidationError
 
 from peace.exceptions import InferenceError
+from peace.large_model import LargeModel
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import Object
 
@@ -188,8 +188,8 @@ class _VlmResponse(BaseModel):
     objects: list[_VlmObject]
 
 
-# Items inlined rather than referenced via $defs, as Ollama's grammar conversion expects.
-VLM_RESPONSE_FORMAT: dict[str, Any] = {
+# Items inlined rather than referenced via $defs: `$ref` support varies across servers.
+_VLM_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "objects": {"type": "array", "items": _VlmObject.model_json_schema()},
@@ -197,50 +197,33 @@ VLM_RESPONSE_FORMAT: dict[str, Any] = {
     "required": ["objects"],
 }
 
+VLM_RESPONSE_FORMAT: dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {"name": "objects", "schema": _VLM_RESPONSE_SCHEMA, "strict": False},
+}
+
 
 class VlmDetector:
-    """Vision-language model detector using Ollama structured output.
+    """Vision-language model detector using structured output on an OpenAI-compatible server.
 
     The model reports vocabulary labels and boxes on a 0-1000 normalised scale; Objects
     are converted to the shared contract (pixel boxes in the input frame) before returning.
     """
 
-    def __init__(
-        self,
-        client: Client,
-        model: str,
-        system_prompt: str,
-        temperature: float = 0.1,
-        num_predict: int = 800,
-    ) -> None:
-        """Store the Ollama client and model config, and probe model availability.
+    def __init__(self, large_model: LargeModel, system_prompt: str) -> None:
+        """Store the VLM and the prompt sent with each frame.
 
         Args:
-            client: Ollama client, configured with endpoint, auth and timeout.
-            model: Name of the vision model on the Ollama server.
+            large_model: The VLM, reached on its inference server.
             system_prompt: Prompt sent with each frame.
-            temperature: Sampling temperature.
-            num_predict: Maximum number of tokens to generate.
         """
-        self._client = client
-        self._model = model
+        self._large_model = large_model
         self._system_prompt = system_prompt
-        self._temperature = temperature
-        self._num_predict = num_predict
-        self._available = self._check_availability()
-
-    def _check_availability(self) -> bool:
-        """Return True if the configured vision model is available on the Ollama server."""
-        try:
-            names = [m.model for m in self._client.list().models]
-            return any(self._model in name for name in names)
-        except Exception:
-            return False
 
     @property
     def is_ready(self) -> bool:
-        """Return True if the VLM was found on the Ollama server at startup."""
-        return self._available
+        """Return True if the server listed the VLM at startup."""
+        return self._large_model.is_ready
 
     @property
     def error_message(self) -> str | None:
@@ -259,38 +242,32 @@ class VlmDetector:
             vocabulary are dropped with a warning. Empty if the model is not ready.
 
         Raises:
-            InferenceError: If the Ollama call fails or the response is not valid JSON
-                matching the response schema.
+            InferenceError: If the call fails or the response is not valid JSON matching the
+                response schema.
         """
         if not self.is_ready:
             return []
 
         _, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
         image_b64 = base64.b64encode(buf.tobytes()).decode("utf-8")
+        content = self._large_model.chat(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": self._system_prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
+                        },
+                    ],
+                }
+            ],
+            response_format=VLM_RESPONSE_FORMAT,
+        )
 
         try:
-            response = self._client.chat(
-                model=self._model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": self._system_prompt,
-                        "images": [image_b64],
-                    }
-                ],
-                format=VLM_RESPONSE_FORMAT,
-                # Thinking tokens count against num_predict and can leave the JSON empty or cut.
-                think=False,
-                options={
-                    "temperature": self._temperature,
-                    "num_predict": self._num_predict,
-                },
-            )
-        except Exception as e:
-            raise InferenceError(f"VLM chat failed: {e}") from e
-
-        try:
-            parsed = _VlmResponse.model_validate_json(response.message.content)
+            parsed = _VlmResponse.model_validate_json(content)
         except ValidationError as e:
             raise InferenceError(f"VLM returned unparseable output: {e}") from e
 

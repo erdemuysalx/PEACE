@@ -49,11 +49,11 @@ class FakeLlm:
     def __init__(self, *responses) -> None:
         self.responses = list(responses)
         self.messages: list[list[dict]] = []
-        self.formats: list = []
+        self.response_formats: list = []
 
-    def chat(self, messages: list[dict], *, format=None, num_predict_override=None) -> str:
+    def chat(self, messages: list[dict], *, response_format=None) -> str:
         self.messages.append(messages)
-        self.formats.append(format)
+        self.response_formats.append(response_format)
         response = self.responses.pop(0)
         if callable(response):
             response = response()
@@ -217,13 +217,33 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
     agent.run("fly to the car")
 
     assert agent.execution_state.replan_count == 1
-    # Ollama's grammar enforces schema key order; an example in another order makes the model loop.
+    # A grammar-enforcing server keeps the schema's key order; an example in another order
+    # makes the model loop.
     examples = re.findall(r"```json\n(.*?)```", prompt, re.DOTALL)
     assert len(examples) == 2
     for example in examples:
         keys = re.findall(r'^  "(\w+)":', example, re.MULTILINE)
-        for plan_format in llm.formats:
-            assert list(plan_format["properties"]) == keys
+        for plan_format in llm.response_formats:
+            assert list(plan_format["json_schema"]["schema"]["properties"]) == keys
+
+
+def test_plan_is_requested_with_an_inlined_non_strict_json_schema_keeping_tool_args(make_agent):
+    llm = FakeLlm(_plan(("land", {})))
+    agent = make_agent(llm, FakeTools(_succeeded("Landed")))
+
+    agent.run("land")
+
+    (response_format,) = llm.response_formats
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is False
+    schema = response_format["json_schema"]["schema"]
+    # llama.cpp's $ref support is unverified, so the schema carries no references.
+    assert "$defs" not in json.dumps(schema)
+    assert "$ref" not in json.dumps(schema)
+    tool_call = schema["properties"]["steps"]["items"]
+    assert list(tool_call["properties"]) == ["tool", "args", "reasoning"]
+    # llama.cpp and vLLM default a free-form object to no keys at all.
+    assert tool_call["properties"]["args"]["additionalProperties"] is True
 
 
 def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
@@ -370,14 +390,14 @@ def test_replan_depth_limit_ends_mission_as_failed(make_agent):
 
 
 def test_inference_error_fails_the_mission(make_agent):
-    llm = FakeLlm(InferenceError("Ollama chat failed: boom"))
+    llm = FakeLlm(InferenceError("Chat completion failed: boom"))
     agent = make_agent(llm, FakeTools())
 
     agent.run("plan fails")
 
     state = agent.execution_state
     assert state.state == "failed"
-    assert state.message == "Ollama chat failed: boom"
+    assert state.message == "Chat completion failed: boom"
     assert state.ended_at is not None
     assert state.plans == []
 
@@ -393,7 +413,9 @@ def test_tool_exception_fails_the_mission(make_agent):
 
 
 def test_inference_error_in_a_replan_fails_the_mission_without_another_call(make_agent):
-    llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), InferenceError("Ollama chat failed: boom"))
+    llm = FakeLlm(
+        _plan(("takeoff", {}), ("land", {})), InferenceError("Chat completion failed: boom")
+    )
     tools = FakeTools(_failed("ERROR: takeoff failed"))
     agent = make_agent(llm, tools)
 
@@ -401,7 +423,7 @@ def test_inference_error_in_a_replan_fails_the_mission_without_another_call(make
 
     state = agent.execution_state
     assert state.state == "failed"
-    assert state.message == "Ollama chat failed: boom"
+    assert state.message == "Chat completion failed: boom"
     assert state.replan_count == 1
     assert len(llm.messages) == 2
     assert len(state.plans) == 1

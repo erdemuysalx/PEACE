@@ -5,23 +5,27 @@ external boundary (model library or client) is faked to emit given raw candidate
 coordinates of the frame; adding a detector means adding one factory.
 """
 
+import base64
 import json
 import logging
 import sys
 import types
 from collections.abc import Callable
 
+import cv2
 import numpy as np
 import pytest
 from pydantic import BaseModel
 
 from peace.exceptions import InferenceError
+from peace.large_model import LargeModel
 from peace.perception.depth_projection import CameraIntrinsics, DepthProjectionService
 from peace.perception.detectors import Detector, VlmDetector, YoloDetector
 from peace.perception.pipeline import PerceptionPipeline
 from peace.perception.vocabulary import LABEL_VOCABULARY
 from peace.schemas import Scene
 from peace.system_prompts import get_vlm_detector_prompt
+from tests.fake_openai import FakeOpenAI
 from tests.synthetic_scene import CAPTURE_TIME, FOCAL, HEIGHT, POSE, WIDTH, frames
 
 THRESHOLD = 0.5
@@ -105,27 +109,9 @@ def _yolo_detector(
     return YoloDetector(model_path="fake.pt", confidence_threshold=THRESHOLD)
 
 
-# ── VLM boundary fake: an Ollama client ──────────────────────────────────────────────────
+# ── VLM boundary fake: an `openai` client under a LargeModel ────────────────────────────
 
 VLM_MODEL = "gemma4:latest"
-
-
-class FakeOllamaClient:
-    """Stand-in for ollama.Client: `list` reports the model, `chat` returns canned content."""
-
-    def __init__(self, content: str, error: Exception | None = None) -> None:
-        self._content = content
-        self._error = error
-        self.chat_kwargs: list[dict] = []
-
-    def list(self) -> types.SimpleNamespace:
-        return types.SimpleNamespace(models=[types.SimpleNamespace(model=VLM_MODEL)])
-
-    def chat(self, **kwargs) -> types.SimpleNamespace:
-        self.chat_kwargs.append(kwargs)
-        if self._error is not None:
-            raise self._error
-        return types.SimpleNamespace(message=types.SimpleNamespace(content=self._content))
 
 
 def vlm_content(raw: list[RawObject], width: int = WIDTH, height: int = HEIGHT) -> str:
@@ -142,14 +128,20 @@ def vlm_content(raw: list[RawObject], width: int = WIDTH, height: int = HEIGHT) 
     return json.dumps({"objects": objects})
 
 
-def make_vlm(client: FakeOllamaClient) -> VlmDetector:
-    return VlmDetector(client=client, model="gemma4", system_prompt="detect")
+def fake_openai(content: str | Exception, ids: list[str] | Exception | None = None) -> FakeOpenAI:
+    """A fake `openai` client listing the VLM and replying with `content` (or raising it)."""
+    return FakeOpenAI(ids=[VLM_MODEL] if ids is None else ids, content=content)
+
+
+def make_vlm(client: FakeOpenAI) -> VlmDetector:
+    large_model = LargeModel(client, model=VLM_MODEL, temperature=0.1, max_tokens=800)
+    return VlmDetector(large_model, system_prompt="detect")
 
 
 def _vlm_detector(
     monkeypatch: pytest.MonkeyPatch, raw: list[RawObject], error: Exception | None
 ) -> Detector:
-    return make_vlm(FakeOllamaClient(vlm_content(raw), error))
+    return make_vlm(fake_openai(vlm_content(raw) if error is None else error))
 
 
 # ── Contract tests, parametrised over detectors ───────────────────────────────────────────
@@ -294,18 +286,50 @@ _LEGACY_VLM_LABELS = ("human", "vehicle", "building", "tower", "signage", "doorw
 
 
 def _vlm_scene(objects: list[dict], width: int = WIDTH, height: int = HEIGHT) -> Scene:
-    detector = make_vlm(FakeOllamaClient(json.dumps({"objects": objects})))
+    detector = make_vlm(fake_openai(json.dumps({"objects": objects})))
     color = np.zeros((height, width, 3), dtype=np.uint8)
     depth = np.full((height, width), 10.0, dtype=np.float32)
     return _describe(detector, color, depth)
 
 
-def test_vlm_format_constrains_labels_and_normalised_integer_boxes():
-    client = FakeOllamaClient(vlm_content([]))
+def test_vlm_sends_one_user_message_with_the_prompt_and_the_frame_as_a_jpeg_data_url():
+    client = fake_openai(vlm_content([]))
+    image = frames()[0]
+
+    make_vlm(client).detect(image)
+
+    (request,) = client.requests
+    assert set(request) == {
+        "model",
+        "messages",
+        "temperature",
+        "max_completion_tokens",
+        "response_format",
+    }
+    (message,) = request["messages"]
+    assert message["role"] == "user"
+    text, image_part = message["content"]
+    assert text == {"type": "text", "text": "detect"}
+    assert image_part["type"] == "image_url"
+    url = image_part["image_url"]["url"]
+    prefix = "data:image/jpeg;base64,"
+    assert url.startswith(prefix)
+    decoded = cv2.imdecode(np.frombuffer(base64.b64decode(url[len(prefix) :]), np.uint8), 1)
+    assert decoded.shape == image.shape
+
+
+def test_vlm_requests_the_objects_schema_as_a_non_strict_json_schema_response_format():
+    client = fake_openai(vlm_content([]))
 
     make_vlm(client).detect(frames()[0])
 
-    items = client.chat_kwargs[0]["format"]["properties"]["objects"]["items"]
+    response_format = client.requests[0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["strict"] is False
+    schema = response_format["json_schema"]["schema"]
+    assert "$defs" not in json.dumps(schema) and "$ref" not in json.dumps(schema)
+    assert schema["required"] == ["objects"]
+    items = schema["properties"]["objects"]["items"]
     assert items["properties"]["label"]["enum"] == list(LABEL_VOCABULARY)
     bbox = items["properties"]["bbox"]
     assert bbox["minItems"] == bbox["maxItems"] == 4
@@ -315,12 +339,24 @@ def test_vlm_format_constrains_labels_and_normalised_integer_boxes():
     assert "id" not in items["properties"]
 
 
-def test_vlm_disables_thinking_so_reasoning_cannot_consume_the_token_budget():
-    client = FakeOllamaClient(vlm_content([]))
+def test_vlm_failed_call_raises_inference_error():
+    detector = make_vlm(fake_openai(ConnectionError("connection refused")))
 
-    make_vlm(client).detect(frames()[0])
+    with pytest.raises(InferenceError, match="Chat completion failed: connection refused"):
+        detector.detect(frames()[0])
 
-    assert client.chat_kwargs[0]["think"] is False
+
+@pytest.mark.parametrize(
+    ("ids", "ready"), [([VLM_MODEL], True), (["gemma4"], False), (ConnectionError("down"), False)]
+)
+def test_vlm_is_ready_follows_its_large_model(ids, ready):
+    client = fake_openai(vlm_content(CONTRACT_SCENE), ids=ids)
+
+    detector = make_vlm(client)
+
+    assert detector.is_ready is ready
+    assert (detector.detect(frames()[0]) != []) is ready
+    assert len(client.requests) == (1 if ready else 0)
 
 
 def test_vlm_out_of_vocabulary_label_drops_only_that_object(caplog):
@@ -360,10 +396,11 @@ def test_vlm_padded_mixed_case_label_is_normalised():
         '{"objects": [{"label": "car", "bbox": [1, 2, 3, 4], "confidence": 1.5}]}',
         '{"objects": [{"label": "car", "bbox": [1, 2, 3, 4]}]}',
         '{"detections": []}',
+        "",
     ],
 )
 def test_vlm_malformed_or_schema_violating_response_raises_inference_error(content):
-    detector = make_vlm(FakeOllamaClient(content))
+    detector = make_vlm(fake_openai(content))
 
     with pytest.raises(InferenceError):
         _describe(detector, *frames())

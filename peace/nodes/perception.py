@@ -17,7 +17,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
 from peace.core.config import get_settings
-from peace.llm import make_ollama_client
+from peace.large_model import LargeModel, make_openai_client
 from peace.perception.depth_projection import (
     CameraIntrinsics,
     DepthProjectionService,
@@ -187,23 +187,21 @@ class PerceptionNode(Node):
                 self.get_logger().error(f"YOLO init failed: {det.error_message}")
             return det
         else:
-            client = make_ollama_client(
-                self.settings.ollama_endpoint,
-                self.settings.ollama_api_key,
-                self.settings.vlm_timeout,
-            )
-            det = VlmDetector(
-                client=client,
+            large_model = LargeModel(
+                make_openai_client(
+                    self.settings.vlm_base_url, self.settings.vlm_api_key, self.settings.vlm_timeout
+                ),
                 model=self.settings.vlm_model,
-                system_prompt=get_vlm_detector_prompt(),
                 temperature=self.settings.vlm_temperature,
-                num_predict=self.settings.vlm_num_predict,
+                max_tokens=self.settings.vlm_max_tokens,
+                reasoning_effort=self.settings.vlm_reasoning_effort,
             )
+            det = VlmDetector(large_model=large_model, system_prompt=get_vlm_detector_prompt())
             if not det.is_ready:
+                available = ", ".join(large_model.available_models) or "none"
                 self.get_logger().error(
-                    f"VLM '{self.settings.vlm_model}' not available at "
-                    f"{self.settings.ollama_endpoint}. "
-                    f"Run: ollama pull {self.settings.vlm_model}"
+                    f"VLM_MODEL '{self.settings.vlm_model}' not listed at VLM_BASE_URL "
+                    f"{self.settings.vlm_base_url}. Available: {available}"
                 )
             return det
 

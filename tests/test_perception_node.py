@@ -2,6 +2,7 @@
 
 import math
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -327,6 +328,7 @@ def test_builds_and_logs_the_configured_detector(ros_stubs, monkeypatch, detecto
     for attr in ("YoloDetector", "VlmDetector"):
         built[attr] = type(attr, (_RecordingDetector,), {})
         monkeypatch.setattr(perception, attr, built[attr])
+    monkeypatch.setattr(perception, "LargeModel", MagicMock(name="LargeModel"))
     settings = PeaceSettings(_env_file=None, detector=detector)
     monkeypatch.setattr(perception, "get_settings", lambda: settings)
 
@@ -349,22 +351,62 @@ def test_yolo_native_threshold_is_the_configured_confidence_threshold(ros_stubs,
     assert node._detector.kwargs["confidence_threshold"] == 0.3
 
 
-@pytest.mark.parametrize(
-    ("api_key", "headers"), [("", {}), ("secret", {"Authorization": "Bearer secret"})]
-)
-def test_vlm_client_uses_configured_timeout_and_auth_only_with_api_key(
-    ros_stubs, monkeypatch, api_key, headers
+@pytest.mark.parametrize(("api_key", "sent_key"), [("sk-test", "sk-test"), ("", "EMPTY")])
+def test_vlm_detector_reaches_the_vlm_on_the_vlm_settings(
+    ros_stubs, monkeypatch, api_key, sent_key
 ):
-    from peace import llm
     from peace.nodes import perception
 
-    clients: list[dict] = []
-    monkeypatch.setattr(llm, "Client", lambda **kwargs: clients.append(kwargs) or kwargs)
     monkeypatch.setattr(perception, "VlmDetector", type("VlmDetector", (_RecordingDetector,), {}))
-    settings = PeaceSettings(_env_file=None, detector="vlm", vlm_timeout=7, ollama_api_key=api_key)
+    large_model = MagicMock(name="LargeModel")
+    monkeypatch.setattr(perception, "LargeModel", large_model)
+    settings = PeaceSettings(
+        _env_file=None,
+        detector="vlm",
+        vlm_base_url="http://llama:8080/v1",
+        vlm_api_key=api_key,
+        vlm_model="gemma-3-4b",
+        vlm_temperature=0.2,
+        vlm_max_tokens=900,
+        vlm_timeout=7,
+        vlm_reasoning_effort="low",
+        llm_base_url="https://openrouter.ai/api/v1",
+        llm_api_key="sk-llm",
+    )
     monkeypatch.setattr(perception, "get_settings", lambda: settings)
 
     node = perception.PerceptionNode()
 
-    assert clients == [{"host": settings.ollama_endpoint, "headers": headers, "timeout": 7}]
-    assert node._detector.kwargs["client"] is clients[0]
+    ((client,), kwargs) = large_model.call_args
+    assert (str(client.base_url), client.api_key, client.timeout) == (
+        "http://llama:8080/v1/",
+        sent_key,
+        7,
+    )
+    assert kwargs == {
+        "model": "gemma-3-4b",
+        "temperature": 0.2,
+        "max_tokens": 900,
+        "reasoning_effort": "low",
+    }
+    assert node._detector.kwargs["large_model"] is large_model.return_value
+
+
+def test_a_vlm_the_server_does_not_list_is_logged_with_the_available_ids(ros_stubs, monkeypatch):
+    from peace.nodes import perception
+
+    large_model = MagicMock(name="LargeModel")
+    large_model.return_value.is_ready = False
+    large_model.return_value.available_models = ["gemma3:4b", "qwen3:8b"]
+    monkeypatch.setattr(perception, "LargeModel", large_model)
+    settings = PeaceSettings(
+        _env_file=None, detector="vlm", vlm_base_url="http://llama:8080/v1", vlm_model="gemma3:4"
+    )
+    monkeypatch.setattr(perception, "get_settings", lambda: settings)
+
+    node = perception.PerceptionNode()
+
+    node.get_logger().error.assert_any_call(
+        "VLM_MODEL 'gemma3:4' not listed at VLM_BASE_URL http://llama:8080/v1. "
+        "Available: gemma3:4b, qwen3:8b"
+    )
