@@ -5,7 +5,7 @@ Configuration settings for PEACE using pydantic-settings.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from peace.schemas import NoFlyZone
@@ -28,6 +28,7 @@ class PeaceSettings(BaseSettings):
     # Agent Configuration
     agent_max_replan_depth: int = Field(
         default=2,
+        ge=0,
         description="Maximum number of replans per mission, after failed tool calls or failed plans",
     )
 
@@ -170,15 +171,18 @@ class PeaceSettings(BaseSettings):
     # Perception Node Runtime Parameters
     perception_inference_rate: float = Field(
         default=0.2,
+        gt=0,
         description="Perception inference rate in Hz (how often to run the detector)",
     )
     detector_confidence_threshold: float = Field(
         default=0.5,
+        ge=0.0,
+        le=1.0,
         description="Confidence threshold in [0, 1]; objects below it are dropped (every detector)",
     )
     max_depth: float = Field(
         default=100.0,
-        description="Maximum depth distance in meters",
+        description="Maximum depth distance in meters (above min_depth)",
     )
     min_depth: float = Field(
         default=0.1,
@@ -218,7 +222,8 @@ class PeaceSettings(BaseSettings):
     )
     action_max_altitude: float = Field(
         default=50.0,
-        description="Ceiling in meters, applied to both the altitude and the height above ground",
+        description="Ceiling in meters, applied to both the altitude and the height above ground "
+        "(above action_min_clearance)",
     )
     action_min_clearance: float = Field(
         default=0.5,
@@ -242,7 +247,8 @@ class PeaceSettings(BaseSettings):
     )
     action_setpoint_stream_rate: float = Field(
         default=10.0,
-        description="Setpoint streaming rate in Hz (must be >= 2 for OFFBOARD mode)",
+        ge=2.0,
+        description="Setpoint streaming rate in Hz (at least 2, which OFFBOARD mode needs)",
     )
 
     # Geofence
@@ -268,6 +274,20 @@ class PeaceSettings(BaseSettings):
     def empty_reasoning_effort_is_unset(cls, v: str | None) -> str | None:
         """Treat an empty value (e.g. `VLM_REASONING_EFFORT=`) as unset."""
         return v or None
+
+    @model_validator(mode="after")
+    def _ranges_are_not_empty(self) -> "PeaceSettings":
+        """Reject min_depth at or above max_depth and action_min_clearance at or above action_max_altitude."""
+        if self.min_depth >= self.max_depth:
+            raise ValueError(
+                f"min_depth ({self.min_depth:g}) must be below max_depth ({self.max_depth:g})"
+            )
+        if self.action_min_clearance >= self.action_max_altitude:
+            raise ValueError(
+                f"action_min_clearance ({self.action_min_clearance:g}) must be below "
+                f"action_max_altitude ({self.action_max_altitude:g})"
+            )
+        return self
 
 
 @lru_cache(maxsize=None)
