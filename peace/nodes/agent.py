@@ -10,6 +10,7 @@ append the final Execution state to the Mission log.
 
 import concurrent.futures
 import logging
+import signal
 import threading
 
 import rclpy
@@ -32,6 +33,15 @@ from peace.services.execution_state_monitor import ExecutionStateMonitor
 from peace.system_prompts import get_planner_executor_system_prompt
 
 _POLL_PERIOD = 0.1  # seconds
+
+
+def _terminate_like_ctrl_c(signum: int, frame: object) -> None:
+    """SIGTERM handler: take the Ctrl+C exit path, and ignore any further SIGTERM.
+
+    A repeated SIGTERM would otherwise interrupt the safe stop it started.
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 class AgentNode(Node):
@@ -266,13 +276,14 @@ def main(args: list[str] | None = None) -> None:
     """Spin the Agent and Observation nodes, start the Agent node, and stop it on exit.
 
     Stopping aborts a running mission and restores PX4's speed caps; it runs when the start
-    fails too. Then the nodes shut down.
+    fails and on Ctrl+C or SIGTERM too. Then the nodes shut down.
     """
     logging.basicConfig(format="[%(levelname)s] [%(name)s]: %(message)s")
     logging.getLogger("peace").setLevel(logging.INFO)
-    # Ctrl+C must reach Python as KeyboardInterrupt: rclpy's SIGINT handler invalidates the
-    # context before stop() can publish the aborted Execution state.
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
+    # Signals must reach Python as KeyboardInterrupt: rclpy's handlers invalidate the context
+    # before stop() can publish the aborted Execution state and reach MAVROS.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGTERM, _terminate_like_ctrl_c)
     settings = get_settings()
     memory = Memory(settings.memory_window) if settings.memory_enable else None
     observation = ObservationNode(memory)
@@ -280,7 +291,7 @@ def main(args: list[str] | None = None) -> None:
     executor = SingleThreadedExecutor()
     executor.add_node(observation)
     executor.add_node(node)
-    # Spun on a thread so the nodes keep receiving while Ctrl+C aborts a running mission.
+    # Spun on a thread so the nodes keep receiving while a signal aborts a running mission.
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
     spin_thread.start()
     try:

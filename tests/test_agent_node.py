@@ -2,8 +2,11 @@
 
 import json
 import math
+import os
+import signal
 import threading
 import time
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -283,6 +286,24 @@ class _Harness:
         scene_cb(_String(scene.model_dump_json()))
 
 
+class _Killed(Exception):
+    """Raised by the test's own SIGTERM handler, which stands in for process termination."""
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers() -> Iterator[None]:
+    """Keep main()'s signal handlers out of other tests; SIGTERM raises _Killed meanwhile."""
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def killed(signum: int, frame: object) -> None:
+        raise _Killed
+
+    signal.signal(signal.SIGTERM, killed)
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
+
+
 @pytest.fixture
 def harness(ros_stubs, monkeypatch, tmp_path):
     def make(start: bool = True, **settings) -> _Harness:
@@ -447,7 +468,7 @@ def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
     assert calls == ["stop", "executor.shutdown", "destroy_node"]
 
 
-def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, monkeypatch):
+def test_main_installs_no_rclpy_signal_handlers(ros_stubs, monkeypatch):
     from peace.nodes import agent as agent_node
     from peace.nodes import observation
 
@@ -459,9 +480,60 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
 
     agent_node.main()
 
-    ros_stubs["rclpy"].init.assert_called_once_with(
-        args=None, signal_handler_options=options.SIGTERM
-    )
+    ros_stubs["rclpy"].init.assert_called_once_with(args=None, signal_handler_options=options.NO)
+
+
+def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None]) -> list[str]:
+    """Run main() with an executor that spins until shut down; return the shutdown calls."""
+    from peace.nodes import agent as agent_node
+    from peace.nodes import observation
+
+    settings = PeaceSettings(_env_file=None, log_enable=False)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
+    calls: list[str] = []
+    monkeypatch.setattr(agent_node.AgentNode, "start", lambda self: calls.append("start"))
+    monkeypatch.setattr(agent_node.AgentNode, "stop", lambda self: stop() or calls.append("stop"))
+    spinning = threading.Event()
+    executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
+    executor.spin.side_effect = lambda: spinning.wait(_TIMEOUT)
+    executor.shutdown.side_effect = lambda *_: spinning.set() or calls.append("executor.shutdown")
+    ros_stubs["rclpy"].shutdown.side_effect = lambda *_: calls.append("rclpy.shutdown")
+
+    try:
+        agent_node.main()
+    except KeyboardInterrupt:
+        pytest.fail("A signal escaped main()")
+
+    return calls
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["ctrl_c", "sigterm"])
+def test_a_signal_while_spinning_stops_the_agent_node_before_rclpy_shuts_down(
+    ros_stubs, monkeypatch, sig
+):
+    signaller = threading.Timer(0.2, os.kill, (os.getpid(), sig))
+    signaller.start()
+
+    calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=lambda: None)
+
+    signaller.join()
+    assert calls == ["start", "stop", "executor.shutdown", "rclpy.shutdown"]
+
+
+def test_a_repeated_sigterm_does_not_interrupt_the_agent_node_stopping(ros_stubs, monkeypatch):
+    def sigterm_again() -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+
+    signaller = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM))
+    signaller.start()
+
+    calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=sigterm_again)
+
+    signaller.join()
+    assert calls == ["start", "stop", "executor.shutdown", "rclpy.shutdown"]
 
 
 # ── Context the language model receives ───────────────────────────────────────
