@@ -270,7 +270,10 @@ class UAVTools(RobotTools):
 
     @tool
     def takeoff(self, height: float = 3.0) -> ToolResult:
-        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming."""
+        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming.
+
+        A failed switch to OFFBOARD stops the setpoint stream and fails.
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         state = self._observation.get_robot_state()
@@ -288,6 +291,8 @@ class UAVTools(RobotTools):
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
         if not self._set_mode("OFFBOARD"):
+            # A grounded drone outside OFFBOARD must not keep a live setpoint stream.
+            self._stop_stream()
             return ToolResult(
                 outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
             )
@@ -325,21 +330,31 @@ class UAVTools(RobotTools):
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
-        Fails without landing if the height above ground is unknown or the landing check
-        refuses; returns the move's result without landing if the move to (x, y) does not
-        succeed (the minimum-clearance monitor watches it and aborts it on a breach).
+        Fails without landing if the height above ground is unknown, a given (x, y) violates a
+        Geofence, or the landing check refuses. Holds the measured position and fails if PX4
+        doesn't switch to AUTO.LAND. Returns the move's result without landing if the move to
+        (x, y) does not succeed (the minimum-clearance monitor watches it and aborts it on a
+        breach).
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        try:
-            self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
-        except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
+        try:
+            self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
+            if x is not None or y is not None:
+                # Checked here too, because a spot within LANDING_SITE_TOLERANCE skips the move.
+                self._constraint_svc.validate_position(
+                    land_x,
+                    land_y,
+                    state.position_z,
+                    current=(state.position_x, state.position_y),
+                )
+        except SafetyViolationError as e:
+            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
         # Use a horizontal tolerance to decide whether a re-position is needed —
         # exact float equality would force a redundant navigation step every time.
@@ -366,13 +381,12 @@ class UAVTools(RobotTools):
         except SafetyViolationError as e:
             return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
-        # Stop the OFFBOARD setpoint stream BEFORE switching to AUTO.LAND so PX4
-        # does not see a fresh /mavros/setpoint_position/local message arrive
-        # mid mode-switch and re-engage OFFBOARD.
-        self._stop_stream()
-
+        # The stream holds the drone until PX4 reports AUTO.LAND: stopped earlier, a refused
+        # switch would leave OFFBOARD without setpoints and trip PX4's offboard-loss failsafe.
         if not self._set_mode("AUTO.LAND"):
+            self._hold_measured_position()
             return ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
+        self._stop_stream()
 
         # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s to touch down.
         state_at_land = self._observation.get_robot_state()
@@ -477,11 +491,15 @@ class UAVTools(RobotTools):
         )
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
-        """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD."""
+        """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD.
+
+        Raises:
+            RobotError: PX4 doesn't switch to OFFBOARD.
+        """
         self._start_position_stream(x, y, z, yaw_rad, self._constraint_svc.max_speed)
         if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             self._wait(_OFFBOARD_PRESTREAM_DELAY)
-            self._set_mode("OFFBOARD")
+            self._ensure_offboard_and_armed()
 
     def stop_safely(self) -> None:
         """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream."""
@@ -681,7 +699,12 @@ class UAVTools(RobotTools):
     # ── MAVROS service helpers ────────────────────────────────────────────────
 
     def _set_mode(self, mode: str, timeout: float = 5.0) -> bool:
-        """Call the MAVROS set_mode service and return True on success."""
+        """Switch PX4 to mode through MAVROS and wait until the Robot state reports it.
+
+        Returns:
+            True once the reported flight mode equals mode, False if the request is refused
+            or the mode isn't reported within timeout seconds of the robot clock.
+        """
         if not self._set_mode_client.wait_for_service(timeout_sec=timeout):
             self._node.get_logger().error("Set mode service unavailable")
             return False
@@ -695,10 +718,16 @@ class UAVTools(RobotTools):
                 return False
             self._sleep(0.01)
         result = future.result()
-        if result and result.mode_sent:
-            return True
-        self._node.get_logger().error(f"Failed to set mode to {mode}")
-        return False
+        if not (result and result.mode_sent):
+            self._node.get_logger().error(f"Failed to set mode to {mode}")
+            return False
+        # mode_sent only means MAVROS sent the request; PX4 confirms through its heartbeat.
+        while self._observation.get_robot_state().flight_mode != mode:
+            if self._now() > deadline:
+                self._node.get_logger().error(f"PX4 did not report mode {mode} in time")
+                return False
+            self._sleep(0.05)
+        return True
 
     def _set_arm(self, arm: bool, timeout: float = 5.0) -> bool:
         """Call the MAVROS arming service and return True on success."""

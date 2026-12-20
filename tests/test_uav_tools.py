@@ -96,7 +96,9 @@ class _SimDrone:
 
     An armed drone in OFFBOARD flies straight to each setpoint, but never further than
     `reach` metres from its spawn point (an obstacle it can't pass), and turns to the
-    setpoint heading only if `turns`. AUTO.LAND puts it on the ground if `lands`, still armed
+    setpoint heading only if `turns`. MAVROS sends a switch to any mode in `ignored_modes`, but
+    PX4 stays in its current mode (e.g. PX4 dead behind MAVROS). AUTO.LAND puts it on the
+    ground if `lands`, still armed
     (PX4 disarms only seconds after touchdown); with a `touchdown_delay` it first hangs 0.2 m
     above the ground, in the air, for that long. `ground(x, y)` is the altitude of the surface
     below; the drone reports being on the ground at or below it, and its rangefinder reports
@@ -118,6 +120,7 @@ class _SimDrone:
         turns=True,
         lands=True,
         arms=True,
+        ignored_modes=(),
         ground=lambda x, y: 0.0,
         rangefinder=True,
         touchdown_delay=0.0,
@@ -138,6 +141,7 @@ class _SimDrone:
         self._turns = turns
         self._lands = lands
         self._arms = arms
+        self._ignored_modes = ignored_modes
         self._ground = ground
         self._rangefinder = rangefinder
         self._touchdown_delay = touchdown_delay
@@ -234,6 +238,8 @@ class _SimDrone:
     def _set_mode(self, request) -> SimpleNamespace:
         with self._lock:
             self.modes.append(request.custom_mode)
+            if request.custom_mode in self._ignored_modes:
+                return SimpleNamespace(mode_sent=True)
             self.mode = request.custom_mode
             if self.mode == "AUTO.LAND" and self._lands:
                 x, y, _, yaw = self.pose
@@ -618,6 +624,100 @@ def test_a_rejected_arming_fails(seam):
     assert result.message == "ERROR: Arming failed"
 
 
+# ── Mode switches ─────────────────────────────────────────────────────────────
+
+# PX4 time per mode switch before it counts as failed (UAVTools._set_mode's default).
+_MODE_SWITCH_DEADLINE = 5.0
+
+
+def test_a_mode_switch_px4_accepts_but_never_reports_fails_at_its_deadline(seam):
+    # 20x real time, so the switch's deadline passes in a quarter of a wall second.
+    s = seam(ignored_modes=("OFFBOARD",), real_time_factor=20.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    started = s.drone.clock.seconds()
+
+    result = s.tools.execute("waypoint", {"x": 10.0, "y": 0.0})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message="ERROR: 'waypoint' raised RobotError: Failed to switch to OFFBOARD mode",
+    )
+    elapsed = s.drone.clock.seconds() - started
+    assert _MODE_SWITCH_DEADLINE <= elapsed < _MODE_SWITCH_DEADLINE + 1.0
+    assert s.drone.modes == ["OFFBOARD"]
+
+
+def test_a_landing_whose_auto_land_switch_fails_holds_the_measured_position(seam):
+    s = seam(ignored_modes=("AUTO.LAND",), real_time_factor=20.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
+    published = s.drone.setpoint_count()
+
+    assert result == ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
+    assert s.drone.modes == ["OFFBOARD", "AUTO.LAND"]
+    assert s.drone.mode == "OFFBOARD"
+    _assert_pose(s.drone.next_setpoint(after=published), s.measured())
+    _assert_pose(s.measured(), (10.0, 0.0, 5.0, 0.0))
+
+
+def test_the_setpoint_stream_never_pauses_past_px4s_offboard_loss_timeout_while_landing(seam):
+    # PX4's offboard-loss failsafe acts after COM_OF_LOSS_T (1 s by default) without setpoints.
+    s = seam(ignored_modes=("AUTO.LAND",), real_time_factor=20.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    s.tools.execute("land", {"x": 10.0, "y": 0.0})
+    s.drone.next_setpoint(after=s.drone.setpoint_count())
+
+    times = s.drone.setpoint_times
+    assert max(b - a for a, b in itertools.pairwise(times)) < 1.0
+
+
+def test_a_landing_stops_the_setpoint_stream_once_px4_reports_auto_land(seam):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
+    published = s.drone.setpoint_count()
+    time.sleep(0.3)  # three stream periods
+
+    assert result.outcome == "succeeded", result.message
+    assert s.drone.setpoint_count() == published
+
+
+def test_a_takeoff_whose_offboard_switch_fails_leaves_no_setpoint_stream(seam):
+    s = seam(ignored_modes=("OFFBOARD",), real_time_factor=20.0)
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+    published = s.drone.setpoint_count()
+    time.sleep(0.3)  # three stream periods of wall time; 6 s of the drone's clock
+
+    assert result == ToolResult(
+        outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+    )
+    assert s.drone.setpoint_count() == published
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"), [("rotate", {"degrees": 90.0}), ("localize_object", {"label": "person"})]
+)
+def test_a_turn_whose_hold_cannot_switch_to_offboard_fails(seam, tool, args):
+    s = seam(ignored_modes=("OFFBOARD",), real_time_factor=20.0)
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(0.0, 12.0))
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=f"ERROR: '{tool}' raised RobotError: Failed to switch to OFFBOARD mode",
+    )
+    assert s.drone.modes == ["OFFBOARD"]
+
+
 def test_disarming_an_already_disarmed_drone_succeeds_without_an_arming_call(seam):
     s = seam(arms=False)
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
@@ -777,6 +877,25 @@ def test_a_target_inside_a_no_fly_zone_is_refused_without_commanding_anything(se
     assert s.drone.arming_calls == []
 
 
+def test_a_landing_spot_within_the_site_tolerance_inside_a_no_fly_zone_is_refused(seam):
+    # The drone hovers 0.3 m east of the garden: close enough to land without a move first.
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-19.8, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": -20.1, "y": 10.0})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=(
+            "ERROR: Safety violation — No-fly zone violated: target (-20.1, 10.0) is inside "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
 def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
     s = seam(no_fly_zones=[_GARDEN])
     s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
@@ -928,6 +1047,65 @@ def test_a_scan_prefers_an_object_with_a_position_over_one_without(seam):
 
     assert result == ToolResult(outcome="succeeded", message="Found 'person' at yaw=-90.0°")
     _assert_pose(s.drone.next_setpoint(after=published), (0.0, 0.0, 5.0, -90.0))
+
+
+def test_a_scan_at_a_given_position_fails_on_arrival_timeout_without_scanning(seam):
+    s = seam(reach=4.0)
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(10.0, 10.0))
+
+    result = s.tools.execute("localize_object", {"label": "person", "x": 10.0, "y": 0.0})
+    published = s.drone.setpoint_count()
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=(
+            "Moved to scan position (10.0,0.0,5.0)m (arrival timeout). "
+            "Position: (4.0,0.0,5.0)m, yaw=0°, alt=5.0m"
+        ),
+    )
+    assert {sp[3] for sp in s.drone.setpoints} == {0.0}
+    _assert_pose(s.drone.next_setpoint(after=published), (4.0, 0.0, 5.0, 0.0))
+
+
+def test_a_scan_at_a_given_position_that_breaches_the_minimum_clearance_aborts_without_scanning(
+    seam,
+):
+    s = seam(ground=_roof_between_x_4_and_8)
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(6.0, 10.0))
+
+    result = s.tools.execute("localize_object", {"label": "person", "x": 6.0, "y": 0.0})
+
+    assert result == ToolResult(
+        outcome="aborted",
+        message=(
+            "Moved to scan position (6.0,0.0,5.0)m (minimum clearance breached: height above "
+            "ground 0.2 m, below 0.5 m; climbed back at altitude 5.5 m, height above ground "
+            "0.7 m). Position: (6.0,0.0,5.5)m, yaw=0°, alt=5.5m"
+        ),
+    )
+    assert {sp[3] for sp in s.drone.setpoints} == {0.0}
+
+
+def test_a_scan_at_a_given_position_starts_once_the_drone_has_arrived(seam):
+    # Paced at 10 m/s, the 10 m move needs ten setpoints to reach the scan position.
+    s = seam(max_speed=10.0)
+    s.tools.SCAN_SETTLE_TIME = 0.0
+    s.tools.LOCALIZE_STEPS = 4
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(10.0, 10.0))
+
+    result = s.tools.execute("localize_object", {"label": "person", "x": 10.0, "y": 0.0})
+    s.drone.next_setpoint(after=s.drone.setpoint_count())
+
+    assert result == ToolResult(outcome="succeeded", message="Found 'person' at yaw=90.0°")
+    first_turn = next(sp for sp in s.drone.setpoints if sp[3] != 0.0)
+    _assert_pose(first_turn, (10.0, 0.0, 5.0, 90.0))
 
 
 # ── Altitude clamp ────────────────────────────────────────────────────────────

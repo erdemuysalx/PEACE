@@ -449,7 +449,12 @@ class RobotTools(ABC):
         y: Optional[float] = None,
         z: Optional[float] = None,
     ) -> ToolResult:
-        """Rotate in fine yaw steps until an object with this label appears in the latest Scene."""
+        """Rotate in fine yaw steps until an object with this label appears in the latest Scene.
+
+        A given x, y or z is first flown to like a waypoint (checks, arrival wait, timeout,
+        Minimum clearance monitor); the scan starts only once there, and a move that doesn't
+        succeed is returned as the result.
+        """
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
@@ -461,17 +466,24 @@ class RobotTools(ABC):
         hold_x = x if x is not None else state.position_x
         hold_y = y if y is not None else state.position_y
         hold_z = z if z is not None else state.position_z
+        start_yaw_deg = state.orientation_yaw
         clamp_note = ""
         if x is not None or y is not None or z is not None:
-            # A given position moves the robot, so it gets the same checks as waypoint.
             try:
                 hold_z, clamp_note = self._clamp_altitude(hold_z)
-                self._constraint_svc.validate_position(
-                    hold_x, hold_y, hold_z, current=(state.position_x, state.position_y)
-                )
             except SafetyViolationError as e:
                 return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
-        start_yaw_deg = state.orientation_yaw
+            moved = self._navigate_to_waypoint(
+                hold_x,
+                hold_y,
+                hold_z,
+                math.radians(start_yaw_deg),
+                tolerance=0.5,
+                label=f"Moved to scan position ({hold_x:.1f},{hold_y:.1f},{hold_z:.1f})m",
+                speed=None,
+            )
+            if moved.outcome != "succeeded":
+                return moved
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
         self._node.get_logger().info(
@@ -555,6 +567,9 @@ class RobotTools(ABC):
         """Command the platform to maintain (x, y, z, yaw), moving there at most at the Speed limit.
 
         Idempotent.
+
+        Raises:
+            RobotError: The platform can't be put under position control.
         """
 
     @abstractmethod

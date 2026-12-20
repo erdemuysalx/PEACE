@@ -342,7 +342,7 @@ def test_the_tools_are_listed_with_their_signatures_and_one_speed_note():
         (
             "- localize_object(label: str, x: float | None = None, y: float | None = None, "
             "z: float | None = None) — rotate a full turn in 10° steps until the labeled object "
-            "is detected; x/y/z = position to hold (None = current position)"
+            "is detected; x/y/z = position to fly to first and scan from (None = current position)"
         ),
         "",
         (
