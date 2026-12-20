@@ -66,11 +66,15 @@ class FakeLlm:
 
 
 class FakeObservationNode:
-    """Observation node with a settable robot state and latest Scene."""
+    """Observation node with a settable robot state, latest Scene and ROS-clock time."""
 
     def __init__(self) -> None:
         self.robot_state = RobotState(timestamp=100.0, position_z=5.0, flight_mode="OFFBOARD")
         self.scene = Scene(timestamp=100.0, summary="", objects=[])
+        self.ros_now = 100.0
+
+    def now(self) -> float:
+        return self.ros_now
 
     def get_robot_state(self) -> RobotState:
         return self.robot_state.model_copy()
@@ -304,6 +308,37 @@ def test_histories_reach_plan_and_replan_prompts_only_with_a_memory(make_agent, 
         assert ("pos=(90.0," in prompt) is with_memory
         # The live robot state (z=5.0) never appears as a history row.
         assert "pos=(0.0,0.0,5.0)m" not in prompt
+
+
+class _FixedClock:
+    """Stand-in for the time module whose time() stands still."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def time(self) -> float:
+        return self.now
+
+
+def test_scene_history_rows_are_relative_to_the_ros_clock_the_scenes_were_stamped_on(
+    make_agent, monkeypatch
+):
+    from peace.agent import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "time", _FixedClock(1_700_000_100.0))
+    observation = FakeObservationNode()
+    observation.ros_now = 50.0
+    memory = Memory(window=2)
+    memory.record_robot_state(RobotState(timestamp=1_700_000_085.0))
+    memory.record_scene(Scene(timestamp=40.0, summary="", objects=[]))
+    llm = FakeLlm(_plan(abort=True))
+    agent = make_agent(llm, FakeTools(), observation=observation, memory=memory)
+
+    agent.run("hover")
+
+    prompt = llm.user_message(0)
+    assert "t-15s  pos=(0.0,0.0,0.0)m" in prompt
+    assert "t-10s  No objects detected" in prompt
 
 
 def test_a_failed_result_replans_whatever_its_wording(make_agent):

@@ -21,6 +21,7 @@ from peace.schemas import (
     ToolResult,
 )
 from peace.system_prompts import build_context
+from tests.conftest import StubClock
 
 _QUERY_TOPIC = "/agent/query"
 _TIMEOUT = 5.0
@@ -210,6 +211,8 @@ class _Harness:
         # Wired the way main() does it.
         self.memory = Memory(self.settings.memory_window) if self.settings.memory_enable else None
         self.observation = observation.ObservationNode(self.memory)
+        # The ROS clock follows the same fake time, as it does on hardware.
+        self.observation.get_clock = lambda: StubClock(self.clock.now)
         self.node = agent_node.AgentNode(self.observation, self.memory)
         self.tools = self.node.tools
         if start:
@@ -637,7 +640,12 @@ def test_relative_times_round_to_whole_seconds():
     old = RobotState(timestamp=10.0)
 
     context = build_context(
-        RobotState(), Scene(timestamp=0.0, summary="", objects=[]), [old], [], now=17.6
+        RobotState(),
+        Scene(timestamp=0.0, summary="", objects=[]),
+        [old],
+        [],
+        now=17.6,
+        scene_now=17.6,
     )
 
     assert "t-8s  pos=" in context

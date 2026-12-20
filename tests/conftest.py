@@ -76,6 +76,16 @@ class _StubModule(types.ModuleType):
         return value
 
 
+class StubClock:
+    """Stand-in for a node's ROS clock that only moves when `seconds` is set."""
+
+    def __init__(self, seconds: float = 0.0) -> None:
+        self.seconds = seconds
+
+    def now(self) -> types.SimpleNamespace:
+        return types.SimpleNamespace(nanoseconds=round(self.seconds * 1e9))
+
+
 class StubNode:
     """Stand-in for rclpy.node.Node that records publishers, subscriptions and timers."""
 
@@ -84,10 +94,14 @@ class StubNode:
         self.publishers: dict[str, MagicMock] = {}
         self.subscriptions: dict[str, Callable] = {}
         self.timers: list[tuple[float, Callable]] = []
+        self.clock = StubClock()
         self._logger = MagicMock(name="logger")
 
     def get_logger(self) -> MagicMock:
         return self._logger
+
+    def get_clock(self) -> StubClock:
+        return self.clock
 
     def create_subscription(
         self, msg_type, topic: str, callback: Callable, *args, **kwargs

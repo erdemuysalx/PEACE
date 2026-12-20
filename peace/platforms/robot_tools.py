@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 import threading
-import time
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
@@ -432,7 +431,7 @@ class RobotTools(ABC):
             return ToolResult(
                 outcome="failed", message=f"ERROR: Object '{label}' not found or depth invalid"
             )
-        age = time.time() - scene.timestamp
+        age = self._now() - scene.timestamp
         if age > _MAX_SCENE_AGE_S:
             return ToolResult(
                 outcome="failed",

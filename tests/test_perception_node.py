@@ -28,6 +28,7 @@ def _perception_node(monkeypatch, detector, **settings):
         perception, "get_settings", lambda: PeaceSettings(_env_file=None, **settings)
     )
     node = perception.PerceptionNode(detector=detector)
+    node.clock.seconds = CAPTURE_TIME
     camera_info = SimpleNamespace(
         k=[FOCAL, 0.0, WIDTH / 2, 0.0, FOCAL, HEIGHT / 2, 0.0, 0.0, 1.0],
         width=WIDTH,
@@ -86,16 +87,6 @@ def test_detector_failure_publishes_nothing(ros_stubs, monkeypatch, fake_detecto
 
     node.publishers["/agent/perception/scene"].publish.assert_not_called()
     node.publishers["/agent/perception/annotated_img"].publish.assert_not_called()
-
-
-class _Clock:
-    """Stand-in for the time module whose wall clock only moves when told to."""
-
-    def __init__(self, now: float) -> None:
-        self.now = now
-
-    def time(self) -> float:
-        return self.now
 
 
 class _DeferredWorkerPool:
@@ -243,19 +234,16 @@ def test_odometry_orientation_is_used_to_localize_objects(
 def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
     ros_stubs, monkeypatch, fake_detector
 ):
-    from peace.nodes import perception
-
-    clock = _Clock(CAPTURE_TIME)
     detector = fake_detector(OBJECTS)
     detect = detector.detect
+    node = _perception_node(monkeypatch, detector)
 
     def slow_detect(image: np.ndarray):
-        clock.now += 30.0
+        node.clock.seconds += 30.0
         return detect(image)
 
     detector.detect = slow_detect
-    node = _perception_node(monkeypatch, detector)
-    monkeypatch.setattr(perception, "time", clock)
+    node.clock.seconds = CAPTURE_TIME
     color, depth = frames()
     node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
     node._color_img_cb(SimpleNamespace(img=color))
@@ -273,32 +261,29 @@ def test_scene_timestamp_is_the_frame_capture_time_not_the_publish_time(
 
     node._worker_pool = deferred = _DeferredWorkerPool()
     node._submit_inference()
-    clock.now += 5.0
+    node.clock.seconds += 5.0
     deferred.run()
 
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
     scene = Scene.model_validate_json(published.data)
-    assert clock.now == CAPTURE_TIME + 35.0
+    assert node.clock.seconds == CAPTURE_TIME + 35.0
     assert scene.timestamp == CAPTURE_TIME
 
 
 def test_scene_timestamp_is_the_capture_time_of_its_colour_frame_not_the_inference_tick(
     ros_stubs, monkeypatch, fake_detector
 ):
-    from peace.nodes import perception
-
-    clock = _Clock(CAPTURE_TIME)
     node = _perception_node(monkeypatch, fake_detector(OBJECTS))
-    monkeypatch.setattr(perception, "time", clock)
+    node.clock.seconds = CAPTURE_TIME
     color, depth = frames()
     node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
 
     node._color_img_cb(SimpleNamespace(img=color))
-    clock.now += 0.4
-    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
-    clock.now += 0.3
+    node.clock.seconds += 0.3
     node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
-    clock.now += 2.0
+    node.clock.seconds += 0.4
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    node.clock.seconds += 2.0
     node._worker_pool = deferred = _DeferredWorkerPool()
     node._submit_inference()
     deferred.run()
@@ -306,6 +291,77 @@ def test_scene_timestamp_is_the_capture_time_of_its_colour_frame_not_the_inferen
     published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
     scene = Scene.model_validate_json(published.data)
     assert scene.timestamp == CAPTURE_TIME
+
+
+def _frame_with_pose(node, pose_offset: float | None) -> _DeferredWorkerPool:
+    """Feed a frame captured at CAPTURE_TIME and a Pose measured pose_offset s from it, then tick.
+
+    A pose_offset of None sends no odometry. Returns the worker pool, holding the job if any.
+    """
+    return _frame_and_pose_at(node, CAPTURE_TIME, pose_offset)
+
+
+def _frame_and_pose_at(node, capture_time: float, pose_offset: float | None) -> _DeferredWorkerPool:
+    """Like _frame_with_pose, with the frame captured at capture_time on the ROS clock."""
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    color, depth = frames()
+    if pose_offset is not None:
+        node.clock.seconds = capture_time + pose_offset
+        node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
+    node.clock.seconds = capture_time
+    node._color_img_cb(SimpleNamespace(img=color))
+    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
+    node.clock.seconds = capture_time + 1.0
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    return deferred
+
+
+@pytest.mark.parametrize("pose_offset", [-0.6, 0.6, -30.0, None])
+def test_a_frame_whose_pose_was_measured_over_half_a_second_away_publishes_no_scene(
+    ros_stubs, monkeypatch, fake_detector, pose_offset
+):
+    detector = fake_detector(OBJECTS)
+    node = _perception_node(monkeypatch, detector)
+
+    deferred = _frame_with_pose(node, pose_offset)
+
+    assert not hasattr(deferred, "job")
+    assert detector.frames == []
+    node.publishers["/agent/perception/scene"].publish.assert_not_called()
+    node.publishers["/agent/perception/annotated_img"].publish.assert_not_called()
+    assert "Pose" in node.get_logger().warn.call_args.args[0]
+    assert not node._busy
+
+
+def test_a_frame_received_before_the_ros_clock_started_publishes_no_scene(
+    ros_stubs, monkeypatch, fake_detector
+):
+    # With use_sim_time and no /clock yet, every receipt time is 0, so the Pose looks fresh.
+    detector = fake_detector(OBJECTS)
+    node = _perception_node(monkeypatch, detector)
+
+    deferred = _frame_and_pose_at(node, 0.0, 0.0)
+
+    assert not hasattr(deferred, "job")
+    assert detector.frames == []
+    node.publishers["/agent/perception/scene"].publish.assert_not_called()
+    assert "ROS clock" in node.get_logger().warn.call_args.args[0]
+
+
+@pytest.mark.parametrize("pose_offset", [-0.4, 0.0, 0.4])
+def test_a_frame_whose_pose_was_measured_within_half_a_second_publishes_its_scene(
+    ros_stubs, monkeypatch, fake_detector, pose_offset
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+
+    _frame_with_pose(node, pose_offset).run()
+
+    published = node.publishers["/agent/perception/scene"].publish.call_args.args[0]
+    scene = Scene.model_validate_json(published.data)
+    assert scene.timestamp == CAPTURE_TIME
+    assert [o.label for o in scene.objects] == ["person", "car", "bench"]
+    node.publishers["/agent/perception/annotated_img"].publish.assert_called_once()
 
 
 class _RecordingDetector:

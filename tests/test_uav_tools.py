@@ -76,12 +76,13 @@ class _SimClock:
     """The drone's ROS clock: sim time runs at `real_time_factor` times wall time.
 
     At 1.0 it is the wall clock; below 1.0 it is a simulator running slower than real time.
+    It starts at `sim_start`, or at the wall clock's time without one.
     """
 
-    def __init__(self, real_time_factor: float = 1.0) -> None:
+    def __init__(self, real_time_factor: float = 1.0, sim_start: float | None = None) -> None:
         self._real_time_factor = real_time_factor
         self._wall_start = time.monotonic()
-        self._sim_start = time.time()
+        self._sim_start = time.time() if sim_start is None else sim_start
         self._frozen_at: float | None = None
 
     def freeze(self) -> None:
@@ -111,7 +112,8 @@ class _SimDrone:
     below; the drone reports being on the ground at or below it, and its rangefinder reports
     the height above ground (NaN without a `rangefinder`). It reports a velocity of `speed` m/s
     east (0 by default); after `lose_link` it reports nothing more. Its clock runs at
-    `real_time_factor` times wall time, it flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
+    `real_time_factor` times wall time from `sim_start` (the wall clock's time by default), it
+    flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
     own cap; unlimited by default), and `setpoint_times` holds each setpoint's arrival on it.
     Its PX4 parameters (`params`, PX4's defaults unless given) are served through MAVROS's
     parameter services and react to a change the way PX4's position controller does; with
@@ -133,6 +135,7 @@ class _SimDrone:
         touchdown_delay=0.0,
         speed=0.0,
         real_time_factor=1.0,
+        sim_start: float | None = None,
         top_speed=math.inf,
         params: dict[str, float] | None = None,
         params_loaded=True,
@@ -154,7 +157,7 @@ class _SimDrone:
         self._touchdown_delay = touchdown_delay
         self._speed = speed
         self._top_speed = top_speed
-        self.clock = _SimClock(real_time_factor)
+        self.clock = _SimClock(real_time_factor, sim_start)
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
         self.setpoint_times: list[float] = []
@@ -411,7 +414,7 @@ class _ToolSeam:
         )
 
     def scene(self, *objects: LocalizedObject, age: float = 0.0) -> None:
-        scene = Scene(timestamp=time.time() - age, summary="", objects=list(objects))
+        scene = Scene(timestamp=self.drone.clock.seconds() - age, summary="", objects=list(objects))
         scene_cb = self.observation.subscriptions[self.settings.topic_scene]
         scene_cb(_String(scene.model_dump_json()))
 
@@ -1017,6 +1020,20 @@ def test_an_object_last_seen_within_5_s_is_approached(seam):
 
     assert result.outcome == "succeeded", result.message
     assert result.message.startswith("Approached 'person' to 2.0m")
+
+
+@pytest.mark.parametrize(("age", "outcome"), [(3.0, "succeeded"), (60.0, "failed")])
+def test_the_scene_age_is_measured_on_the_ros_clock_the_scene_was_stamped_on(seam, age, outcome):
+    # SITL sim time counts from the simulator's start, far behind the wall clock.
+    s = seam(sim_start=1000.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.scene(_person(12.0, 0.0), age=age)
+
+    result = s.tools.execute("navigate_to_object", {"label": "person"})
+
+    assert result.outcome == outcome, result.message
+    if outcome == "failed":
+        assert result.message.startswith(f"ERROR: Object 'person' was last seen {age:.0f}.")
 
 
 def test_a_geofence_violation_fails_without_moving(seam):

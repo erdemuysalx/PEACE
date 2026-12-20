@@ -50,6 +50,10 @@ _DEPTH_CAMERA = CameraIntrinsics(
 # Optical centre of both x500_depth sensors (camera_link + sensor pose), body FLU in metres.
 _CAMERA_OFFSET = (0.132, 0.0, 0.261)
 
+# Largest gap (ROS-clock seconds) allowed between a Pose's measurement and its frame's capture
+# time for the frame to produce a Scene; beyond it Objects would be placed with a mismatched Pose.
+_MAX_POSE_OFFSET_S = 0.5
+
 
 class PerceptionNode(Node):
     """
@@ -69,7 +73,9 @@ class PerceptionNode(Node):
     job at a time to a single-worker thread pool, so slow detectors (VLM) never
     block ROS callbacks. Each job runs the PerceptionPipeline; the detector is
     chosen by settings.detector ("yolo" or "vlm") and must satisfy the Detector protocol.
-    Each scene is stamped with the capture time of its colour frame.
+    Each scene is stamped with the capture time of its colour frame. Capture and Pose
+    measurement times are taken at receipt on the node's ROS clock (sim time in SITL); a frame
+    whose Pose was measured more than _MAX_POSE_OFFSET_S from its capture produces no Scene.
     """
 
     def __init__(self, detector: Detector | None = None) -> None:
@@ -85,6 +91,8 @@ class PerceptionNode(Node):
 
         # ── Pose state ───────────────────────────────────────────────────────
         self._pose = Pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, heading=0.0)
+        # ROS-clock time the cached Pose was measured; None until odometry arrives.
+        self._pose_measured_at: float | None = None
         self._pose_lock = threading.Lock()
 
         # ── Single-slot thread pool (one inference running at a time) ────────
@@ -216,8 +224,7 @@ class PerceptionNode(Node):
 
     def _color_img_cb(self, msg: Image) -> None:
         """Store the latest colour frame as BGR at intrinsic resolution, with its capture time."""
-        # Capture time is the wall clock at receipt: camera stamps are sim time, odometry wall time.
-        captured_at = time.time()
+        captured_at = self._now()
         try:
             img = self._bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
             w, h = self._depth_svc.camera.width, self._depth_svc.camera.height
@@ -262,8 +269,14 @@ class PerceptionNode(Node):
         pose = Pose(
             x=position.x, y=position.y, z=position.z, roll=roll, pitch=pitch, heading=heading
         )
+        measured_at = self._now()
         with self._pose_lock:
             self._pose = pose
+            self._pose_measured_at = measured_at
+
+    def _now(self) -> float:
+        """Return the node's ROS clock in seconds (sim time in SITL)."""
+        return self.get_clock().now().nanoseconds / 1e9
 
     # ── Periodic inference timer ───────────────────────────────────────────────────────
 
@@ -283,7 +296,23 @@ class PerceptionNode(Node):
             captured_at = self._color_captured_at
 
         with self._pose_lock:
-            pose = self._pose
+            pose, pose_measured_at = self._pose, self._pose_measured_at
+
+        # ROS time 0 means use_sim_time is on and /clock hasn't arrived: every stamp would be 0.
+        if captured_at == 0.0:
+            reason = "ROS clock not started"
+        elif pose_measured_at is None:
+            reason = "no Pose received"
+        elif abs(pose_measured_at - captured_at) > _MAX_POSE_OFFSET_S:
+            reason = (
+                f"Pose measured {pose_measured_at - captured_at:+.2f} s from the frame "
+                f"(limit {_MAX_POSE_OFFSET_S:g} s)"
+            )
+        else:
+            reason = None
+        if reason is not None:
+            self.get_logger().warn(f"No Scene: {reason}", throttle_duration_sec=5.0)
+            return
 
         self._busy = True
         self._worker_pool.submit(self._run_inference, color_img, depth_img, pose, captured_at)

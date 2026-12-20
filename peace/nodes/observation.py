@@ -235,6 +235,10 @@ class ObservationNode(Node):
 
     # ── Read API (thread-safe, returns copies) ────────────────────────────────
 
+    def now(self) -> float:
+        """Return the node's ROS clock in seconds (sim time in SITL); Scenes are stamped on it."""
+        return self.get_clock().now().nanoseconds / 1e9
+
     def get_robot_state(self) -> RobotState:
         """Return a copy of the current robot state (see `RobotState` for a Link loss)."""
         with self._lock:

@@ -177,6 +177,7 @@ def build_context(
     robot_state_history: list[RobotState],
     scene_history: list[Scene],
     now: float,
+    scene_now: float,
 ) -> str:
     """
     Format the current robot state, latest Scene and their histories into the LLM context.
@@ -186,7 +187,9 @@ def build_context(
         scene: Latest Scene.
         robot_state_history: Past robot-state snapshots, oldest first; may be empty.
         scene_history: Past Scenes, oldest first; may be empty.
-        now: Wall-clock time (seconds) the history rows are made relative to.
+        now: Wall-clock time (seconds) the robot-state history rows are made relative to.
+        scene_now: ROS-clock time (seconds) the Scene history rows are made relative to;
+            Scenes are stamped with their capture time on that clock.
 
     Returns:
         The robot-state and objects blocks, followed by a block per non-empty history.
@@ -195,5 +198,5 @@ def build_context(
     if robot_state_history:
         blocks.append(_format_robot_state_history(robot_state_history, now))
     if scene_history:
-        blocks.append(_format_scene_history(scene_history, now))
+        blocks.append(_format_scene_history(scene_history, scene_now))
     return "\n\n".join(blocks)

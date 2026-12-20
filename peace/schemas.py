@@ -70,7 +70,9 @@ class Pose(BaseModel):
 class Scene(BaseModel):
     """What the Perception node perceived in one frame; the latest one is the Agent's live view."""
 
-    timestamp: float = Field(..., description="Wall-clock time the frame was captured (seconds)")
+    timestamp: float = Field(
+        ..., description="ROS-clock time the frame was captured (seconds; sim time in SITL)"
+    )
     summary: str = Field(..., description="One-line summary, e.g. '2 object(s) with valid depth'")
     objects: list[LocalizedObject] = Field(..., description="Localized objects in the frame")
     camera_position_x: float | None = Field(

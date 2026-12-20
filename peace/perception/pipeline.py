@@ -41,7 +41,7 @@ class PerceptionPipeline:
             color_img: BGR color frame passed to the detector.
             depth_img: Depth frame in metres (float32), aligned with the color frame.
             pose: Drone pose at which the frames were captured.
-            captured_at: Wall-clock time (seconds) at which the frames were captured.
+            captured_at: ROS-clock time (seconds, sim time in SITL) the frames were captured.
 
         Returns:
             One LocalizedObject per Object at or above the confidence threshold, in
