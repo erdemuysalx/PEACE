@@ -52,6 +52,25 @@ class _Client:
         return future
 
 
+class _SimClock:
+    """The drone's ROS clock: sim time runs at `real_time_factor` times wall time.
+
+    At 1.0 it is the wall clock; below 1.0 it is a simulator running slower than real time.
+    """
+
+    def __init__(self, real_time_factor: float = 1.0) -> None:
+        self._real_time_factor = real_time_factor
+        self._wall_start = time.monotonic()
+        self._sim_start = time.time()
+
+    def seconds(self) -> float:
+        return self._sim_start + (time.monotonic() - self._wall_start) * self._real_time_factor
+
+    def now(self) -> SimpleNamespace:
+        seconds = self.seconds()
+        return SimpleNamespace(nanoseconds=int(seconds * 1e9), to_msg=lambda: seconds)
+
+
 class _SimDrone:
     """The rclpy node UAVTools talks to, standing in for MAVROS and a drone.
 
@@ -62,7 +81,9 @@ class _SimDrone:
     above the ground, in the air, for that long. `ground(x, y)` is the altitude of the surface
     below; the drone reports being on the ground at or below it, and its rangefinder reports
     the height above ground (NaN without a `rangefinder`). It reports a
-    velocity of `speed` m/s east (0 by default).
+    velocity of `speed` m/s east (0 by default). Its clock runs at `real_time_factor` times
+    wall time, it flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
+    own cap; unlimited by default), and `setpoint_times` holds each setpoint's arrival on it.
     """
 
     def __init__(
@@ -78,6 +99,8 @@ class _SimDrone:
         rangefinder=True,
         touchdown_delay=0.0,
         speed=0.0,
+        real_time_factor=1.0,
+        top_speed=math.inf,
     ) -> None:
         self._observation = observation
         self._settings = settings
@@ -89,22 +112,26 @@ class _SimDrone:
         self._rangefinder = rangefinder
         self._touchdown_delay = touchdown_delay
         self._speed = speed
+        self._top_speed = top_speed
+        self.clock = _SimClock(real_time_factor)
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
+        self.setpoint_times: list[float] = []
         self.modes: list[str] = []
         self.arming_calls: list[bool] = []
         self.mode = "AUTO.LOITER"
         self.armed = False
         self.pose = (0.0, 0.0, 0.0, 0.0)
         self._start = self.pose
+        self._moved_at = self.clock.seconds()
 
     # rclpy.node.Node surface used by UAVTools.
 
     def get_logger(self) -> MagicMock:
         return MagicMock(name="logger")
 
-    def get_clock(self) -> MagicMock:
-        return MagicMock(name="clock")
+    def get_clock(self) -> _SimClock:
+        return self.clock
 
     def create_publisher(self, msg_type, topic: str, qos) -> SimpleNamespace:
         assert topic == "/mavros/setpoint_position/local"
@@ -128,6 +155,7 @@ class _SimDrone:
     ) -> None:
         with self._lock:
             self.pose = self._start = (x, y, z, yaw_deg)
+            self._moved_at = self.clock.seconds()
             self.armed = airborne if armed is None else armed
             self.mode = "AUTO.LOITER" if airborne else "POSCTL"
         self._report()
@@ -150,15 +178,22 @@ class _SimDrone:
     def _setpoint(self, msg: _PoseStamped) -> None:
         p, q = msg.pose.position, msg.pose.orientation
         yaw_deg = math.degrees(2.0 * math.atan2(q.z, q.w))
+        now = self.clock.seconds()
         with self._lock:
             self.setpoints.append((p.x, p.y, p.z, yaw_deg))
+            self.setpoint_times.append(now)
+            elapsed, self._moved_at = now - self._moved_at, now
             if self.mode != "OFFBOARD" or not self.armed:
                 return
             sx, sy, sz, _ = self._start
             dx, dy, dz = p.x - sx, p.y - sy, p.z - sz
             scale = min(1.0, self._reach / max(math.sqrt(dx * dx + dy * dy + dz * dz), 1e-9))
+            goal = (sx + dx * scale, sy + dy * scale, sz + dz * scale)
+            here = self.pose[:3]
+            gap = math.dist(here, goal)
+            fraction = min(1.0, self._top_speed * elapsed / gap) if gap > 0.0 else 1.0
             yaw = yaw_deg if self._turns else self.pose[3]
-            self.pose = (sx + dx * scale, sy + dy * scale, sz + dz * scale, yaw)
+            self.pose = (*(h + (g - h) * fraction for h, g in zip(here, goal)), yaw)
         self._report()
 
     def _set_mode(self, request) -> SimpleNamespace:
@@ -1258,6 +1293,41 @@ def test_an_unpaced_move_keeps_the_fixed_command_timeout(seam):
 
 
 @pytest.mark.parametrize(
+    ("tool", "args"), [("waypoint", {"x": 5.0, "y": 0.0}), ("forward", {"dist": 5.0})]
+)
+def test_at_0_4x_real_time_a_paced_move_commands_at_most_the_speed_limit_in_sim_time(
+    seam, tool, args
+):
+    s = seam(max_speed=10.0, real_time_factor=0.4)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+    setpoints, times = list(s.drone.setpoints), list(s.drone.setpoint_times)
+
+    assert result.outcome == "succeeded", result.message
+    arrived = next(i for i, p in enumerate(setpoints) if p[:3] == pytest.approx((5.0, 0.0, 5.0)))
+    # From the first setpoint (1 m out) to the target: 4 m over at least 0.4 s of sim time.
+    commanded = math.dist(setpoints[0][:3], setpoints[arrived][:3]) / (times[arrived] - times[0])
+    assert commanded <= 10.0 * 1.05
+
+
+def test_at_0_4x_real_time_a_climb_that_fits_its_budget_in_sim_time_succeeds(seam, monkeypatch):
+    s = seam(max_speed=10.0, real_time_factor=0.4, top_speed=5.0)
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_PACED_SLACK_S", 1.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    started = time.monotonic()
+
+    result = s.tools.execute("up", {"dist": 4.0})
+
+    assert result.outcome == "succeeded", result.message
+    # 4 m at the drone's 5 m/s is 0.8 s of sim time, inside the 4 m / 10 m/s + 1 s = 1.4 s
+    # budget, but about 1.9 s of wall time at 0.4x after the 0.3 s pre-stream (0.75 s of wall).
+    assert time.monotonic() - started > 1.4 + 0.75
+
+
+@pytest.mark.parametrize(
     ("tool", "args"),
     [
         ("forward", {}),
@@ -1439,10 +1509,9 @@ def test_stop_safely_loiters_only_when_the_observation_node_reports_offboard(
 
     settings = PeaceSettings(_env_file=None)
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
-    monkeypatch.setattr(uav_tools.time, "sleep", lambda _: None)
     observation_node = observation.ObservationNode()
     tools = uav_tools.UAVTools(
-        node=MagicMock(name="node"),
+        node=MagicMock(name="node", get_clock=_SimClock),
         observation=observation_node,
         constraint_svc=MagicMock(name="constraint_svc"),
         settings=settings,
@@ -1470,7 +1539,7 @@ def test_interrupt_ends_a_waypoint_wait_at_once_and_stop_safely_still_loiters(
     monkeypatch.setattr(observation, "get_settings", lambda: settings)
     observation_node = observation.ObservationNode()
     tools = uav_tools.UAVTools(
-        node=MagicMock(name="node"),
+        node=MagicMock(name="node", get_clock=_SimClock),
         observation=observation_node,
         constraint_svc=ConstraintEnforcementService(
             min_clearance=1.0,

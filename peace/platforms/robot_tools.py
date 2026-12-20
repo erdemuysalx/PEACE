@@ -29,6 +29,7 @@ _LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for ob
 _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
 
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
+_CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clock
 
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(
@@ -143,13 +144,35 @@ class RobotTools(ABC):
         self._interrupted.clear()
 
     def _wait(self, seconds: float) -> None:
-        """Sleep for seconds inside a tool.
+        """Sleep for seconds of the robot clock inside a tool.
 
         Raises:
             ToolInterrupted: As soon as `interrupt` is called, or at once if it already was.
         """
-        if self._interrupted.wait(seconds):
+        if self._sleep(seconds, self._interrupted):
             raise ToolInterrupted
+
+    # ── Robot clock ───────────────────────────────────────────────────────────
+
+    def _now(self) -> float:
+        """Return the robot clock in seconds: the node's ROS clock (sim time in SITL)."""
+        return self._node.get_clock().now().nanoseconds / 1e9
+
+    def _sleep(self, seconds: float, stop: threading.Event | None = None) -> bool:
+        """Sleep for seconds of the robot clock, ending early once stop is set.
+
+        Returns:
+            True if stop was set before the time ran out (at once if it already was).
+        """
+        if stop is None:
+            stop = threading.Event()
+        deadline = self._now() + seconds
+        while not stop.is_set():
+            remaining = deadline - self._now()
+            if remaining <= 0.0:
+                return False
+            stop.wait(min(remaining, _CLOCK_POLL_S))
+        return True
 
     # ── Shared helpers for tools ──────────────────────────────────────────────
 

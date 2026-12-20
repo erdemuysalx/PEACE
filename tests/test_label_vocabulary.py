@@ -48,7 +48,12 @@ def tools(ros_stubs):
 
         def __init__(self, objects: list[LocalizedObject]) -> None:
             super().__init__(
-                node=MagicMock(name="node"),
+                node=MagicMock(
+                    name="node",
+                    get_clock=lambda: SimpleNamespace(
+                        now=lambda: SimpleNamespace(nanoseconds=time.time_ns())
+                    ),
+                ),
                 observation=SimpleNamespace(
                     get_robot_state=RobotState,
                     get_scene=lambda: Scene(timestamp=time.time(), summary="", objects=objects),

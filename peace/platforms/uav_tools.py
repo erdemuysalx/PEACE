@@ -12,7 +12,6 @@ lives here; the Agent node injects the rclpy node, the Observation node and shar
 
 import math
 import threading
-import time
 from typing import Literal, Optional
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion
@@ -298,10 +297,10 @@ class UAVTools(RobotTools):
             self._settings.action_command_timeout,
             state_at_land.position_z / _LAND_DESCENT_RATE + _LAND_SLACK_S,
         )
-        deadline = time.time() + descent_budget
+        deadline = self._now() + descent_budget
 
         # Succeed at touchdown; PX4 auto-disarms a few seconds later on its own.
-        while time.time() < deadline:
+        while self._now() < deadline:
             state_now = self._observation.get_robot_state()
             if state_now.on_ground:
                 return ToolResult(
@@ -406,7 +405,7 @@ class UAVTools(RobotTools):
         if self._observation.get_robot_state().flight_mode == "OFFBOARD":
             self._node.get_logger().info("Switching to AUTO.LOITER before stopping setpoints")
             self._set_mode("AUTO.LOITER", timeout=5.0)
-            time.sleep(0.5)
+            self._sleep(0.5)
         self._stop_stream()
 
     # ── Internal navigation helpers ───────────────────────────────────────────
@@ -447,7 +446,7 @@ class UAVTools(RobotTools):
             y: Target y, in metres.
             z: Target altitude, in metres.
             tolerance: Arrival distance to the target, in metres.
-            timeout: Seconds to wait before giving up.
+            timeout: Seconds of the robot clock to wait before giving up.
             move_start: The robot state read before the move was commanded; given, the
                 minimum-clearance monitor ends the wait as "breach" when the measured height
                 above ground drops below the minimum clearance. The monitor arms once a reading
@@ -457,13 +456,13 @@ class UAVTools(RobotTools):
         Returns:
             How the wait ended and the last robot state read.
         """
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         state = self._observation.get_robot_state()
         monitor_armed = move_start is not None and (
             move_start.height_above_ground is not None
             and not self._constraint_svc.is_breach(move_start.height_above_ground)
         )
-        while time.time() < deadline:
+        while self._now() < deadline:
             state = self._observation.get_robot_state()
             if move_start is not None and state.height_above_ground is not None:
                 if not self._constraint_svc.is_breach(state.height_above_ground):
@@ -506,8 +505,8 @@ class UAVTools(RobotTools):
             f"{breach.height_above_ground:.1f} m, below {self._constraint_svc.min_clearance:g} m"
         )
         climb = abs(climb_z - breach.position_z)
-        deadline = time.time() + self._arrival_timeout(climb, self._constraint_svc.max_speed)
-        while time.time() < deadline:
+        deadline = self._now() + self._arrival_timeout(climb, self._constraint_svc.max_speed)
+        while self._now() < deadline:
             state = self._observation.get_robot_state()
             height = state.height_above_ground
             cleared = height is not None and not self._constraint_svc.is_breach(height)
@@ -561,10 +560,10 @@ class UAVTools(RobotTools):
             self._node.get_logger().info("Setpoint stream stopped")
 
     def _stream_worker(self) -> None:
-        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz."""
+        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz of the robot clock."""
         period = 1.0 / self._settings.action_setpoint_stream_rate
         while not self._stream_stop.is_set():
-            tick = time.time()
+            tick = self._now()
             setpoint = None
             with self._lock:
                 target = self._stream_target
@@ -578,10 +577,7 @@ class UAVTools(RobotTools):
                     setpoint = (*position, target["yaw"])
             if setpoint:
                 self._publish_setpoint(*setpoint)
-            elapsed = time.time() - tick
-            remaining = period - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
+            self._sleep(tick + period - self._now(), self._stream_stop)
 
     def _publish_setpoint(self, x: float, y: float, z: float, yaw: float) -> None:
         """Build and publish a single PoseStamped message to MAVROS."""
@@ -609,12 +605,12 @@ class UAVTools(RobotTools):
         req = SetMode.Request()
         req.custom_mode = mode
         future = self._set_mode_client.call_async(req)
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         while not future.done():
-            if time.time() > deadline:
+            if self._now() > deadline:
                 self._node.get_logger().error("Set mode request timed out")
                 return False
-            time.sleep(0.01)
+            self._sleep(0.01)
         result = future.result()
         if result and result.mode_sent:
             return True
@@ -629,12 +625,12 @@ class UAVTools(RobotTools):
         req = CommandBool.Request()
         req.value = arm
         future = self._arming_client.call_async(req)
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         while not future.done():
-            if time.time() > deadline:
+            if self._now() > deadline:
                 self._node.get_logger().error("Arming request timed out")
                 return False
-            time.sleep(0.01)
+            self._sleep(0.01)
         result = future.result()
         if result and result.success:
             self._node.get_logger().info("Armed" if arm else "Disarmed")
