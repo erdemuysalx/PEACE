@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.exceptions import InferenceError, SafetyViolationError
+from peace.exceptions import InferenceError, RobotError, SafetyViolationError
 from peace.memory import Memory
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
@@ -77,7 +77,11 @@ class _FakeLlm:
 
 
 class _FakeTools:
-    """Tool set returning queued results (ToolResults or callables) and counting safety stops."""
+    """Tool set returning queued results (ToolResults or callables) and counting safety stops.
+
+    `events` lists the safety stops and the PX4 speed-cap calls in order; `cap_error` makes
+    applying the caps raise it.
+    """
 
     def __init__(self, node, observation, constraint_svc, settings) -> None:
         self.observation = observation
@@ -85,6 +89,8 @@ class _FakeTools:
         self.results: list = []
         self.calls: list[tuple[str, dict]] = []
         self.stops = 0
+        self.events: list[str] = []
+        self.cap_error: Exception | None = None
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
         self.calls.append((tool_name, arguments))
@@ -93,6 +99,15 @@ class _FakeTools:
 
     def stop_safely(self) -> None:
         self.stops += 1
+        self.events.append("stop_safely")
+
+    def apply_speed_caps(self) -> None:
+        self.events.append("apply_speed_caps")
+        if self.cap_error is not None:
+            raise self.cap_error
+
+    def restore_speed_caps(self) -> None:
+        self.events.append("restore_speed_caps")
 
     def interrupt(self) -> None:
         pass
@@ -163,7 +178,7 @@ def _wait_for(predicate) -> None:
 class _Harness:
     """An Agent node and its Observation node, built with fakes at the LLM and tool boundaries."""
 
-    def __init__(self, ros_stubs, monkeypatch, log_dir, **settings) -> None:
+    def __init__(self, ros_stubs, monkeypatch, log_dir, start: bool = True, **settings) -> None:
         ros_stubs["std_msgs.msg"].String = _String
         from peace.agent import agent as agent_module
         from peace.nodes import agent as agent_node
@@ -187,6 +202,8 @@ class _Harness:
         self.observation = observation.ObservationNode(self.memory)
         self.node = agent_node.AgentNode(self.observation, self.memory)
         self.tools = self.node.tools
+        if start:
+            self.node.start()
         self.log_dir = log_dir
         self.log_path = log_dir / "missions.jsonl"
 
@@ -243,8 +260,8 @@ class _Harness:
 
 @pytest.fixture
 def harness(ros_stubs, monkeypatch, tmp_path):
-    def make(**settings) -> _Harness:
-        return _Harness(ros_stubs, monkeypatch, tmp_path / "logs", **settings)
+    def make(start: bool = True, **settings) -> _Harness:
+        return _Harness(ros_stubs, monkeypatch, tmp_path / "logs", start, **settings)
 
     return make
 
@@ -266,6 +283,7 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     observation_node = observation.ObservationNode()
 
     node = agent_node.AgentNode(observation_node)
+    node.start()
 
     assert set(node.subscriptions) == {_QUERY_TOPIC}
     assert [period for period, _ in node.timers] == [0.1]
@@ -899,6 +917,48 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
     assert h.execution_states()[-1]["state"] == "aborted"
     (logged,) = h.mission_log()
     assert logged.state == "aborted"
+
+
+def test_startup_caps_px4s_speeds_then_accepts_queries(harness):
+    h = harness(start=False)
+    assert h.node.subscriptions == {}
+
+    h.node.start()
+
+    assert h.tools.events == ["apply_speed_caps"]
+    assert set(h.node.subscriptions) == {_QUERY_TOPIC}
+
+
+def test_a_failed_speed_cap_fails_startup_and_no_query_is_accepted(harness):
+    h = harness(start=False)
+    h.tools.cap_error = RobotError("PX4 speed cap MPC_XY_VEL_MAX reads 3 m/s")
+
+    with pytest.raises(RobotError, match="MPC_XY_VEL_MAX"):
+        h.node.start()
+
+    assert h.node.subscriptions == {}
+
+
+def test_stop_when_idle_restores_px4s_speed_caps_after_the_safety_stop(harness):
+    h = harness()
+
+    h.node.stop()
+
+    assert h.tools.events == ["apply_speed_caps", "stop_safely", "restore_speed_caps"]
+
+
+def test_stop_mid_mission_restores_px4s_speed_caps_after_the_run_stops_safely(harness):
+    h = harness()
+    gate = _Gate(_aborted("Interrupted: 'takeoff' stopped before completion"))
+    h.llm.responses = [_plan(("takeoff", {}))]
+    h.tools.results = [gate]
+    h.tools.interrupt = gate.release.set
+
+    h.query("take off")
+    assert gate.entered.wait(_TIMEOUT)
+    h.node.stop()
+
+    assert h.tools.events == ["apply_speed_caps", "stop_safely", "restore_speed_caps"]
 
 
 def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):

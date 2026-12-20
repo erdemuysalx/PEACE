@@ -6,17 +6,23 @@ navigate_to_object/localize_object) from RobotTools and provides:
   - The actuation backend (_navigate_to_waypoint, _hold_position, stop_safely)
     over OFFBOARD setpoint streaming.
   - UAV-only tools registered via @tool: arm/disarm/takeoff/land/up/down.
+  - PX4's speed caps held at the Speed limit while PEACE runs
+    (apply_speed_caps / restore_speed_caps).
 All MAVROS infrastructure (publisher, service clients, setpoint stream thread)
 lives here; the Agent node injects the rclpy node, the Observation node and shared services.
 """
 
 import math
 import threading
+import time
 from typing import Literal, Optional
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.client import Client
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
 
@@ -33,6 +39,27 @@ _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only 
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
 _LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
 _PACED_SLACK_S: float = 10.0             # seconds added to a paced move's arrival wait
+
+# PX4's speed caps, each with the parameter that overwrites it while that one is >= 0.
+_SPEED_CAPS: dict[str, str] = {
+    "MPC_XY_VEL_MAX": "MPC_XY_VEL_ALL",
+    "MPC_Z_VEL_MAX_UP": "MPC_Z_VEL_ALL",
+    "MPC_Z_VEL_MAX_DN": "MPC_Z_VEL_ALL",
+}
+# Speeds PX4 lowers for good to a cap that drops below them (MulticopterPositionControl.cpp).
+_CAPPED_SPEEDS: tuple[str, ...] = (
+    "MPC_XY_CRUISE",
+    "MPC_VEL_MANUAL",
+    "MPC_VEL_MAN_BACK",
+    "MPC_VEL_MAN_SIDE",
+    "MPC_Z_V_AUTO_UP",
+    "MPC_Z_V_AUTO_DN",
+)
+# Parameter access runs before the robot clock is sure to tick, so these are wall seconds.
+_PARAM_TIMEOUT_S: float = 30.0          # MAVROS's time to serve the parameters
+_PARAM_SETTLE_S: float = 1.0            # PX4's time to overwrite a written cap before read-back
+_PARAM_POLL_S: float = 0.5              # interval between reads while MAVROS pulls the parameters
+_PARAM_TOLERANCE: float = 1e-4          # m/s; PX4 stores the caps as float32
 
 
 def _paced_step(
@@ -109,6 +136,62 @@ class UAVTools(RobotTools):
         self._land_client = node.create_client(
             CommandTOL, "/mavros/cmd/land", callback_group=reentrant_cb
         )
+        self._get_params_client = node.create_client(
+            GetParameters, "/mavros/param/get_parameters", callback_group=reentrant_cb
+        )
+        self._set_params_client = node.create_client(
+            SetParameters, "/mavros/param/set_parameters", callback_group=reentrant_cb
+        )
+
+        # PX4's speed parameters as read before apply_speed_caps wrote any; None until then.
+        self._saved_speed_params: dict[str, float] | None = None
+
+    # ── PX4 speed caps ────────────────────────────────────────────────────────
+
+    def apply_speed_caps(self) -> None:
+        """Lower PX4's speed caps to the Speed limit and confirm them by reading them back.
+
+        Each cap becomes the lower of its current value and the limit. The caps and the speeds
+        PX4 clamps to them are remembered first, for `restore_speed_caps`. Without a Speed
+        limit, or with control disabled, no parameter is read or written. Call it while the
+        node is spun: it waits for MAVROS service replies.
+
+        Raises:
+            RobotError: A parameter could not be read or written, or a cap read back other
+                than written (e.g. MPC_XY_VEL_ALL >= 0 overwrites it).
+        """
+        limit = self._constraint_svc.max_speed
+        if limit is None or not self._settings.action_enable_control:
+            return
+        self._saved_speed_params = self._read_params([*_SPEED_CAPS, *_CAPPED_SPEEDS])
+        caps = {name: min(self._saved_speed_params[name], limit) for name in _SPEED_CAPS}
+        self._write_params(caps)
+        time.sleep(_PARAM_SETTLE_S)
+        read_back = self._read_params(list(caps))
+        for name, value in caps.items():
+            if not math.isclose(read_back[name], value, abs_tol=_PARAM_TOLERANCE):
+                raise RobotError(
+                    f"PX4 speed cap {name} reads {read_back[name]:g} m/s after writing "
+                    f"{value:g} m/s; PX4 changed it (e.g. {_SPEED_CAPS[name]} >= 0 overwrites it)"
+                )
+        self._node.get_logger().info(
+            "PX4 speed caps set: " + ", ".join(f"{n}={v:g}" for n, v in caps.items())
+        )
+
+    def restore_speed_caps(self) -> None:
+        """Write back the PX4 parameters as read before `apply_speed_caps`; no-op if never applied.
+
+        The caps go first, so PX4 doesn't clamp the restored speeds to the lowered caps.
+
+        Raises:
+            RobotError: A parameter could not be written.
+        """
+        if self._saved_speed_params is None:
+            return
+        saved, self._saved_speed_params = self._saved_speed_params, None
+        self._write_params({name: saved[name] for name in _SPEED_CAPS})
+        self._write_params({name: saved[name] for name in _CAPPED_SPEEDS})
+        self._node.get_logger().info("PX4 speed caps restored")
 
     # ── UAV-specific tools ────────────────────────────────────────────────────
 
@@ -637,3 +720,66 @@ class UAVTools(RobotTools):
             return True
         self._node.get_logger().error("Arming command rejected")
         return False
+
+    def _read_params(self, names: list[str]) -> dict[str, float]:
+        """Read PX4 parameters through MAVROS, waiting for MAVROS to have pulled them.
+
+        Raises:
+            RobotError: A parameter is still unknown to MAVROS after _PARAM_TIMEOUT_S.
+        """
+        deadline = time.monotonic() + _PARAM_TIMEOUT_S
+        while True:
+            request = GetParameters.Request()
+            request.names = names
+            response = self._call_param_service(self._get_params_client, request)
+            values = {
+                name: value.double_value
+                for name, value in zip(names, response.values)
+                if value.type == ParameterType.PARAMETER_DOUBLE
+            }
+            missing = [name for name in names if name not in values]
+            if not missing:
+                return values
+            if time.monotonic() > deadline:
+                raise RobotError(
+                    f"PX4 parameter {missing[0]} not available from MAVROS "
+                    f"after {_PARAM_TIMEOUT_S:g} s"
+                )
+            time.sleep(_PARAM_POLL_S)
+
+    def _write_params(self, values: dict[str, float]) -> None:
+        """Write PX4 parameters through MAVROS, in the given order.
+
+        Raises:
+            RobotError: MAVROS reports a write as failed.
+        """
+        request = SetParameters.Request()
+        request.parameters = [
+            Parameter(
+                name=name,
+                value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value),
+            )
+            for name, value in values.items()
+        ]
+        response = self._call_param_service(self._set_params_client, request)
+        for (name, value), result in zip(values.items(), response.results):
+            if not result.successful:
+                raise RobotError(f"Writing PX4 parameter {name}={value:g} failed: {result.reason}")
+
+    def _call_param_service(
+        self, client: Client, request: GetParameters.Request | SetParameters.Request
+    ) -> GetParameters.Response | SetParameters.Response:
+        """Call a MAVROS parameter service and return its response.
+
+        Raises:
+            RobotError: The service is unavailable or doesn't answer within _PARAM_TIMEOUT_S.
+        """
+        if not client.wait_for_service(timeout_sec=_PARAM_TIMEOUT_S):
+            raise RobotError("MAVROS parameter service unavailable")
+        future = client.call_async(request)
+        deadline = time.monotonic() + _PARAM_TIMEOUT_S
+        while not future.done():
+            if time.monotonic() > deadline:
+                raise RobotError("MAVROS parameter request timed out")
+            time.sleep(0.01)
+        return future.result()

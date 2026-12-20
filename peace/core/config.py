@@ -233,7 +233,8 @@ class PeaceSettings(BaseSettings):
         default=None,
         gt=0,
         description="Speed limit in m/s: highest speed, in any direction, of every move PEACE "
-        "commands (unset = the flight controller picks the speed)",
+        "commands; PX4's speed caps are lowered to it while PEACE runs with control enabled "
+        "(unset = the flight controller picks the speed)",
     )
     action_command_timeout: float = Field(
         default=30.0,

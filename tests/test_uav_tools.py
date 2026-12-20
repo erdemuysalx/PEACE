@@ -17,11 +17,31 @@ from unittest.mock import MagicMock
 import pytest
 
 from peace.core.config import PeaceSettings
+from peace.exceptions import RobotError
 from peace.schemas import LocalizedObject, NoFlyZone, Scene, ToolResult
 from peace.services.constraint_enforcement_service import ConstraintEnforcementService
 
 _COMMAND_TIMEOUT = 0.5
 _TIMEOUT = 5.0
+
+# rcl_interfaces/msg/ParameterType.
+_NOT_SET = 0
+_DOUBLE = 3
+
+# PX4's defaults for its speed caps and the speeds it clamps to them.
+_PX4_DEFAULTS = {
+    "MPC_XY_VEL_MAX": 12.0,
+    "MPC_Z_VEL_MAX_UP": 3.0,
+    "MPC_Z_VEL_MAX_DN": 1.5,
+    "MPC_XY_VEL_ALL": -10.0,
+    "MPC_Z_VEL_ALL": -3.0,
+    "MPC_XY_CRUISE": 5.0,
+    "MPC_VEL_MANUAL": 10.0,
+    "MPC_VEL_MAN_BACK": -1.0,
+    "MPC_VEL_MAN_SIDE": -1.0,
+    "MPC_Z_V_AUTO_UP": 3.0,
+    "MPC_Z_V_AUTO_DN": 1.5,
+}
 
 
 class _PoseStamped:
@@ -84,6 +104,9 @@ class _SimDrone:
     velocity of `speed` m/s east (0 by default). Its clock runs at `real_time_factor` times
     wall time, it flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
     own cap; unlimited by default), and `setpoint_times` holds each setpoint's arrival on it.
+    Its PX4 parameters (`params`, PX4's defaults unless given) are served through MAVROS's
+    parameter services and react to a change the way PX4's position controller does; with
+    `params_loaded=False` MAVROS has not pulled them yet and reports each one as not set.
     """
 
     def __init__(
@@ -101,9 +124,16 @@ class _SimDrone:
         speed=0.0,
         real_time_factor=1.0,
         top_speed=math.inf,
+        params: dict[str, float] | None = None,
+        params_loaded=True,
     ) -> None:
         self._observation = observation
         self._settings = settings
+        self.params = {**_PX4_DEFAULTS, **(params or {})}
+        self._px4_parameters_update()
+        self._params_loaded = params_loaded
+        # ("get", name) and ("set", name, value), in the order MAVROS received them.
+        self.param_calls: list[tuple[str, str] | tuple[str, str, float]] = []
         self._reach = reach
         self._turns = turns
         self._lands = lands
@@ -138,7 +168,12 @@ class _SimDrone:
         return SimpleNamespace(publish=self._setpoint)
 
     def create_client(self, srv_type, name: str, callback_group=None) -> _Client:
-        handlers = {"/mavros/set_mode": self._set_mode, "/mavros/cmd/arming": self._arming}
+        handlers = {
+            "/mavros/set_mode": self._set_mode,
+            "/mavros/cmd/arming": self._arming,
+            "/mavros/param/get_parameters": self._get_parameters,
+            "/mavros/param/set_parameters": self._set_parameters,
+        }
         return _Client(handlers.get(name, lambda _: SimpleNamespace(success=False)))
 
     # Scenario control.
@@ -225,6 +260,41 @@ class _SimDrone:
         self._report()
         return SimpleNamespace(success=True)
 
+    def _get_parameters(self, request) -> SimpleNamespace:
+        self.param_calls.extend(("get", name) for name in request.names)
+        values = []
+        for name in request.names:
+            if self._params_loaded and name in self.params:
+                values.append(SimpleNamespace(type=_DOUBLE, double_value=self.params[name]))
+            else:
+                values.append(SimpleNamespace(type=_NOT_SET, double_value=0.0))
+        return SimpleNamespace(values=values)
+
+    def _set_parameters(self, request) -> SimpleNamespace:
+        for parameter in request.parameters:
+            assert parameter.value.type == _DOUBLE
+            self.param_calls.append(("set", parameter.name, parameter.value.double_value))
+            self.params[parameter.name] = parameter.value.double_value
+        self._px4_parameters_update()
+        return SimpleNamespace(
+            results=[SimpleNamespace(successful=True, reason="") for _ in request.parameters]
+        )
+
+    def _px4_parameters_update(self) -> None:
+        """PX4's position controller on a parameter change (MulticopterPositionControl.cpp)."""
+        p = self.params
+        if p["MPC_XY_VEL_ALL"] >= 0.0:
+            p["MPC_XY_VEL_MAX"] = p["MPC_XY_CRUISE"] = p["MPC_VEL_MANUAL"] = p["MPC_XY_VEL_ALL"]
+        if p["MPC_Z_VEL_ALL"] >= 0.0:
+            p["MPC_Z_VEL_MAX_UP"] = p["MPC_Z_V_AUTO_UP"] = p["MPC_Z_VEL_ALL"]
+            p["MPC_Z_VEL_MAX_DN"] = p["MPC_Z_V_AUTO_DN"] = p["MPC_Z_VEL_ALL"] * 0.75
+        p["MPC_XY_CRUISE"] = min(p["MPC_XY_CRUISE"], p["MPC_XY_VEL_MAX"])
+        p["MPC_VEL_MANUAL"] = min(p["MPC_VEL_MANUAL"], p["MPC_XY_VEL_MAX"])
+        p["MPC_VEL_MAN_BACK"] = min(p["MPC_VEL_MAN_BACK"], p["MPC_VEL_MANUAL"])
+        p["MPC_VEL_MAN_SIDE"] = min(p["MPC_VEL_MAN_SIDE"], p["MPC_VEL_MANUAL"])
+        p["MPC_Z_V_AUTO_UP"] = min(p["MPC_Z_V_AUTO_UP"], p["MPC_Z_VEL_MAX_UP"])
+        p["MPC_Z_V_AUTO_DN"] = min(p["MPC_Z_V_AUTO_DN"], p["MPC_Z_VEL_MAX_DN"])
+
     def _report(self) -> None:
         with self._lock:
             x, y, z, yaw_deg = self.pose
@@ -276,6 +346,17 @@ class _ToolSeam:
         ros_stubs["geometry_msgs.msg"].Quaternion = SimpleNamespace
         ros_stubs["mavros_msgs.srv"].SetMode = SimpleNamespace(Request=SimpleNamespace)
         ros_stubs["mavros_msgs.srv"].CommandBool = SimpleNamespace(Request=SimpleNamespace)
+        ros_stubs["rcl_interfaces.msg"].Parameter = SimpleNamespace
+        ros_stubs["rcl_interfaces.msg"].ParameterValue = SimpleNamespace
+        ros_stubs["rcl_interfaces.msg"].ParameterType = SimpleNamespace(
+            PARAMETER_NOT_SET=_NOT_SET, PARAMETER_DOUBLE=_DOUBLE
+        )
+        ros_stubs["rcl_interfaces.srv"].GetParameters = SimpleNamespace(
+            Request=SimpleNamespace, Response=SimpleNamespace
+        )
+        ros_stubs["rcl_interfaces.srv"].SetParameters = SimpleNamespace(
+            Request=SimpleNamespace, Response=SimpleNamespace
+        )
         from peace.nodes import observation
         from peace.platforms import uav_tools
 
@@ -1493,6 +1574,106 @@ def test_tools_without_a_speed_argument_reject_one_without_commanding_anything(s
     assert result.message.startswith(f"ERROR: Bad arguments for '{tool}':")
     assert s.drone.setpoints == []
     assert s.drone.modes == []
+
+
+# ── PX4 speed caps ────────────────────────────────────────────────────────────
+
+_SPEED_CAPS = ("MPC_XY_VEL_MAX", "MPC_Z_VEL_MAX_UP", "MPC_Z_VEL_MAX_DN")
+
+
+def test_with_a_speed_limit_px4s_speed_caps_are_lowered_to_it_at_startup(seam):
+    s = seam(max_speed=2.0)
+
+    s.tools.apply_speed_caps()
+
+    assert [s.drone.params[name] for name in _SPEED_CAPS] == [2.0, 2.0, 1.5]
+    writes = [call for call in s.drone.param_calls if call[0] == "set"]
+    assert writes == [("set", name, value) for name, value in zip(_SPEED_CAPS, [2.0, 2.0, 1.5])]
+    # Read back: every cap is read after the last write.
+    last_write = s.drone.param_calls.index(writes[-1])
+    read_back = {call[1] for call in s.drone.param_calls[last_write:] if call[0] == "get"}
+    assert read_back >= set(_SPEED_CAPS)
+
+
+@pytest.mark.parametrize(
+    ("override", "cap", "reads"),
+    [
+        ({"MPC_XY_VEL_ALL": 3.0}, "MPC_XY_VEL_MAX", 3),
+        ({"MPC_Z_VEL_ALL": 4.0}, "MPC_Z_VEL_MAX_UP", 4),
+    ],
+)
+def test_a_speed_cap_that_px4_overwrites_fails_startup_naming_the_parameter(
+    seam, override, cap, reads
+):
+    s = seam(max_speed=2.0, params=override)
+
+    with pytest.raises(RobotError) as error:
+        s.tools.apply_speed_caps()
+
+    (overrider,) = override
+    assert str(error.value) == (
+        f"PX4 speed cap {cap} reads {reads} m/s after writing 2 m/s; "
+        f"PX4 changed it (e.g. {overrider} >= 0 overwrites it)"
+    )
+
+
+def test_a_speed_cap_mavros_has_not_pulled_fails_startup_naming_the_parameter(seam, monkeypatch):
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_PARAM_TIMEOUT_S", 0.2)
+    s = seam(max_speed=2.0, params_loaded=False)
+
+    with pytest.raises(RobotError) as error:
+        s.tools.apply_speed_caps()
+
+    assert str(error.value) == "PX4 parameter MPC_XY_VEL_MAX not available from MAVROS after 0.2 s"
+    assert [call for call in s.drone.param_calls if call[0] == "set"] == []
+
+
+def test_stopping_restores_the_caps_and_the_speeds_px4_lowered_to_them(seam):
+    s = seam(max_speed=2.0, params={"MPC_VEL_MAN_BACK": 8.0})
+    s.tools.apply_speed_caps()
+    # PX4 clamped its cruise, manual and climb speeds to the lowered caps.
+    assert [s.drone.params[n] for n in ("MPC_XY_CRUISE", "MPC_VEL_MANUAL", "MPC_Z_V_AUTO_UP")] == [
+        2.0,
+        2.0,
+        2.0,
+    ]
+
+    s.tools.restore_speed_caps()
+
+    assert s.drone.params == {**_PX4_DEFAULTS, "MPC_VEL_MAN_BACK": 8.0}
+
+
+@pytest.mark.parametrize(
+    ("max_speed", "control"), [(None, True), (2.0, False)], ids=["no-speed-limit", "dry-run"]
+)
+def test_without_a_speed_limit_or_with_control_disabled_no_parameter_is_read_or_written(
+    seam, max_speed, control
+):
+    s = seam(max_speed=max_speed)
+    s.settings.action_enable_control = control
+
+    s.tools.apply_speed_caps()
+    s.tools.restore_speed_caps()
+
+    assert s.drone.param_calls == []
+    assert s.drone.params == _PX4_DEFAULTS
+
+
+def test_with_px4s_caps_at_the_limit_a_slower_move_is_still_paced_at_its_own_speed(seam):
+    s = _speed_seam(seam, max_speed=2.0)
+    s.tools.apply_speed_caps()
+
+    result = s.tools.execute("waypoint", {"x": 1.0, "y": 0.0, "speed": 1.0})
+    setpoints = _settled_setpoints(s)
+
+    assert result.outcome == "succeeded", result.message
+    assert s.drone.params["MPC_XY_VEL_MAX"] == 2.0
+    # 1 m/s at the 10 Hz stream rate: 0.1 m per setpoint, half of what the caps allow.
+    gaps = _gaps((0.0, 0.0, 10.0), setpoints)
+    assert max(gaps) == pytest.approx(0.1)
+    assert all(gap <= 0.1 + 1e-9 for gap in gaps)
 
 
 # ── Interruption and safety stop ──────────────────────────────────────────────
