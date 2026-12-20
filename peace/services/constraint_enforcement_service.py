@@ -85,11 +85,11 @@ class ConstraintEnforcementService:
                 )
 
     def require_height_above_ground(self, height_above_ground: float | None, action: str) -> None:
-        """Refuse a descent or landing while the height above ground is unknown.
+        """Refuse a descent while the height above ground is unknown.
 
         Args:
             height_above_ground: The drone's current height above ground, None if unknown.
-            action: The refused action, for the message (e.g. "landing").
+            action: The refused action, for the message (e.g. "descending from 5.0 m to 3.0 m").
 
         Raises:
             SafetyViolationError: height_above_ground is None.

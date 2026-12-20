@@ -515,6 +515,44 @@ def test_a_landing_succeeds_at_touchdown_before_the_drone_disarms(seam):
     assert s.observation.get_robot_state().armed
 
 
+def _make_touchdown_budget_the_drop(monkeypatch) -> None:
+    """Make the touchdown budget the drop in metres, as seconds; call after building the seam.
+
+    Imported before the seam swaps in the ROS message stubs, uav_tools would bind mocks.
+    """
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_LAND_DESCENT_RATE", 1.0)
+    monkeypatch.setattr(uav_tools, "_LAND_SLACK_S", 0.0)
+
+
+def test_a_landing_over_ground_below_the_origin_waits_for_the_height_above_ground(
+    seam, monkeypatch
+):
+    # Altitude 0.5 m, height above ground 2.5 m: touchdown after 1 s, within 2.5 s but not 0.5 s.
+    s = seam(ground=lambda x, y: -2.0, touchdown_delay=1.0)
+    _make_touchdown_budget_the_drop(monkeypatch)
+    s.drone.spawn(0.0, 0.0, 0.5, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result == ToolResult(outcome="succeeded", message="Landed at (0.0,0.0), altitude=-2.00m")
+
+
+def test_a_landing_on_a_roof_times_out_by_the_height_above_ground_not_the_altitude(
+    seam, monkeypatch
+):
+    # Altitude 2.5 m, height above ground 0.5 m: touchdown after 1 s, past the 0.5 s budget.
+    s = seam(ground=lambda x, y: 2.0, touchdown_delay=1.0)
+    _make_touchdown_budget_the_drop(monkeypatch)
+    s.drone.spawn(0.0, 0.0, 2.5, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result.outcome == "failed"
+    assert result.message.startswith("Land timeout")
+
+
 # ── Landing constraints ───────────────────────────────────────────────────────
 
 
@@ -1353,8 +1391,6 @@ def test_a_landing_is_not_stopped_by_the_minimum_clearance_on_its_way_down(seam)
             {"label": "person", "z": 3.0},
             "descending from 5.0 m to 3.0 m is refused",
         ),
-        ("land", {}, "landing is refused"),
-        ("land", {"x": 5.0, "y": 0.0}, "landing is refused"),
     ],
 )
 def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_commanding_anything(
@@ -1373,6 +1409,28 @@ def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_comman
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ({}, "Landed at (0.0,0.0), altitude=0.00m"),
+        ({"x": 5.0, "y": 0.0}, "Landed at (5.0,0.0), altitude=0.00m"),
+    ],
+)
+def test_a_landing_with_unknown_height_above_ground_lands_through_auto_land(
+    seam, monkeypatch, args, message
+):
+    # The budget falls back to the 2.5 m Altitude: touchdown after 1 s is within it.
+    s = seam(rangefinder=False, touchdown_delay=1.0)
+    _make_touchdown_budget_the_drop(monkeypatch)
+    s.drone.spawn(0.0, 0.0, 2.5, 0.0, airborne=True)
+
+    result = s.tools.execute("land", args)
+
+    assert result == ToolResult(outcome="succeeded", message=message)
+    assert s.drone.modes[-1] == "AUTO.LAND"
+    assert s.observation.get_robot_state().height_above_ground is None
 
 
 @pytest.mark.parametrize(

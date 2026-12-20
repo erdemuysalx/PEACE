@@ -330,11 +330,13 @@ class UAVTools(RobotTools):
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
-        Fails without landing if the height above ground is unknown, a given (x, y) violates a
-        Geofence, or the landing check refuses. Holds the measured position and fails if PX4
-        doesn't switch to AUTO.LAND. Returns the move's result without landing if the move to
-        (x, y) does not succeed (the minimum-clearance monitor watches it and aborts it on a
-        breach).
+        Lands through PX4's AUTO.LAND, also with the height above ground unknown, and succeeds
+        once PX4 reports on-ground. The touchdown wait scales with the height above ground,
+        or with the altitude when it is unknown. Fails without landing if a given (x, y)
+        violates a Geofence or the landing check refuses. Holds the measured position and
+        fails if PX4 doesn't switch to AUTO.LAND. Returns the move's result without landing if
+        the move to (x, y) does not succeed (the minimum-clearance monitor watches it and
+        aborts it on a breach).
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
@@ -344,7 +346,6 @@ class UAVTools(RobotTools):
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
         try:
-            self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
             if x is not None or y is not None:
                 # Checked here too, because a spot within LANDING_SITE_TOLERANCE skips the move.
                 self._constraint_svc.validate_position(
@@ -388,11 +389,13 @@ class UAVTools(RobotTools):
             return ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
         self._stop_stream()
 
-        # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s to touch down.
-        state_at_land = self._observation.get_robot_state()
+        # The touchdown budget scales with the drop: a 28 m hover needs ~40 s to touch down.
+        # Without a Height above ground the Altitude stands in for it (ADR-0004).
+        drop = before_landing.height_above_ground
+        if drop is None:
+            drop = before_landing.position_z
         descent_budget = max(
-            self._settings.action_command_timeout,
-            state_at_land.position_z / _LAND_DESCENT_RATE + _LAND_SLACK_S,
+            self._settings.action_command_timeout, drop / _LAND_DESCENT_RATE + _LAND_SLACK_S
         )
         deadline = self._now() + descent_budget
 
