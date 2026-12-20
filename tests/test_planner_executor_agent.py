@@ -86,8 +86,21 @@ class FakeObservationNode:
 class FakeTools:
     """Tool set that returns queued results; a result may be a callable run at execution time.
 
-    `link_is_lost` is what `link_lost` reports.
+    `link_is_lost` is what `link_lost` reports. Tool names and argument checks are the
+    UAV tool set's.
     """
+
+    @staticmethod
+    def tool_names() -> list[str]:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.tool_names()
+
+    @staticmethod
+    def check_call(tool_name: str, arguments: dict) -> str | None:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.check_call(tool_name, arguments)
 
     def __init__(self, *results) -> None:
         self.results = list(results)
@@ -255,6 +268,20 @@ def test_plan_is_requested_with_an_inlined_non_strict_json_schema_keeping_tool_a
     assert list(tool_call["properties"]) == ["tool", "args", "reasoning"]
     # llama.cpp and vLLM default a free-form object to no keys at all.
     assert tool_call["properties"]["args"]["additionalProperties"] is True
+
+
+def test_plan_format_lists_the_tool_names_as_an_enum_on_the_tool_field(make_agent):
+    from peace.platforms.uav_tools import UAVTools
+
+    llm = FakeLlm(_plan(("land", {})))
+    agent = make_agent(llm, FakeTools(_succeeded("Landed")))
+
+    agent.run("land")
+
+    (response_format,) = llm.response_formats
+    tool_call = response_format["json_schema"]["schema"]["properties"]["steps"]["items"]
+    assert tool_call["properties"]["tool"]["enum"] == UAVTools.tool_names()
+    assert {"takeoff", "land", "waypoint"} <= set(UAVTools.tool_names())
 
 
 def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
@@ -630,6 +657,109 @@ def test_failed_plans_spend_the_replan_budget_and_fail_with_the_last_error(make_
     assert state.message == state.plans[-1].error
     assert "Invalid JSON" in state.message
     assert tools.calls == []
+
+
+_INVALID_STEPS = {
+    "unknown-tool": (("fly", {"x": 1.0}), "step 3 fly({'x': 1.0}): Unknown tool 'fly'"),
+    "missing-argument": (
+        ("waypoint", {"x": 1.0}),
+        (
+            "step 3 waypoint({'x': 1.0}): Bad arguments for 'waypoint': "
+            "missing a required argument: 'y'"
+        ),
+    ),
+    "unexpected-argument": (
+        ("takeoff", {"height": 5.0, "speed": 1.0}),
+        (
+            "step 3 takeoff({'height': 5.0, 'speed': 1.0}): Bad arguments for 'takeoff': "
+            "got an unexpected keyword argument 'speed'"
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize(("step", "error"), _INVALID_STEPS.values(), ids=_INVALID_STEPS.keys())
+def test_a_plan_with_an_invalid_late_step_runs_no_step_and_is_fed_back(make_agent, step, error):
+    answer = _plan(("arm", {}), ("takeoff", {"height": 5.0}), step)
+    llm = FakeLlm(answer, _plan(("land", {})))
+    tools = FakeTools(_succeeded("Landed"))
+    agent = make_agent(llm, tools)
+
+    agent.run("take off")
+
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 1
+    assert tools.calls == [("land", {})]
+    failed_plan, plan = state.plans
+    assert failed_plan.error == f"The plan was not executed: {error}"
+    assert [s.tool for s in failed_plan.steps] == ["arm", "takeoff", step[0]]
+    assert failed_plan.answer == answer
+    assert (plan.error, plan.answer) == (None, None)
+    assert f"Failed plan: The plan was not executed: {error}\n\n" in llm.user_message(1)
+
+
+def test_every_invalid_step_is_named_in_the_error(make_agent):
+    llm = FakeLlm(_plan(("fly", {}), ("land", {"z": 0.0})), _plan(abort=True))
+    agent = make_agent(llm, FakeTools())
+
+    agent.run("land")
+
+    assert agent.execution_state.plans[0].error == (
+        "The plan was not executed: step 1 fly({}): Unknown tool 'fly'; "
+        "step 2 land({'z': 0.0}): Bad arguments for 'land': "
+        "got an unexpected keyword argument 'z'"
+    )
+
+
+def test_an_invalid_revised_plan_runs_no_step_and_keeps_the_tool_failure_in_the_prompt(
+    make_agent,
+):
+    llm = FakeLlm(
+        _plan(("takeoff", {}), ("land", {})),
+        _plan(("takeoff", {}), ("fly", {})),
+        _plan(("land", {})),
+    )
+    tools = FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed"))
+    agent = make_agent(llm, tools)
+
+    agent.run("take off and land")
+
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 2
+    assert tools.calls == [("takeoff", {}), ("land", {})]
+    assert state.plans[1].error == ("The plan was not executed: step 2 fly({}): Unknown tool 'fly'")
+    replan = llm.user_message(2)
+    assert "  message: ERROR: takeoff failed\n\n" in replan
+    assert f"Failed plan: {state.plans[1].error}\n\n" in replan
+
+
+def test_invalid_plans_spend_the_replan_budget_and_fail_with_the_last_error(make_agent):
+    llm = FakeLlm(_plan(("fly", {})), _plan(("land", {"z": 0.0})))
+    tools = FakeTools()
+    agent = make_agent(llm, tools, max_replan_depth=1)
+
+    agent.run("land")
+
+    state = agent.execution_state
+    assert state.state == "failed"
+    assert state.replan_count == 1
+    assert len(llm.messages) == 2
+    assert state.message == state.plans[-1].error
+    assert "Bad arguments for 'land'" in state.message
+    assert tools.calls == []
+
+
+def test_an_abort_with_an_invalid_step_ends_the_mission_as_aborted(make_agent):
+    llm = FakeLlm(_plan(("fly", {}), reasoning="No route", abort=True))
+    agent = make_agent(llm, FakeTools())
+
+    agent.run("fly away")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("aborted", "No route")
+    assert state.plans[0].error is None
 
 
 def test_the_replan_prompt_lists_the_failed_tool_record_and_identical_calls_by_position(

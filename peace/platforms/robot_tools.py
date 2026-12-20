@@ -10,6 +10,7 @@ providing _navigate_to_waypoint, _hold_position, and stop_safely.
 
 from __future__ import annotations
 
+import inspect
 import math
 import threading
 from abc import ABC, abstractmethod
@@ -115,36 +116,53 @@ class RobotTools(ABC):
 
         Returns:
             The tool's result; an interruption becomes an aborted result, and an unknown
-            tool, bad arguments or an exception inside the tool a failed one. On a Link loss
-            (see `link_lost`) the tool aborts with NO_LINK: before it starts, without commanding
-            anything; at its next wait; or when it ends unsuccessfully with the link lost.
+            tool, bad arguments (see `check_call`) or an exception inside the tool a failed
+            one. On a Link loss (see `link_lost`) the tool aborts with NO_LINK: before it
+            starts, without commanding anything; at its next wait; or when it ends
+            unsuccessfully with the link lost.
         """
-        fn = self._tools.get(tool_name)
-        if fn is None:
-            return ToolResult(outcome="failed", message=f"ERROR: Unknown tool '{tool_name}'")
-        if self.link_lost():
+        if error := self.check_call(tool_name, arguments):
+            result = ToolResult(outcome="failed", message=f"ERROR: {error}")
+        elif self.link_lost():
             return NO_LINK
-        try:
-            result = fn(self, **arguments)
-        except ToolInterrupted:
-            return ToolResult(
-                outcome="aborted", message=f"Interrupted: '{tool_name}' stopped before completion"
-            )
-        except LinkLost:
-            return NO_LINK
-        except TypeError as e:
-            result = ToolResult(
-                outcome="failed", message=f"ERROR: Bad arguments for '{tool_name}': {e}"
-            )
-        except Exception as e:
-            result = ToolResult(
-                outcome="failed", message=f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
-            )
+        else:
+            try:
+                result = self._tools[tool_name](self, **arguments)
+            except ToolInterrupted:
+                return ToolResult(
+                    outcome="aborted",
+                    message=f"Interrupted: '{tool_name}' stopped before completion",
+                )
+            except LinkLost:
+                return NO_LINK
+            except Exception as e:
+                result = ToolResult(
+                    outcome="failed",
+                    message=f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}",
+                )
         # A link lost before the tool's first wait shows up as a refused command (e.g. a mode
         # switch never confirmed), and whatever went wrong, no plan can be flown without it.
         if result.outcome != "succeeded" and self.link_lost():
             return NO_LINK
         return result
+
+    @classmethod
+    def check_call(cls, tool_name: str, arguments: dict) -> str | None:
+        """Check a call against the tool set without running it.
+
+        Returns:
+            None when the tool exists and the arguments bind to its signature, else why not:
+            `Unknown tool '<name>'` or `Bad arguments for '<name>': <reason>`.
+        """
+        fn = cls._tools.get(tool_name)
+        if fn is None:
+            return f"Unknown tool '{tool_name}'"
+        try:
+            # None stands in for self: the registry holds unbound functions.
+            inspect.signature(fn).bind(None, **arguments)
+        except TypeError as e:
+            return f"Bad arguments for '{tool_name}': {e}"
+        return None
 
     def link_lost(self) -> bool:
         """Return True on a Link loss while control is enabled; a dry run never loses it."""

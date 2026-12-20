@@ -123,6 +123,18 @@ class _FakeTools:
     def link_lost(self) -> bool:
         return False
 
+    @staticmethod
+    def tool_names() -> list[str]:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.tool_names()
+
+    @staticmethod
+    def check_call(tool_name: str, arguments: dict) -> str | None:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.check_call(tool_name, arguments)
+
     def clear_interrupt(self) -> None:
         pass
 

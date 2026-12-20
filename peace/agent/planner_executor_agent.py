@@ -45,18 +45,20 @@ class _PlanResponse(BaseModel):
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
 
-def _plan_response_format() -> dict:
-    """Return the plan's standard `json_schema` response_format, with the tool call inlined."""
+def _plan_response_format(tool_names: list[str]) -> dict:
+    """Return the plan's standard `json_schema` response_format, with the tool call inlined.
+
+    The tool call's `tool` field is limited to tool_names.
+    """
     schema = _PlanResponse.model_json_schema()
     # llama.cpp's $ref support is unverified; the tool call is the only definition.
-    schema["properties"]["steps"]["items"] = schema.pop("$defs")["ToolCall"]
+    tool_call = schema.pop("$defs")["ToolCall"]
+    tool_call["properties"]["tool"]["enum"] = tool_names
+    schema["properties"]["steps"]["items"] = tool_call
     return {
         "type": "json_schema",
         "json_schema": {"name": "mission_plan", "schema": schema, "strict": False},
     }
-
-
-_PLAN_RESPONSE_FORMAT = _plan_response_format()
 
 
 class PlannerExecutorAgent(Agent):
@@ -64,11 +66,13 @@ class PlannerExecutorAgent(Agent):
 
     A step's Tool outcome decides what happens next, whatever its message says: an
     `aborted` step ends the Mission as aborted without asking the language model. A
-    `failed` step, or a failed plan (an empty or invalid planning answer), goes back to
-    the language model with its reason, up to `max_replan_depth` replans; the model
+    `failed` step, or a failed plan, goes back to the language model with its reason, up
+    to `max_replan_depth` replans; the model
     answers with a revised plan or an abort, which ends the Mission as aborted. A Link
     loss before the first planning call or a replan call ends the Mission as aborted
-    without asking the language model, since no plan could be flown. Plans
+    without asking the language model, since no plan could be flown. A failed plan is
+    an empty or invalid planning answer, or a plan with a step whose tool is unknown or
+    whose arguments don't bind to it; every step is checked before the first runs. Plans
     and Tool records accumulate in the Execution state, and every plan gets a fresh
     plan id while the Mission keeps its mission id.
     """
@@ -86,6 +90,7 @@ class PlannerExecutorAgent(Agent):
         """Store the collaborators and the replan budget (see `Agent.__init__`)."""
         super().__init__(llm, observation, tools, monitor, system_prompt, memory)
         self._max_replan_depth = max_replan_depth
+        self._plan_response_format = _plan_response_format(tools.tool_names())
 
     def run(self, query: str) -> None:
         """Plan, execute and replan one mission until it is terminal (see `Agent.run`)."""
@@ -194,7 +199,8 @@ class PlannerExecutorAgent(Agent):
     def _request_plan(self, user_message: str) -> MissionPlan:
         """Ask the language model for a plan and record its answer with a fresh plan id.
 
-        An empty or invalid answer is recorded as a failed plan, with its error and raw answer.
+        An empty or invalid answer, or a plan with a step the tools reject (see
+        `RobotTools.check_call`), is recorded as a failed plan, with its error and raw answer.
 
         Raises:
             _Cancelled: Once `cancel` was called; an abandoned call ends in the background.
@@ -210,7 +216,7 @@ class PlannerExecutorAgent(Agent):
         def call() -> None:
             try:
                 answer.set_result(
-                    self._llm.chat(messages=messages, response_format=_PLAN_RESPONSE_FORMAT)
+                    self._llm.chat(messages=messages, response_format=self._plan_response_format)
                 )
             except Exception as e:
                 answer.set_exception(e)
@@ -233,14 +239,14 @@ class PlannerExecutorAgent(Agent):
                 answer=raw,
             )
         else:
-            empty = not response.abort and not response.steps
+            error = None if response.abort else self._check_steps(response.steps)
             plan = MissionPlan(
                 steps=response.steps,
                 reasoning=response.reasoning,
                 safety_checks=response.safety_checks,
                 abort=response.abort,
-                error=_EMPTY_PLAN if empty else None,
-                answer=raw if empty else None,
+                error=error,
+                answer=None if error is None else raw,
             )
         logger.info(
             f"[PLAN] abort={plan.abort}, {len(plan.steps)} step(s), error={plan.error}: "
@@ -248,6 +254,17 @@ class PlannerExecutorAgent(Agent):
         )
         self._monitor.add_plan(plan)
         return plan
+
+    def _check_steps(self, steps: list[ToolCall]) -> str | None:
+        """Return why a plan's steps can't be executed, or None if every step can."""
+        if not steps:
+            return _EMPTY_PLAN
+        errors = [
+            f"step {i} {_format_invocation(step)}: {error}"
+            for i, step in enumerate(steps, start=1)
+            if (error := self._tools.check_call(step.tool, step.args))
+        ]
+        return f"The plan was not executed: {'; '.join(errors)}" if errors else None
 
     def _raise_if_cancelled(self) -> None:
         """Raise _Cancelled once `cancel` was called."""
@@ -262,7 +279,12 @@ class PlannerExecutorAgent(Agent):
 
 def _format_call(call: ToolCall | ToolRecord) -> str:
     """Render a call as `tool(args): reasoning` for the replan prompt."""
-    return f"{call.tool}({call.args}): {call.reasoning}"
+    return f"{_format_invocation(call)}: {call.reasoning}"
+
+
+def _format_invocation(call: ToolCall | ToolRecord) -> str:
+    """Render a call as `tool(args)`."""
+    return f"{call.tool}({call.args})"
 
 
 def _format_failed_call(position: int, record: ToolRecord) -> str:
