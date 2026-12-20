@@ -113,6 +113,11 @@ def _format_height_above_ground(height_above_ground: float | None, decimals: int
     return f"{height_above_ground:.{decimals}f}m"
 
 
+def _format_flag(flag: bool | None) -> str:
+    """Render a Robot state flag as `True`/`False`, or `unknown` when it is None."""
+    return "unknown" if flag is None else str(flag)
+
+
 def _format_robot_state_history(history: list[RobotState], now: float) -> str:
     """Format robot-state snapshots as one row each: position, height above ground, yaw, mode."""
     lines = ["--- Robot State History (oldest → newest) ---"]
@@ -123,7 +128,7 @@ def _format_robot_state_history(history: list[RobotState], now: float) -> str:
             f"height_above_ground={_format_height_above_ground(snap.height_above_ground, 1)}  "
             f"yaw={snap.orientation_yaw:.0f}°  "
             f"mode={snap.flight_mode or '?'}  "
-            f"armed={snap.armed}"
+            f"armed={_format_flag(snap.armed)}"
         )
     lines.append("--- End of History ---")
     return "\n".join(lines)
@@ -149,14 +154,14 @@ def _format_scene_history(history: list[Scene], now: float) -> str:
 
 def _format_robot_state_block(robot_state: RobotState) -> str:
     """Format the robot state (position, height above ground, orientation, status) into a block."""
-    on_ground = "unknown" if robot_state.on_ground is None else robot_state.on_ground
     return (
         f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, "
         f"{robot_state.position_z:.2f}m), "
         f"Height Above Ground: {_format_height_above_ground(robot_state.height_above_ground, 2)}, "
         f"Yaw={robot_state.orientation_yaw:.1f}°\n"
-        f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, Armed: {robot_state.armed}, "
-        f"On Ground: {on_ground}"
+        f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, "
+        f"Armed: {_format_flag(robot_state.armed)}, "
+        f"On Ground: {_format_flag(robot_state.on_ground)}"
     )
 
 

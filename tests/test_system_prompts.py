@@ -237,8 +237,14 @@ def test_robot_state_block_shows_height_above_ground_after_the_position(height_a
 
 def test_robot_state_history_rows_show_height_above_ground_or_unknown():
     history = [
-        RobotState(timestamp=5.0, position_z=6.0, height_above_ground=2.04, flight_mode="OFFBOARD"),
-        RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD"),
+        RobotState(
+            timestamp=5.0,
+            position_z=6.0,
+            height_above_ground=2.04,
+            flight_mode="OFFBOARD",
+            armed=False,
+        ),
+        RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD", armed=False),
     ]
 
     context = build_context(RobotState(), _NO_SCENE, history, [], now=10.0)
@@ -250,6 +256,18 @@ def test_robot_state_history_rows_show_height_above_ground_or_unknown():
         "armed=False\n"
         "--- End of History ---"
     )
+
+
+def test_an_unknown_armed_flag_shows_as_unknown():
+    # A Link loss: armed and flight mode unknown, the pose kept.
+    lost = RobotState(timestamp=5.0, position_z=6.0)
+
+    context = build_context(lost, _NO_SCENE, [lost], [], now=10.0)
+
+    assert context.split("\n\n")[0].endswith(
+        "Flight Mode: UNKNOWN, Armed: unknown, On Ground: unknown"
+    )
+    assert context.split("\n\n")[-1].splitlines()[1].endswith("mode=?  armed=unknown")
 
 
 _NO_SCENE = Scene(timestamp=0.0, summary="", objects=[])

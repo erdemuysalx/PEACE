@@ -262,7 +262,7 @@ class UAVTools(RobotTools):
         """Disarm the drone motors; succeed at once if they already are."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
-        if not self._observation.get_robot_state().armed:
+        if self._observation.get_robot_state().armed is False:
             return ToolResult(outcome="succeeded", message="Already disarmed")
         if not self._set_arm(False):
             return ToolResult(outcome="failed", message="ERROR: Disarming failed")
@@ -414,10 +414,11 @@ class UAVTools(RobotTools):
 
         # AUTO.LAND keeps descending; a hold would need OFFBOARD and break off the landing.
         state_final = self._observation.get_robot_state()
+        armed = "unknown" if state_final.armed is None else state_final.armed
         return ToolResult(
             outcome="failed",
             message=(
-                f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
+                f"Land timeout — alt={state_final.position_z:.2f}m, armed={armed} "
                 f"at ({land_x:.1f},{land_y:.1f})"
             ),
         )
@@ -481,9 +482,11 @@ class UAVTools(RobotTools):
         )
 
     def _motion_refusal(self) -> ToolResult | None:
-        """Refuse movement while the drone is not airborne: disarmed or on the ground."""
+        """Refuse movement unless the drone is known to be armed and not on the ground."""
         state = self._observation.get_robot_state()
-        if not state.armed:
+        if state.armed is None:
+            reason = "armed state unknown"
+        elif not state.armed:
             reason = "disarmed"
         elif state.on_ground:
             reason = "on the ground"
@@ -505,11 +508,14 @@ class UAVTools(RobotTools):
             self._ensure_offboard_and_armed()
 
     def stop_safely(self) -> None:
-        """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream."""
+        """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream.
+
+        Returns within a moment of a Link loss, also when the simulator's clock has stopped.
+        """
         if self._observation.get_robot_state().flight_mode == "OFFBOARD":
             self._node.get_logger().info("Switching to AUTO.LOITER before stopping setpoints")
             self._set_mode("AUTO.LOITER", timeout=5.0)
-            self._sleep(0.5)
+            self._sleep(0.5, until_link_lost=True)
         self._stop_stream()
 
     # ── Internal navigation helpers ───────────────────────────────────────────
@@ -705,8 +711,9 @@ class UAVTools(RobotTools):
         """Switch PX4 to mode through MAVROS and wait until the Robot state reports it.
 
         Returns:
-            True once the reported flight mode equals mode, False if the request is refused
-            or the mode isn't reported within timeout seconds of the robot clock.
+            True once the reported flight mode equals mode, False if the request is refused,
+            the mode isn't reported within timeout seconds of the robot clock, or the link is
+            lost while waiting (at once, also when the simulator's clock has stopped).
         """
         if not self._set_mode_client.wait_for_service(timeout_sec=timeout):
             self._node.get_logger().error("Set mode service unavailable")
@@ -716,24 +723,39 @@ class UAVTools(RobotTools):
         future = self._set_mode_client.call_async(req)
         deadline = self._now() + timeout
         while not future.done():
+            if self._link_lost_while(f"setting mode {mode}"):
+                return False
             if self._now() > deadline:
                 self._node.get_logger().error("Set mode request timed out")
                 return False
-            self._sleep(0.01)
+            self._sleep(0.01, until_link_lost=True)
         result = future.result()
         if not (result and result.mode_sent):
             self._node.get_logger().error(f"Failed to set mode to {mode}")
             return False
         # mode_sent only means MAVROS sent the request; PX4 confirms through its heartbeat.
         while self._observation.get_robot_state().flight_mode != mode:
+            if self._link_lost_while(f"waiting for mode {mode}"):
+                return False
             if self._now() > deadline:
                 self._node.get_logger().error(f"PX4 did not report mode {mode} in time")
                 return False
-            self._sleep(0.05)
+            self._sleep(0.05, until_link_lost=True)
+        return True
+
+    def _link_lost_while(self, action: str) -> bool:
+        """Return True and log the action given up on a Link loss, else False."""
+        if not self.link_lost():
+            return False
+        self._node.get_logger().error(f"Link to the flight controller lost while {action}")
         return True
 
     def _set_arm(self, arm: bool, timeout: float = 5.0) -> bool:
-        """Call the MAVROS arming service and return True on success."""
+        """Call the MAVROS arming service and return True on success.
+
+        Returns False on a refusal, after timeout seconds of the robot clock, or at once on a
+        Link loss.
+        """
         if not self._arming_client.wait_for_service(timeout_sec=timeout):
             self._node.get_logger().error("Arming service unavailable")
             return False
@@ -742,10 +764,12 @@ class UAVTools(RobotTools):
         future = self._arming_client.call_async(req)
         deadline = self._now() + timeout
         while not future.done():
+            if self._link_lost_while("arming" if arm else "disarming"):
+                return False
             if self._now() > deadline:
                 self._node.get_logger().error("Arming request timed out")
                 return False
-            self._sleep(0.01)
+            self._sleep(0.01, until_link_lost=True)
         result = future.result()
         if result and result.success:
             self._node.get_logger().info("Armed" if arm else "Disarmed")

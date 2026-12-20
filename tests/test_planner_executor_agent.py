@@ -80,12 +80,19 @@ class FakeObservationNode:
 
 
 class FakeTools:
-    """Tool set that returns queued results; a result may be a callable run at execution time."""
+    """Tool set that returns queued results; a result may be a callable run at execution time.
+
+    `link_is_lost` is what `link_lost` reports.
+    """
 
     def __init__(self, *results) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, dict]] = []
         self.interrupted = False
+        self.link_is_lost = False
+
+    def link_lost(self) -> bool:
+        return self.link_is_lost
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
         self.calls.append((tool_name, arguments))
@@ -314,6 +321,42 @@ def test_a_failed_result_replans_whatever_its_wording(make_agent):
         ("waypoint", "failed"),
         ("land", "succeeded"),
     ]
+
+
+_LINK_LOST = "Mission aborted: link lost to the flight controller"
+
+
+def test_a_mission_during_a_link_loss_is_aborted_without_asking_the_language_model(make_agent):
+    llm = FakeLlm()
+    tools = FakeTools()
+    tools.link_is_lost = True
+    agent = make_agent(llm, tools)
+
+    agent.run("take off")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("aborted", _LINK_LOST)
+    assert (llm.messages, state.plans, tools.calls) == ([], [], [])
+
+
+def test_a_replan_during_a_link_loss_is_aborted_without_asking_the_language_model(make_agent):
+    llm = FakeLlm(_plan(("waypoint", {"x": 10.0, "y": 0.0})))
+    tools = FakeTools()
+
+    def fail_then_lose_the_link() -> ToolResult:
+        tools.link_is_lost = True
+        return _failed("Moved to waypoint (10.0,0.0,5.0)m (arrival timeout)")
+
+    tools.results.append(fail_then_lose_the_link)
+    agent = make_agent(llm, tools)
+
+    agent.run("fly east")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("aborted", _LINK_LOST)
+    assert len(llm.messages) == 1
+    assert state.replan_count == 0
+    assert [(s.tool, s.outcome) for s in state.tool_records] == [("waypoint", "failed")]
 
 
 _BREACH = (

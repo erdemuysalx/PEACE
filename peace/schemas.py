@@ -88,10 +88,20 @@ class Scene(BaseModel):
 
 
 class RobotState(BaseModel):
-    """Robot state — odometry, orientation, and operational status."""
+    """Robot state — odometry, orientation, and operational status.
+
+    During a Link loss, armed, flight mode, on-ground and height above ground are unknown,
+    and the pose (position, velocity, orientation) keeps its last values from
+    `pose_timestamp`.
+    """
 
     timestamp: float = Field(
         default=0.0, description="Wall-clock time the latest telemetry was received (seconds)"
+    )
+    pose_timestamp: float = Field(
+        default=0.0,
+        description="Wall-clock time the latest odometry (position, velocity, orientation) was "
+        "received (seconds); 0 until it arrives",
     )
     position_x: float = Field(default=0.0, description="Position X in local ENU frame (metres)")
     position_y: float = Field(default=0.0, description="Position Y in local ENU frame (metres)")
@@ -105,18 +115,24 @@ class RobotState(BaseModel):
     orientation_pitch: float = Field(default=0.0, description="Pitch angle in degrees")
     orientation_yaw: float = Field(default=0.0, description="Yaw angle in degrees")
 
-    flight_mode: Optional[str] = Field(default=None, description="Current flight/operational mode")
-    armed: bool = Field(default=False, description="True when vehicle is armed")
-    connected: bool = Field(default=False, description="True when vehicle is connected")
+    flight_mode: Optional[str] = Field(
+        default=None, description="Current flight/operational mode; None when unknown"
+    )
+    armed: bool | None = Field(
+        default=None, description="True when vehicle is armed; None when unknown"
+    )
+    connected: bool = Field(
+        default=False, description="True when the flight-controller link is up (no Link loss)"
+    )
     on_ground: bool | None = Field(
         default=None,
         description="True when the flight controller reports the vehicle on the ground; "
-        "None until it reports",
+        "None until it reports and during a Link loss",
     )
     height_above_ground: float | None = Field(
         default=None,
         description="Distance straight down to the surface below (metres), from the downward "
-        "rangefinder corrected by the tilt; None without a valid reading",
+        "rangefinder corrected by the tilt; None without a valid reading or during a Link loss",
     )
 
 
@@ -209,7 +225,8 @@ class ToolResult(BaseModel):
         ...,
         description=(
             "succeeded; failed (could not do it, or refused before commanding anything); "
-            "aborted (stopped by a safety rule or the operator while it ran)"
+            "aborted (stopped by a safety rule, the operator or a Link loss while it ran, "
+            "or found the link already lost)"
         ),
     )
     message: str = Field(..., description="What happened, in words the language model reads")

@@ -34,13 +34,20 @@ class _String:
 
 
 class _FakeClock:
-    """Stand-in for the time module with a settable time()."""
+    """Stand-in for the time module with a settable time().
+
+    monotonic() stands still, so jumps of time() never make the flight-controller status
+    stale (a Link loss is covered by the Observation node's tests).
+    """
 
     def __init__(self, now: float) -> None:
         self.now = now
 
     def time(self) -> float:
         return self.now
+
+    def monotonic(self) -> float:
+        return 0.0
 
 
 class _Gate:
@@ -111,6 +118,9 @@ class _FakeTools:
 
     def interrupt(self) -> None:
         pass
+
+    def link_lost(self) -> bool:
+        return False
 
     def clear_interrupt(self) -> None:
         pass

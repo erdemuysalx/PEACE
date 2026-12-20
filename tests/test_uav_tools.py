@@ -82,8 +82,15 @@ class _SimClock:
         self._real_time_factor = real_time_factor
         self._wall_start = time.monotonic()
         self._sim_start = time.time()
+        self._frozen_at: float | None = None
+
+    def freeze(self) -> None:
+        """Stop sim time for good, as a simulator that hangs does."""
+        self._frozen_at = self.seconds()
 
     def seconds(self) -> float:
+        if self._frozen_at is not None:
+            return self._frozen_at
         return self._sim_start + (time.monotonic() - self._wall_start) * self._real_time_factor
 
     def now(self) -> SimpleNamespace:
@@ -102,9 +109,9 @@ class _SimDrone:
     (PX4 disarms only seconds after touchdown); with a `touchdown_delay` it first hangs 0.2 m
     above the ground, in the air, for that long. `ground(x, y)` is the altitude of the surface
     below; the drone reports being on the ground at or below it, and its rangefinder reports
-    the height above ground (NaN without a `rangefinder`). It reports a
-    velocity of `speed` m/s east (0 by default). Its clock runs at `real_time_factor` times
-    wall time, it flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
+    the height above ground (NaN without a `rangefinder`). It reports a velocity of `speed` m/s
+    east (0 by default); after `lose_link` it reports nothing more. Its clock runs at
+    `real_time_factor` times wall time, it flies toward a setpoint at no more than `top_speed` m/s of that clock (PX4's
     own cap; unlimited by default), and `setpoint_times` holds each setpoint's arrival on it.
     Its PX4 parameters (`params`, PX4's defaults unless given) are served through MAVROS's
     parameter services and react to a change the way PX4's position controller does; with
@@ -155,6 +162,7 @@ class _SimDrone:
         self.arming_calls: list[bool] = []
         self.mode = "AUTO.LOITER"
         self.armed = False
+        self.connected = True
         self.pose = (0.0, 0.0, 0.0, 0.0)
         self._start = self.pose
         self._moved_at = self.clock.seconds()
@@ -198,6 +206,14 @@ class _SimDrone:
             self.armed = airborne if armed is None else armed
             self.mode = "AUTO.LOITER" if airborne else "POSCTL"
         self._report()
+
+    def lose_link(self) -> None:
+        """MAVROS's heartbeat timeout: it reports the link down, disarmed and in no mode."""
+        with self._lock:
+            self.connected = False
+        self._observation.subscriptions[self._settings.topic_namespace + "/state"](
+            SimpleNamespace(mode="", armed=False, connected=False)
+        )
 
     def setpoint_count(self) -> int:
         with self._lock:
@@ -304,6 +320,8 @@ class _SimDrone:
     def _report(self) -> None:
         with self._lock:
             x, y, z, yaw_deg = self.pose
+            if not self.connected:
+                return
             state = SimpleNamespace(mode=self.mode, armed=self.armed, connected=True)
         height_above_ground = z - self._ground(x, y)
         # mavros_msgs/ExtendedState landed_state: 1 = on ground, 2 = in air.
@@ -662,6 +680,54 @@ def test_a_rejected_arming_fails(seam):
     assert result.message == "ERROR: Arming failed"
 
 
+@pytest.mark.parametrize("tool", ["arm", "takeoff", "land", "waypoint"])
+def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anything(seam, tool):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    # mavros on a heartbeat timeout: disconnected, disarmed, empty mode.
+    s.observation.subscriptions[s.settings.topic_namespace + "/state"](
+        SimpleNamespace(mode="", armed=False, connected=False)
+    )
+    args = {"x": 1.0, "y": 0.0} if tool == "waypoint" else {}
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        outcome="aborted",
+        message="ERROR: No link to the flight controller — cannot command the robot",
+    )
+    assert (s.drone.arming_calls, s.drone.modes, s.drone.setpoints) == ([], [], [])
+
+
+# Wall seconds a tool may take to return once the link is lost (polls run every 0.2 s at most).
+_LINK_LOSS_REACTION_S = 1.0
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "airborne"),
+    [
+        ("waypoint", {"x": 20.0, "y": 0.0}, True),
+        ("rotate", {"degrees": 180.0}, True),
+        ("land", {}, True),
+        ("takeoff", {"height": 20.0}, False),
+    ],
+)
+def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airborne):
+    # 1 m/s caps every move, so each wait would otherwise last well over 10 s.
+    s = seam(max_speed=1.0, top_speed=1.0, touchdown_delay=30.0)
+    s.drone.spawn(0.0, 0.0, 5.0 if airborne else 0.0, 0.0, airborne=airborne)
+    threading.Timer(0.5, s.drone.lose_link).start()
+    started = time.monotonic()
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        outcome="aborted",
+        message="ERROR: No link to the flight controller — cannot command the robot",
+    )
+    assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
+
+
 # ── Mode switches ─────────────────────────────────────────────────────────────
 
 # PX4 time per mode switch before it counts as failed (UAVTools._set_mode's default).
@@ -683,6 +749,83 @@ def test_a_mode_switch_px4_accepts_but_never_reports_fails_at_its_deadline(seam)
     elapsed = s.drone.clock.seconds() - started
     assert _MODE_SWITCH_DEADLINE <= elapsed < _MODE_SWITCH_DEADLINE + 1.0
     assert s.drone.modes == ["OFFBOARD"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "ignored_mode", "airborne"),
+    [
+        ("land", {}, "AUTO.LAND", True),
+        ("takeoff", {}, "OFFBOARD", False),
+        ("waypoint", {"x": 10.0, "y": 0.0}, "OFFBOARD", True),
+    ],
+)
+def test_a_mode_switch_ends_at_once_when_the_link_drops_while_px4_has_not_reported_it(
+    seam, tool, args, ignored_mode, airborne
+):
+    s = seam(ignored_modes=(ignored_mode,))
+    s.drone.spawn(0.0, 0.0, 5.0 if airborne else 0.0, 0.0, airborne=airborne)
+    threading.Timer(0.5, s.drone.lose_link).start()
+    started = time.monotonic()
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(
+        outcome="aborted",
+        message="ERROR: No link to the flight controller — cannot command the robot",
+    )
+    assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
+
+
+def test_a_mode_switch_ends_when_a_frozen_simulator_stops_the_flight_controller_status(
+    seam, monkeypatch
+):
+    s = seam(ignored_modes=("AUTO.LAND",))
+    from peace.nodes import observation
+
+    # 0.5 wall seconds without a status count as a Link loss, instead of 5.
+    monkeypatch.setattr(observation, "_LINK_TIMEOUT_S", 0.5)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    # Sim time stops, so neither the switch's deadline nor the setpoint stream's next tick
+    # comes, and the drone reports nothing more.
+    threading.Timer(0.5, s.drone.clock.freeze).start()
+    result: list[ToolResult] = []
+    started = time.monotonic()
+
+    landing = threading.Thread(
+        target=lambda: result.append(s.tools.execute("land", {})), daemon=True
+    )
+    landing.start()
+    landing.join(timeout=_TIMEOUT)
+
+    assert not landing.is_alive(), "the mode switch waits for a frozen clock"
+    assert result == [
+        ToolResult(
+            outcome="aborted",
+            message="ERROR: No link to the flight controller — cannot command the robot",
+        )
+    ]
+    assert time.monotonic() - started < 0.5 + 0.5 + _LINK_LOSS_REACTION_S
+
+
+def test_the_safe_stop_ends_when_a_frozen_simulator_stops_the_flight_controller_status(
+    seam, monkeypatch
+):
+    s = seam()
+    from peace.nodes import observation
+
+    monkeypatch.setattr(observation, "_LINK_TIMEOUT_S", 0.5)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    assert s.tools.execute("waypoint", {"x": 1.0, "y": 0.0}).outcome == "succeeded"
+    # Frozen while PX4 still reads OFFBOARD: the switch to AUTO.LOITER is never confirmed.
+    s.drone.clock.freeze()
+    started = time.monotonic()
+
+    stop = threading.Thread(target=s.tools.stop_safely, daemon=True)
+    stop.start()
+    stop.join(timeout=_TIMEOUT)
+
+    assert not stop.is_alive(), "the safe stop waits for a frozen clock"
+    assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
 
 
 def test_a_landing_whose_auto_land_switch_fails_holds_the_measured_position(seam):

@@ -16,7 +16,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
-from peace.exceptions import SafetyViolationError, ToolInterrupted
+from peace.exceptions import LinkLost, SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import ToolResult
@@ -34,6 +34,11 @@ _CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clo
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(
     outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
+)
+
+# Without a flight-controller link no command reaches the robot, so replanning cannot help.
+NO_LINK = ToolResult(
+    outcome="aborted", message="ERROR: No link to the flight controller — cannot command the robot"
 )
 
 
@@ -111,22 +116,43 @@ class RobotTools(ABC):
 
         Returns:
             The tool's result; an interruption becomes an aborted result, and an unknown
-            tool, bad arguments or an exception inside the tool a failed one.
+            tool, bad arguments or an exception inside the tool a failed one. On a Link loss
+            (see `link_lost`) the tool aborts with NO_LINK: before it starts, without commanding
+            anything; at its next wait; or when it ends unsuccessfully with the link lost.
         """
         fn = self._tools.get(tool_name)
         if fn is None:
             return ToolResult(outcome="failed", message=f"ERROR: Unknown tool '{tool_name}'")
+        if self.link_lost():
+            return NO_LINK
         try:
-            return fn(self, **arguments)
+            result = fn(self, **arguments)
         except ToolInterrupted:
             return ToolResult(
                 outcome="aborted", message=f"Interrupted: '{tool_name}' stopped before completion"
             )
+        except LinkLost:
+            return NO_LINK
         except TypeError as e:
-            message = f"ERROR: Bad arguments for '{tool_name}': {e}"
+            result = ToolResult(
+                outcome="failed", message=f"ERROR: Bad arguments for '{tool_name}': {e}"
+            )
         except Exception as e:
-            message = f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
-        return ToolResult(outcome="failed", message=message)
+            result = ToolResult(
+                outcome="failed", message=f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
+            )
+        # A link lost before the tool's first wait shows up as a refused command (e.g. a mode
+        # switch never confirmed), and whatever went wrong, no plan can be flown without it.
+        if result.outcome != "succeeded" and self.link_lost():
+            return NO_LINK
+        return result
+
+    def link_lost(self) -> bool:
+        """Return True on a Link loss while control is enabled; a dry run never loses it."""
+        return (
+            self._settings.action_enable_control
+            and not self._observation.get_robot_state().connected
+        )
 
     @classmethod
     def tool_names(cls) -> list[str]:
@@ -148,9 +174,12 @@ class RobotTools(ABC):
 
         Raises:
             ToolInterrupted: As soon as `interrupt` is called, or at once if it already was.
+            LinkLost: As soon as the link is lost, or at once if it already is.
         """
-        if self._sleep(seconds, self._interrupted):
-            raise ToolInterrupted
+        if self._sleep(seconds, self._interrupted, until_link_lost=True):
+            if self._interrupted.is_set():
+                raise ToolInterrupted
+            raise LinkLost
 
     # ── Robot clock ───────────────────────────────────────────────────────────
 
@@ -158,16 +187,27 @@ class RobotTools(ABC):
         """Return the robot clock in seconds: the node's ROS clock (sim time in SITL)."""
         return self._node.get_clock().now().nanoseconds / 1e9
 
-    def _sleep(self, seconds: float, stop: threading.Event | None = None) -> bool:
+    def _sleep(
+        self,
+        seconds: float,
+        stop: threading.Event | None = None,
+        until_link_lost: bool = False,
+    ) -> bool:
         """Sleep for seconds of the robot clock, ending early once stop is set.
 
+        With until_link_lost, it also ends early on a Link loss (see `link_lost`), which is
+        how a frozen simulator, whose clock never reaches the deadline, ends the sleep.
+
         Returns:
-            True if stop was set before the time ran out (at once if it already was).
+            True if stop was set, or the link lost, before the time ran out (at once if it
+            already was).
         """
         if stop is None:
             stop = threading.Event()
         deadline = self._now() + seconds
         while not stop.is_set():
+            if until_link_lost and self.link_lost():
+                return True
             remaining = deadline - self._now()
             if remaining <= 0.0:
                 return False

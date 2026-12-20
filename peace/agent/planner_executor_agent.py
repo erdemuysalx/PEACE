@@ -17,6 +17,7 @@ from peace.services.execution_state_monitor import ExecutionStateMonitor
 logger = logging.getLogger(__name__)
 
 _OPERATOR_ABORT = "Mission aborted by the operator"
+_LINK_LOST = "Mission aborted: link lost to the flight controller"
 _EMPTY_PLAN = "The plan has no steps; give at least one step, or set abort to true with the reason"
 _REPLAN_INSTRUCTION = (
     "Produce a revised plan that completes the original query from where execution stopped, "
@@ -27,6 +28,10 @@ _REPLAN_INSTRUCTION = (
 
 class _Cancelled(Exception):
     """Raised before a step or a language model call, or during the call, once cancelled."""
+
+
+class _LinkLost(Exception):
+    """Raised before a planning or replan call while the tools report a Link loss."""
 
 
 class _PlanResponse(BaseModel):
@@ -61,7 +66,9 @@ class PlannerExecutorAgent(Agent):
     `aborted` step ends the Mission as aborted without asking the language model. A
     `failed` step, or a failed plan (an empty or invalid planning answer), goes back to
     the language model with its reason, up to `max_replan_depth` replans; the model
-    answers with a revised plan or an abort, which ends the Mission as aborted. Plans
+    answers with a revised plan or an abort, which ends the Mission as aborted. A Link
+    loss before the first planning call or a replan call ends the Mission as aborted
+    without asking the language model, since no plan could be flown. Plans
     and Tool records accumulate in the Execution state, and every plan gets a fresh
     plan id while the Mission keeps its mission id.
     """
@@ -88,6 +95,8 @@ class PlannerExecutorAgent(Agent):
             state, message = self._plan_and_execute(query)
         except _Cancelled:
             state, message = "aborted", _OPERATOR_ABORT
+        except _LinkLost:
+            state, message = "aborted", _LINK_LOST
         except Exception as e:
             logger.error(f"Mission failed: {type(e).__name__}: {e}")
             state, message = "failed", str(e)
@@ -104,9 +113,11 @@ class PlannerExecutorAgent(Agent):
 
         Raises:
             _Cancelled: Once `cancel` was called.
+            _LinkLost: Before a planning or replan call, on a Link loss.
             InferenceError: If a language model call fails.
             Exception: Whatever escapes the tools' dispatch.
         """
+        self._raise_if_link_lost()
         plan = self._request_plan(f"{query}\n\n{self._build_context()}")
         # (position in its plan, call) for the calls from the last failed call onward.
         remaining: list[tuple[int, ToolCall]] = []
@@ -131,6 +142,7 @@ class PlannerExecutorAgent(Agent):
                 remaining = [(i + 1, step) for i, step in enumerate(plan.steps)][index:]
             if replan_count >= self._max_replan_depth:
                 return "failed", reason
+            self._raise_if_link_lost()
             replan_count += 1
             self._monitor.count_replan()
             self._monitor.set_state("planning", "Replanning")
@@ -241,6 +253,11 @@ class PlannerExecutorAgent(Agent):
         """Raise _Cancelled once `cancel` was called."""
         if self._cancel_requested.is_set():
             raise _Cancelled
+
+    def _raise_if_link_lost(self) -> None:
+        """Raise _LinkLost while the tools report a Link loss."""
+        if self._tools.link_lost():
+            raise _LinkLost
 
 
 def _format_call(call: ToolCall | ToolRecord) -> str:

@@ -14,12 +14,15 @@ _RANGEFINDER_TOPIC = "/mavros/rangefinder_down"
 
 
 class _FakeClock:
-    """Stand-in for the time module with a settable time()."""
+    """Stand-in for the time module with a settable time(); monotonic() reads the same value."""
 
     def __init__(self, now: float) -> None:
         self.now = now
 
     def time(self) -> float:
+        return self.now
+
+    def monotonic(self) -> float:
         return self.now
 
 
@@ -152,6 +155,74 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
     assert state.velocity_x == 0.5
     assert state.orientation_yaw == pytest.approx(90.0)
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
+
+
+def _fly_connected(node, clock) -> None:
+    """Report an armed drone hovering at (1, 2, 3) in OFFBOARD, 3 m above ground, at t=100."""
+    clock.now = 100.0
+    node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0, vx=0.5))
+    node.subscriptions["/mavros/state"](_mavros_state("OFFBOARD", armed=True))
+    node.subscriptions["/mavros/extended_state"](SimpleNamespace(landed_state=2))
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(3.0))
+
+
+def _assert_link_lost_keeping_the_pose(state) -> None:
+    assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
+    assert (state.on_ground, state.height_above_ground) == (None, None)
+    assert (state.position_x, state.position_y, state.position_z) == pytest.approx((1, 2, 3))
+    assert (state.velocity_x, state.orientation_yaw) == pytest.approx((0.5, 90.0))
+    assert state.pose_timestamp == 100.0
+
+
+def test_a_reported_link_loss_makes_the_flags_unknown_and_keeps_the_pose(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+    clock.now = 101.0
+
+    # mavros on a heartbeat timeout: disconnected, disarmed, empty mode.
+    node.subscriptions["/mavros/state"](_mavros_state("", connected=False))
+
+    _assert_link_lost_keeping_the_pose(node.get_robot_state())
+
+
+def test_no_flight_controller_status_for_5_s_of_wall_time_is_a_link_loss(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+
+    clock.now = 104.9
+    assert node.get_robot_state().connected is True
+
+    clock.now = 105.1
+    _assert_link_lost_keeping_the_pose(node.get_robot_state())
+
+
+@pytest.mark.parametrize("loss", ["reported", "status_stopped"])
+def test_a_link_back_reports_its_flags_again(ros_stubs, monkeypatch, loss):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+    if loss == "reported":
+        node.subscriptions["/mavros/state"](_mavros_state("", connected=False))
+
+    # Nothing reads the Robot state during the loss.
+    clock.now = 200.0
+    node.subscriptions["/mavros/state"](_mavros_state("AUTO.LOITER", armed=True))
+
+    state = node.get_robot_state()
+    assert (state.connected, state.armed, state.flight_mode) == (True, True, "AUTO.LOITER")
+    # Unknown until the extended state and the rangefinder report again.
+    assert (state.on_ground, state.height_above_ground) == (None, None)
 
 
 def test_on_ground_is_unknown_until_the_extended_state_arrives(ros_stubs, monkeypatch):

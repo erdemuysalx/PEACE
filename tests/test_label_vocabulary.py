@@ -55,7 +55,7 @@ def tools(ros_stubs):
                     ),
                 ),
                 observation=SimpleNamespace(
-                    get_robot_state=RobotState,
+                    get_robot_state=lambda: RobotState(connected=True),
                     get_scene=lambda: Scene(timestamp=time.time(), summary="", objects=objects),
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
