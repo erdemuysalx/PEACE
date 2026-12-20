@@ -202,6 +202,8 @@ def test_rejects_a_speed_limit_of_zero_or_less(tmp_path, value):
         (["ACTION_MIN_CLEARANCE=50", "ACTION_MAX_ALTITUDE=50"], "action_min_clearance"),
         (["ACTION_MIN_CLEARANCE=60", "ACTION_MAX_ALTITUDE=50"], "action_max_altitude"),
         (["AGENT_MAX_REPLAN_DEPTH=-1"], "agent_max_replan_depth"),
+        (["MEMORY_ENABLE=true", "MEMORY_INTERVAL=0"], "memory_interval"),
+        (["MEMORY_ENABLE=false", "MEMORY_INTERVAL=-1"], "memory_interval"),
     ],
     ids=[
         "stream-rate-below-2",
@@ -214,6 +216,8 @@ def test_rejects_a_speed_limit_of_zero_or_less(tmp_path, value):
         "clearance-at-ceiling",
         "clearance-above-ceiling",
         "negative-replan-depth",
+        "zero-memory-interval",
+        "negative-memory-interval-with-memory-off",
     ],
 )
 def test_rejects_an_out_of_range_value_naming_the_key(tmp_path, lines, key):
@@ -232,6 +236,7 @@ def test_accepts_values_at_or_just_inside_the_bounds(tmp_path):
             "MAX_DEPTH=0.2",
             "ACTION_MIN_CLEARANCE=0.5",
             "ACTION_MAX_ALTITUDE=0.6",
+            "MEMORY_INTERVAL=0.1",
         ],
     )
 
@@ -239,7 +244,8 @@ def test_accepts_values_at_or_just_inside_the_bounds(tmp_path):
         settings.action_setpoint_stream_rate,
         settings.detector_confidence_threshold,
         settings.agent_max_replan_depth,
-    ) == (2.0, 1.0, 0)
+        settings.memory_interval,
+    ) == (2.0, 1.0, 0, 0.1)
     assert (
         _settings_from(tmp_path, ["DETECTOR_CONFIDENCE_THRESHOLD=0"]).detector_confidence_threshold
         == 0.0

@@ -44,6 +44,7 @@ class PeaceSettings(BaseSettings):
     )
     memory_interval: float = Field(
         default=5.0,
+        gt=0,
         description="Seconds between robot-state snapshots recorded into Memory",
     )
 

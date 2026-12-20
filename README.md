@@ -124,7 +124,7 @@ AGENT_MAX_REPLAN_DEPTH=2
 # Memory
 MEMORY_ENABLE=false                      # past robot states + Scenes in the LLM context
 MEMORY_WINDOW=6                          # past snapshots kept per history (>= 1)
-MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots
+MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots (> 0)
 
 # Logging
 LOG_ENABLE=true
