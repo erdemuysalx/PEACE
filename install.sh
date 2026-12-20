@@ -89,10 +89,10 @@ log_info "Script finished. To activate the virtual environment in your shell, ru
 echo "  source \"$WORK_DIR/.venv/bin/activate\""
 echo ""
 log_info "To launch the perception node:"
-echo "  peace-perception"
+echo "  peace-perception --ros-args -p use_sim_time:=true   # in SITL"
 echo ""
 log_info "To launch the agent node:"
-echo "  peace-agent"
+echo "  peace-agent --ros-args -p use_sim_time:=true   # in SITL"
 echo ""
 log_info "To interact with the agent"
 echo '  peace-cli'
