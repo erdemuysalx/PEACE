@@ -17,7 +17,13 @@ from std_msgs.msg import String
 
 import peace
 from peace.core.config import get_settings
-from peace.schemas import TERMINAL_MISSION_STATES, ExecutionState, ToolCall
+from peace.schemas import (
+    TERMINAL_MISSION_STATES,
+    ExecutionState,
+    MissionPlan,
+    ToolCall,
+    ToolRecord,
+)
 
 _ACCENT = "#ffb86c"
 
@@ -107,29 +113,17 @@ class AgentCLI(Node):
         return True
 
     def _render(self) -> Group:
-        """Build the last plan's reasoning and step list, marking each step by its Tool record."""
+        """Build every plan's reasoning and step list, marking each step by its Tool record."""
         spinner = Spinner("dots")
         items: list = []
         state = self._state
-        if state is not None and state.plans:
-            plan = state.plans[-1]
-            records = [r for r in state.tool_records if r.plan_id == plan.plan_id]
-            if plan.reasoning:
-                items.append(Text(f"  {plan.reasoning}", style="dim italic"))
-            total = len(plan.steps)
-            for i, step in enumerate(plan.steps):
-                label = f"Step {i + 1}/{total}: {_format_step_call(step)}"
-                if i < len(records):
-                    ok = records[i].outcome == "succeeded"
-                    items.append(
-                        Text(f"  {'✔' if ok else '✖'} {label}", style="green" if ok else "red")
-                    )
-                elif i == len(records) and state.state == "executing":
-                    line = Table.grid(padding=(0, 1))
-                    line.add_row(Text("  ", style=""), spinner, Text(label))
-                    items.append(line)
-                else:
-                    items.append(Text(f"  · {label}", style="dim"))
+        if state is not None:
+            for n, plan in enumerate(state.plans):
+                records = [r for r in state.tool_records if r.plan_id == plan.plan_id]
+                is_current = n == len(state.plans) - 1
+                items.extend(
+                    _render_plan(plan, records, is_current and state.state == "executing", spinner)
+                )
         if state is None or state.state == "planning":
             message = state.message if state is not None else "Planning..."
             line = Table.grid(padding=(0, 1))
@@ -152,8 +146,49 @@ class AgentCLI(Node):
             )
             return
 
-        style = _STATE_STYLE[self._state.state]
-        _console.print(Text(f"  {self._state.message}", style=style))
+        state = self._state
+        assert state is not None
+        plans = state.plans
+        # An abort's message is the last plan's reasoning, already shown above.
+        if not (plans and plans[-1].abort and plans[-1].reasoning == state.message):
+            _console.print(Text(f"  {state.message}", style=_STATE_STYLE[state.state]))
+
+
+def _render_plan(
+    plan: MissionPlan, records: list[ToolRecord], running: bool, spinner: Spinner
+) -> list:
+    """Build one plan's reasoning and step lines; a failed step also shows the tool's message.
+
+    Args:
+        plan: The plan to render.
+        records: The plan's Tool records, in execution order.
+        running: Whether the step after the last record is executing now.
+        spinner: Spinner shown on the running step.
+
+    Returns:
+        Renderables for the plan, in display order.
+    """
+    items: list = []
+    if plan.reasoning:
+        style = "red" if plan.abort else "dim italic"
+        items.append(Text(f"  {plan.reasoning}", style=style))
+    if plan.error is not None:
+        items.append(Text(f"  ✖ Invalid plan: {plan.error}", style="red"))
+    total = len(plan.steps)
+    for i, step in enumerate(plan.steps):
+        label = f"Step {i + 1}/{total}: {_format_step_call(step)}"
+        if i < len(records):
+            ok = records[i].outcome == "succeeded"
+            items.append(Text(f"  {'✔' if ok else '✖'} {label}", style="green" if ok else "red"))
+            if not ok:
+                items.append(Text(f"      {records[i].message}", style="dim red"))
+        elif i == len(records) and running:
+            line = Table.grid(padding=(0, 1))
+            line.add_row(Text("  ", style=""), spinner, Text(label))
+            items.append(line)
+        else:
+            items.append(Text(f"  · {label}", style="dim"))
+    return items
 
 
 def _format_step_call(step: ToolCall) -> str:
