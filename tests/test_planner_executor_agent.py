@@ -235,7 +235,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
     )
     llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
     agent = make_agent(
-        llm, FakeTools(_failed("ERROR: Object 'car' not found"), _succeeded("Landed"))
+        llm, FakeTools(_failed("Object 'car' not found"), _succeeded("Landed"))
     )
 
     agent.run("fly to the car")
@@ -289,7 +289,7 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
 
     def fail_after_moving() -> ToolResult:
         observation.robot_state = RobotState(timestamp=120.0, position_x=7.0, position_z=4.0)
-        return _failed("ERROR: Object 'car' not found")
+        return _failed("Object 'car' not found")
 
     llm = FakeLlm(
         _plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})),
@@ -303,7 +303,7 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
     assert "Position: (0.00m, 0.00m, 5.00m)" in llm.user_message(0)
     replan = llm.user_message(1)
     assert replan.startswith("Original query: fly to the car\n\n")
-    assert "  message: ERROR: Object 'car' not found\n" in replan
+    assert "  message: Object 'car' not found\n" in replan
     assert "Current world context:\nPosition: (7.00m, 0.00m, 4.00m)" in replan
     assert agent.execution_state.state == "succeeded"
 
@@ -453,7 +453,7 @@ def test_an_aborted_result_after_a_replan_ends_the_mission_without_another_repla
         _plan(("forward", {"dist": 3.0})),
         _plan(("land", {})),
     )
-    tools = FakeTools(_failed("ERROR: Object 'car' not found"), _aborted(_BREACH))
+    tools = FakeTools(_failed("Object 'car' not found"), _aborted(_BREACH))
     agent = make_agent(llm, tools)
 
     agent.run("fly to the car")
@@ -521,7 +521,7 @@ def test_inference_error_in_a_replan_fails_the_mission_without_another_call(make
     llm = FakeLlm(
         _plan(("takeoff", {}), ("land", {})), InferenceError("Chat completion failed: boom")
     )
-    tools = FakeTools(_failed("ERROR: takeoff failed"))
+    tools = FakeTools(_failed("takeoff failed"))
     agent = make_agent(llm, tools)
 
     agent.run("take off and land")
@@ -611,7 +611,7 @@ def test_an_empty_or_invalid_first_plan_is_fed_back_with_its_error(make_agent, a
 @pytest.mark.parametrize(("answer", "error"), _BAD_ANSWERS.values(), ids=_BAD_ANSWERS.keys())
 def test_an_empty_or_invalid_replan_is_fed_back_with_its_error(make_agent, answer, error):
     llm = FakeLlm(_plan(("takeoff", {}), ("land", {})), answer, _plan(("land", {})))
-    tools = FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed"))
+    tools = FakeTools(_failed("takeoff failed"), _succeeded("Landed"))
     agent = make_agent(llm, tools)
 
     agent.run("take off and land")
@@ -630,7 +630,7 @@ def test_an_empty_or_invalid_replan_is_fed_back_with_its_error(make_agent, answe
         "  args: {}\n"
         "  reasoning: why takeoff\n"
         "  outcome: failed\n"
-        "  message: ERROR: takeoff failed\n\n"
+        "  message: takeoff failed\n\n"
         f"Failed plan: {state.plans[1].error}\n\n"
     ) in replan
     # The calls the failed plan did not replace still remain.
@@ -720,7 +720,7 @@ def test_an_invalid_revised_plan_runs_no_step_and_keeps_the_tool_failure_in_the_
         _plan(("takeoff", {}), ("fly", {})),
         _plan(("land", {})),
     )
-    tools = FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed"))
+    tools = FakeTools(_failed("takeoff failed"), _succeeded("Landed"))
     agent = make_agent(llm, tools)
 
     agent.run("take off and land")
@@ -731,7 +731,7 @@ def test_an_invalid_revised_plan_runs_no_step_and_keeps_the_tool_failure_in_the_
     assert tools.calls == [("takeoff", {}), ("land", {})]
     assert state.plans[1].error == ("The plan was not executed: step 2 fly({}): Unknown tool 'fly'")
     replan = llm.user_message(2)
-    assert "  message: ERROR: takeoff failed\n\n" in replan
+    assert "  message: takeoff failed\n\n" in replan
     assert f"Failed plan: {state.plans[1].error}\n\n" in replan
 
 
@@ -806,9 +806,9 @@ def test_succeeded_calls_accumulate_across_replans(make_agent):
     )
     tools = FakeTools(
         _succeeded("Takeoff complete"),
-        _failed("ERROR: not found"),
+        _failed("not found"),
         _succeeded("Found 'car'"),
-        _failed("ERROR: blocked"),
+        _failed("blocked"),
         _succeeded("Landed"),
     )
     agent = make_agent(llm, tools)
@@ -840,7 +840,7 @@ def test_replans_accumulate_plans_and_tool_records_under_one_mission_id(make_age
     )
     tools = FakeTools(
         record(_succeeded("Takeoff complete")),
-        record(_failed("ERROR: not found")),
+        record(_failed("not found")),
         record(_succeeded("Found 'car'")),
         record(_succeeded("Landed")),
     )
@@ -900,7 +900,7 @@ def test_execution_state_is_readable_from_another_thread_during_run(make_agent):
 def test_the_execution_state_is_planning_while_a_replan_is_requested(make_agent):
     replanning = Gate(_plan(("land", {})))
     llm = FakeLlm(_plan(("takeoff", {})), replanning)
-    agent = make_agent(llm, FakeTools(_failed("ERROR: takeoff failed"), _succeeded("Landed")))
+    agent = make_agent(llm, FakeTools(_failed("takeoff failed"), _succeeded("Landed")))
 
     thread = _run_in_thread(agent, "take off")
     assert replanning.entered.wait(_TIMEOUT)
@@ -929,7 +929,7 @@ def _cancel_during_first_step(agent, tools: FakeTools, gate: Gate, query: str) -
     assert not thread.is_alive()
 
 
-@pytest.mark.parametrize("step_result", [_aborted(_INTERRUPTED), _failed("ERROR: takeoff failed")])
+@pytest.mark.parametrize("step_result", [_aborted(_INTERRUPTED), _failed("takeoff failed")])
 def test_cancel_interrupts_the_running_step_and_aborts_without_further_steps_or_replans(
     make_agent, step_result
 ):
@@ -980,7 +980,7 @@ def test_cancel_during_a_language_model_call_aborts_without_waiting_for_it(make_
     else:
         llm, tools = (
             FakeLlm(_plan(("takeoff", {})), gate),
-            FakeTools(_failed("ERROR: takeoff failed")),
+            FakeTools(_failed("takeoff failed")),
         )
     agent = make_agent(llm, tools)
 

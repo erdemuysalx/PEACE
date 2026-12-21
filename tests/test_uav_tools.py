@@ -525,7 +525,7 @@ def test_a_takeoff_whose_arming_is_rejected_fails_and_holds_on_the_ground(seam):
     published = s.drone.setpoint_count()
 
     assert result.outcome == "failed"
-    assert result.message == "ERROR: Arming failed before takeoff"
+    assert result.message == "Arming failed before takeoff"
     _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 0.0, 45.0))
 
 
@@ -630,7 +630,7 @@ def test_a_landing_outside_the_geofence_fails_without_commanding_anything(seam):
     result = s.tools.execute("land", {"x": 150.0, "y": 0.0})
 
     assert result.outcome == "failed"
-    assert result.message.startswith("ERROR: Safety violation")
+    assert result.message.startswith("Safety violation")
     assert s.drone.setpoints == []
     assert s.drone.modes == []
 
@@ -645,7 +645,7 @@ def test_a_landing_here_near_an_object_is_refused_without_commanding_anything(se
     assert result == ToolResult(
         outcome="failed",
         message=(
-            "ERROR: Safety violation — Landing keep-out violated: 'person' at (2.0, 0.0) is "
+            "Safety violation — Landing keep-out violated: 'person' at (2.0, 0.0) is "
             "2.0 m from the landing spot (0.0, 0.0); at least 3 m required"
         ),
     )
@@ -663,7 +663,7 @@ def test_a_landing_at_a_spot_near_an_object_is_refused_and_the_drone_holds_there
     published = s.drone.setpoint_count()
 
     assert result.outcome == "failed"
-    assert result.message.startswith("ERROR: Safety violation — Landing keep-out violated: ")
+    assert result.message.startswith("Safety violation — Landing keep-out violated: ")
     assert "AUTO.LAND" not in s.drone.modes
     _assert_pose(s.drone.next_setpoint(after=published), (10.0, 0.0, 5.0, 0.0))
     _assert_pose(s.measured(), (10.0, 0.0, 5.0, 0.0))
@@ -698,7 +698,7 @@ def test_a_rejected_arming_fails(seam):
     result = s.tools.execute("arm", {})
 
     assert result.outcome == "failed"
-    assert result.message == "ERROR: Arming failed"
+    assert result.message == "Arming failed"
 
 
 @pytest.mark.parametrize("tool", ["arm", "takeoff", "land", "waypoint"])
@@ -715,7 +715,7 @@ def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anyth
 
     assert result == ToolResult(
         outcome="aborted",
-        message="ERROR: No link to the flight controller — cannot command the robot",
+        message="No link to the flight controller — cannot command the robot",
     )
     assert (s.drone.arming_calls, s.drone.modes, s.drone.setpoints) == ([], [], [])
 
@@ -744,7 +744,7 @@ def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airbo
 
     assert result == ToolResult(
         outcome="aborted",
-        message="ERROR: No link to the flight controller — cannot command the robot",
+        message="No link to the flight controller — cannot command the robot",
     )
     assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
 
@@ -765,7 +765,7 @@ def test_a_mode_switch_px4_accepts_but_never_reports_fails_at_its_deadline(seam)
 
     assert result == ToolResult(
         outcome="failed",
-        message="ERROR: 'waypoint' raised RobotError: Failed to switch to OFFBOARD mode",
+        message="'waypoint' raised RobotError: Failed to switch to OFFBOARD mode",
     )
     elapsed = s.drone.clock.seconds() - started
     assert _MODE_SWITCH_DEADLINE <= elapsed < _MODE_SWITCH_DEADLINE + 1.0
@@ -792,7 +792,7 @@ def test_a_mode_switch_ends_at_once_when_the_link_drops_while_px4_has_not_report
 
     assert result == ToolResult(
         outcome="aborted",
-        message="ERROR: No link to the flight controller — cannot command the robot",
+        message="No link to the flight controller — cannot command the robot",
     )
     assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
 
@@ -822,7 +822,7 @@ def test_a_mode_switch_ends_when_a_frozen_simulator_stops_the_flight_controller_
     assert result == [
         ToolResult(
             outcome="aborted",
-            message="ERROR: No link to the flight controller — cannot command the robot",
+            message="No link to the flight controller — cannot command the robot",
         )
     ]
     assert time.monotonic() - started < 0.5 + 0.5 + _LINK_LOSS_REACTION_S
@@ -856,7 +856,7 @@ def test_a_landing_whose_auto_land_switch_fails_holds_the_measured_position(seam
     result = s.tools.execute("land", {"x": 10.0, "y": 0.0})
     published = s.drone.setpoint_count()
 
-    assert result == ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
+    assert result == ToolResult(outcome="failed", message="Failed to set AUTO.LAND mode")
     assert s.drone.modes == ["OFFBOARD", "AUTO.LAND"]
     assert s.drone.mode == "OFFBOARD"
     _assert_pose(s.drone.next_setpoint(after=published), s.measured())
@@ -896,7 +896,7 @@ def test_a_takeoff_whose_offboard_switch_fails_leaves_no_setpoint_stream(seam):
     time.sleep(0.3)  # three stream periods of wall time; 6 s of the drone's clock
 
     assert result == ToolResult(
-        outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+        outcome="failed", message="Failed to switch to OFFBOARD mode for takeoff"
     )
     assert s.drone.setpoint_count() == published
     assert s.drone.arming_calls == []
@@ -915,7 +915,7 @@ def test_a_turn_whose_hold_cannot_switch_to_offboard_fails(seam, tool, args):
 
     assert result == ToolResult(
         outcome="failed",
-        message=f"ERROR: '{tool}' raised RobotError: Failed to switch to OFFBOARD mode",
+        message=f"'{tool}' raised RobotError: Failed to switch to OFFBOARD mode",
     )
     assert s.drone.modes == ["OFFBOARD"]
 
@@ -980,7 +980,7 @@ def test_a_movement_on_the_ground_fails_at_once_without_commanding_anything(
     result = s.tools.execute(tool, args)
 
     assert result == ToolResult(
-        outcome="failed", message=f"ERROR: Not airborne ({reason}) — take off first"
+        outcome="failed", message=f"Not airborne ({reason}) — take off first"
     )
     assert time.time() - started < _COMMAND_TIMEOUT
     assert s.drone.setpoints == []
@@ -995,7 +995,7 @@ def test_a_missing_object_fails(seam):
     result = s.tools.execute("navigate_to_object", {"label": "car"})
 
     assert result.outcome == "failed"
-    assert result.message == "ERROR: Object 'car' not found or depth invalid"
+    assert result.message == "Object 'car' not found or depth invalid"
 
 
 def test_an_object_without_depth_cannot_be_approached(seam):
@@ -1006,7 +1006,7 @@ def test_an_object_without_depth_cannot_be_approached(seam):
     result = s.tools.execute("navigate_to_object", {"label": "person"})
 
     assert result == ToolResult(
-        outcome="failed", message="ERROR: Object 'person' not found or depth invalid"
+        outcome="failed", message="Object 'person' not found or depth invalid"
     )
     assert s.drone.setpoints == []
 
@@ -1020,7 +1020,7 @@ def test_an_object_last_seen_more_than_5_s_ago_is_refused_with_its_age(seam):
 
     assert result.outcome == "failed"
     match = re.fullmatch(
-        r"ERROR: Object 'person' was last seen (\d+\.\d) s ago \(limit 5 s\)", result.message
+        r"Object 'person' was last seen (\d+\.\d) s ago \(limit 5 s\)", result.message
     )
     assert match, result.message
     assert float(match.group(1)) == pytest.approx(60.0, abs=0.5)
@@ -1051,7 +1051,7 @@ def test_the_scene_age_is_measured_on_the_ros_clock_the_scene_was_stamped_on(sea
 
     assert result.outcome == outcome, result.message
     if outcome == "failed":
-        assert result.message.startswith(f"ERROR: Object 'person' was last seen {age:.0f}.")
+        assert result.message.startswith(f"Object 'person' was last seen {age:.0f}.")
 
 
 def test_a_geofence_violation_fails_without_moving(seam):
@@ -1061,13 +1061,13 @@ def test_a_geofence_violation_fails_without_moving(seam):
     result = s.tools.execute("waypoint", {"x": 150.0, "y": 0.0})
 
     assert result.outcome == "failed"
-    assert result.message.startswith("ERROR: Safety violation")
+    assert result.message.startswith("Safety violation")
     assert s.drone.setpoints == []
 
 
 _GARDEN = NoFlyZone(name="private garden", x=(-40.0, -20.0), y=(0.0, 20.0))
 _GARDEN_REFUSAL = (
-    "ERROR: Safety violation — No-fly zone violated: target (-30.0, 10.0) is inside "
+    "Safety violation — No-fly zone violated: target (-30.0, 10.0) is inside "
     "'private garden' (x -40 to -20 m, y 0 to 20 m)"
 )
 
@@ -1103,7 +1103,7 @@ def test_a_landing_spot_within_the_site_tolerance_inside_a_no_fly_zone_is_refuse
     assert result == ToolResult(
         outcome="failed",
         message=(
-            "ERROR: Safety violation — No-fly zone violated: target (-20.1, 10.0) is inside "
+            "Safety violation — No-fly zone violated: target (-20.1, 10.0) is inside "
             "'private garden' (x -40 to -20 m, y 0 to 20 m)"
         ),
     )
@@ -1123,7 +1123,7 @@ def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
 
 
 _GARDEN_CROSSING = (
-    "ERROR: Safety violation — No-fly zone violated: path from (-10.0, 10.0) to (-50.0, 10.0) "
+    "Safety violation — No-fly zone violated: path from (-10.0, 10.0) to (-50.0, 10.0) "
     "crosses 'private garden' (x -40 to -20 m, y 0 to 20 m)"
 )
 
@@ -1173,7 +1173,7 @@ def test_navigating_to_an_object_inside_or_behind_a_no_fly_zone_is_refused(seam,
     assert result == ToolResult(
         outcome="failed",
         message=(
-            f"ERROR: Safety violation — No-fly zone violated: {refusal} "
+            f"Safety violation — No-fly zone violated: {refusal} "
             "'private garden' (x -40 to -20 m, y 0 to 20 m)"
         ),
     )
@@ -1207,9 +1207,9 @@ def test_a_move_out_of_a_no_fly_zone_is_flown(seam):
 @pytest.mark.parametrize(
     ("tool", "args", "message"),
     [
-        ("fly", {}, "ERROR: Unknown tool 'fly'"),
-        ("waypoint", {"x": 1.0}, "ERROR: Bad arguments for 'waypoint'"),
-        ("localize_object", {"label": 7}, "ERROR: 'localize_object' raised AttributeError"),
+        ("fly", {}, "Unknown tool 'fly'"),
+        ("waypoint", {"x": 1.0}, "Bad arguments for 'waypoint'"),
+        ("localize_object", {"label": 7}, "'localize_object' raised AttributeError"),
     ],
 )
 def test_dispatch_errors_are_failed_results(seam, tool, args, message):
@@ -1232,7 +1232,7 @@ def test_a_scan_that_finds_nothing_fails_and_holds_at_the_measured_position_and_
     published = s.drone.setpoint_count()
 
     assert result.outcome == "failed"
-    assert result.message == "ERROR: 'car' not found after full 360° scan"
+    assert result.message == "'car' not found after full 360° scan"
     _assert_pose(s.drone.next_setpoint(after=published), s.measured())
 
 
@@ -1582,7 +1582,7 @@ def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_comman
 
     assert result == ToolResult(
         outcome="failed",
-        message=f"ERROR: Safety violation — Height above ground unknown: {refusal}",
+        message=f"Safety violation — Height above ground unknown: {refusal}",
     )
     assert s.drone.setpoints == []
     assert s.drone.modes == []
@@ -2047,7 +2047,7 @@ def test_a_speed_of_zero_or_less_fails_without_commanding_anything(
 
     assert result == ToolResult(
         outcome="failed",
-        message=f"ERROR: Safety violation — Speed must be above 0 m/s (requested {speed:g} m/s)",
+        message=f"Safety violation — Speed must be above 0 m/s (requested {speed:g} m/s)",
     )
     assert s.drone.setpoints == []
     assert s.drone.modes == []
@@ -2084,7 +2084,7 @@ def test_tools_without_a_speed_argument_reject_one_without_commanding_anything(s
     result = s.tools.execute(tool, {**args, "speed": 1.0})
 
     assert result.outcome == "failed"
-    assert result.message.startswith(f"ERROR: Bad arguments for '{tool}':")
+    assert result.message.startswith(f"Bad arguments for '{tool}':")
     assert s.drone.setpoints == []
     assert s.drone.modes == []
 

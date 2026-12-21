@@ -38,7 +38,7 @@ CONTROL_DISABLED = ToolResult(
 
 # Without a flight-controller link no command reaches the robot, so replanning cannot help.
 NO_LINK = ToolResult(
-    outcome="aborted", message="ERROR: No link to the flight controller — cannot command the robot"
+    outcome="aborted", message="No link to the flight controller — cannot command the robot"
 )
 
 
@@ -58,7 +58,7 @@ def _vocabulary_error(label: str) -> ToolResult | None:
     """Return the failed result for a normalised label outside the label vocabulary, else None."""
     if label in LABEL_VOCABULARY:
         return None
-    return ToolResult(outcome="failed", message=f"ERROR: '{label}' is not in the label vocabulary")
+    return ToolResult(outcome="failed", message=f"'{label}' is not in the label vocabulary")
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -122,7 +122,7 @@ class RobotTools(ABC):
             unsuccessfully with the link lost.
         """
         if error := self.check_call(tool_name, arguments):
-            result = ToolResult(outcome="failed", message=f"ERROR: {error}")
+            result = ToolResult(outcome="failed", message=error)
         elif self.link_lost():
             return NO_LINK
         else:
@@ -138,7 +138,7 @@ class RobotTools(ABC):
             except Exception as e:
                 result = ToolResult(
                     outcome="failed",
-                    message=f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}",
+                    message=f"'{tool_name}' raised {type(e).__name__}: {e}",
                 )
         # A link lost before the tool's first wait shows up as a refused command (e.g. a mode
         # switch never confirmed), and whatever went wrong, no plan can be flown without it.
@@ -447,14 +447,14 @@ class RobotTools(ABC):
         target = next((o for o in scene.objects if o.label == label and o.depth_valid), None)
         if target is None:
             return ToolResult(
-                outcome="failed", message=f"ERROR: Object '{label}' not found or depth invalid"
+                outcome="failed", message=f"Object '{label}' not found or depth invalid"
             )
         age = self._now() - scene.timestamp
         if age > _MAX_SCENE_AGE_S:
             return ToolResult(
                 outcome="failed",
                 message=(
-                    f"ERROR: Object '{label}' was last seen {age:.1f} s ago "
+                    f"Object '{label}' was last seen {age:.1f} s ago "
                     f"(limit {_MAX_SCENE_AGE_S:g} s)"
                 ),
             )
@@ -529,7 +529,7 @@ class RobotTools(ABC):
             try:
                 hold_z, clamp_note = self._clamp_altitude(hold_z)
             except SafetyViolationError as e:
-                return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+                return ToolResult(outcome="failed", message=f"Safety violation — {e}")
             moved = self._navigate_to_waypoint(
                 hold_x,
                 hold_y,
@@ -590,7 +590,7 @@ class RobotTools(ABC):
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()
         return ToolResult(
-            outcome="failed", message=f"ERROR: '{label}' not found after full 360° scan"
+            outcome="failed", message=f"'{label}' not found after full 360° scan"
         )
 
     # ── Abstract — actuation backend; subclass implements ────────────────────

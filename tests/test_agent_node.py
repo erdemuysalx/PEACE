@@ -680,7 +680,7 @@ def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_histo
     h = harness(memory_enable=True, memory_window=1)
     _fly(h)
     h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
-    h.tools.results = [_failed("ERROR: land failed"), _succeeded("Landed")]
+    h.tools.results = [_failed("land failed"), _succeeded("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -762,7 +762,7 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
     h.llm.responses = [planning, replanning]
     h.tools.results = [
         _succeeded("Takeoff complete"),
-        _failed("ERROR: Object 'car' not found"),
+        _failed("Object 'car' not found"),
         replanned,
         land,
     ]
@@ -812,7 +812,7 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
     assert records[2].plan_id == records[3].plan_id == logged.plans[1].plan_id
     assert [(r.outcome, r.message) for r in records] == [
         ("succeeded", "Takeoff complete"),
-        ("failed", "ERROR: Object 'car' not found"),
+        ("failed", "Object 'car' not found"),
         ("succeeded", "Found 'car'"),
         ("succeeded", "Landed"),
     ]
@@ -870,7 +870,7 @@ def test_the_logged_line_holds_the_latest_scene_at_query_time(harness):
 def test_each_mission_appends_its_own_line_to_the_mission_log(harness):
     h = harness()
     h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
-    h.tools.results = [_succeeded("Landed"), _failed("ERROR: land failed")]
+    h.tools.results = [_succeeded("Landed"), _failed("land failed")]
 
     h.query("land")
     h.wait_until_terminal()

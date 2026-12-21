@@ -241,7 +241,7 @@ class UAVTools(RobotTools):
                 f"descending from {state.position_z:.1f} m to {tz:.1f} m",
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
         return self._navigate_to_waypoint(
             state.position_x,
             state.position_y,
@@ -258,7 +258,7 @@ class UAVTools(RobotTools):
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if not self._set_arm(True):
-            return ToolResult(outcome="failed", message="ERROR: Arming failed")
+            return ToolResult(outcome="failed", message="Arming failed")
         return ToolResult(outcome="succeeded", message="Armed successfully")
 
     @tool
@@ -269,7 +269,7 @@ class UAVTools(RobotTools):
         if self._observation.get_robot_state().armed is False:
             return ToolResult(outcome="succeeded", message="Already disarmed")
         if not self._set_arm(False):
-            return ToolResult(outcome="failed", message="ERROR: Disarming failed")
+            return ToolResult(outcome="failed", message="Disarming failed")
         return ToolResult(outcome="succeeded", message="Disarmed successfully")
 
     @tool
@@ -289,7 +289,7 @@ class UAVTools(RobotTools):
         try:
             target_z, clamp_note = self._clamp_altitude(height)
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm; hold until armed.
         speed = self._constraint_svc.max_speed
@@ -303,7 +303,7 @@ class UAVTools(RobotTools):
             # A grounded drone outside OFFBOARD must not keep a live setpoint stream.
             self._stop_stream()
             return ToolResult(
-                outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+                outcome="failed", message="Failed to switch to OFFBOARD mode for takeoff"
             )
 
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
@@ -312,7 +312,7 @@ class UAVTools(RobotTools):
         if not state_pre_arm.armed:
             if not self._set_arm(True):
                 self._hold_measured_position()
-                return ToolResult(outcome="failed", message="ERROR: Arming failed before takeoff")
+                return ToolResult(outcome="failed", message="Arming failed before takeoff")
 
         # PX4 ramps its climb up for seconds after arming: a paced setpoint must not run ahead.
         lifting = speed is not None and state.on_ground is not False
@@ -387,7 +387,7 @@ class UAVTools(RobotTools):
                     current=(state.position_x, state.position_y),
                 )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         # Use a horizontal tolerance to decide whether a re-position is needed —
         # exact float equality would force a redundant navigation step every time.
@@ -412,13 +412,13 @@ class UAVTools(RobotTools):
                 objects=self._observation.get_scene().objects,
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         # The stream holds the drone until PX4 reports AUTO.LAND: stopped earlier, a refused
         # switch would leave OFFBOARD without setpoints and trip PX4's offboard-loss failsafe.
         if not self._set_mode("AUTO.LAND"):
             self._hold_measured_position()
-            return ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
+            return ToolResult(outcome="failed", message="Failed to set AUTO.LAND mode")
         self._stop_stream()
 
         # The touchdown budget scales with the drop: a 28 m hover needs ~40 s to touch down.
@@ -476,7 +476,7 @@ class UAVTools(RobotTools):
                 x, y, z, current=(move_start.position_x, move_start.position_y)
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         distance = math.dist(
             (move_start.position_x, move_start.position_y, move_start.position_z), (x, y, z)
@@ -525,7 +525,7 @@ class UAVTools(RobotTools):
         else:
             return None
         return ToolResult(
-            outcome="failed", message=f"ERROR: Not airborne ({reason}) — take off first"
+            outcome="failed", message=f"Not airborne ({reason}) — take off first"
         )
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
