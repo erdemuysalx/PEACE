@@ -118,6 +118,9 @@ class _SimDrone:
     Its PX4 parameters (`params`, PX4's defaults unless given) are served through MAVROS's
     parameter services and react to a change the way PX4's position controller does; with
     `params_loaded=False` MAVROS has not pulled them yet and reports each one as not set.
+    Arming moves it by `arm_shift` metres (e.g. a bump on the ground), and `armed_at` holds the
+    number of setpoints received before the last accepted arming; for `spoolup` seconds of its
+    clock after arming it doesn't move (PX4 spooling up its motors and ramping its climb).
     """
 
     def __init__(
@@ -139,6 +142,8 @@ class _SimDrone:
         top_speed=math.inf,
         params: dict[str, float] | None = None,
         params_loaded=True,
+        arm_shift=(0.0, 0.0, 0.0),
+        spoolup=0.0,
     ) -> None:
         self._observation = observation
         self._settings = settings
@@ -157,6 +162,10 @@ class _SimDrone:
         self._touchdown_delay = touchdown_delay
         self._speed = speed
         self._top_speed = top_speed
+        self._arm_shift = arm_shift
+        self.armed_at: int | None = None
+        self._spoolup = spoolup
+        self._armed_time = -math.inf
         self.clock = _SimClock(real_time_factor, sim_start)
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
@@ -243,6 +252,8 @@ class _SimDrone:
             elapsed, self._moved_at = now - self._moved_at, now
             if self.mode != "OFFBOARD" or not self.armed:
                 return
+            if now - self._armed_time < self._spoolup:
+                return
             sx, sy, sz, _ = self._start
             dx, dy, dz = p.x - sx, p.y - sy, p.z - sz
             scale = min(1.0, self._reach / max(math.sqrt(dx * dx + dy * dy + dz * dz), 1e-9))
@@ -282,6 +293,12 @@ class _SimDrone:
             return SimpleNamespace(success=False)
         with self._lock:
             self.armed = request.value
+            if request.value:
+                self.armed_at = len(self.setpoints)
+                self._armed_time = self.clock.seconds()
+                x, y, z, yaw = self.pose
+                dx, dy, dz = self._arm_shift
+                self.pose = (x + dx, y + dy, z + dz, yaw)
         self._report()
         return SimpleNamespace(success=True)
 
@@ -1726,6 +1743,93 @@ def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
     for actual, expected in zip(setpoints[-1][:3], end):
         if expected is not None:
             assert actual == pytest.approx(expected)
+
+
+def test_with_a_speed_limit_a_takeoff_holds_the_start_position_until_offboard_and_armed(seam):
+    s = seam(max_speed=10.0)
+    s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+
+    assert result.outcome == "succeeded", result.message
+    assert s.drone.modes[0] == "OFFBOARD"
+    # The 0.3 s pre-stream alone publishes about three setpoints at 10 Hz.
+    assert s.drone.armed_at >= 3
+    for setpoint in s.drone.setpoints[: s.drone.armed_at]:
+        _assert_pose(setpoint, (2.0, 3.0, 0.0, 45.0))
+
+
+def test_with_a_speed_limit_a_takeoff_paces_from_the_position_measured_at_arming(seam):
+    s = seam(max_speed=10.0, arm_shift=(3.0, 0.0, 0.0))
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+    climb = _settled_setpoints(s)[s.drone.armed_at :]
+
+    assert result.outcome == "succeeded", result.message
+    # 1 m per setpoint (10 m/s at 10 Hz) from (3, 0, 0), where arming left the drone.
+    assert max(_gaps((3.0, 0.0, 0.0), climb)) <= 1.0 + 1e-9
+    _assert_pose(climb[-1], (0.0, 0.0, 5.0, 0.0))
+
+
+def test_with_a_speed_limit_a_takeoff_keeps_its_setpoint_near_the_ground_until_liftoff(seam):
+    s = seam(max_speed=10.0, spoolup=1.0, ground=lambda x, y: 1.0)
+    s.drone.spawn(2.0, 3.0, 1.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 6.0})
+    setpoints = _settled_setpoints(s)
+    times = list(s.drone.setpoint_times)
+
+    assert result.outcome == "succeeded", result.message
+    armed = times[s.drone.armed_at]
+    grounded = [p for p, t in zip(setpoints, times) if t < armed + 1.0]
+    # About ten setpoints while the drone spools up; a climb paced at 10 m/s would be 5 m up.
+    assert len(grounded) - s.drone.armed_at >= 8
+    assert max(z for _, _, z, _ in grounded) <= 1.0 + 1.0 + 1e-9
+    _assert_pose(setpoints[-1], (2.0, 3.0, 6.0, 45.0))
+
+
+def test_at_a_realistic_speed_limit_a_takeoff_setpoint_never_steps_more_than_one_tick(seam):
+    s = seam(max_speed=2.0, top_speed=1.0, spoolup=0.5, real_time_factor=4.0)
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 2.0})
+    climb = _settled_setpoints(s)[s.drone.armed_at :]
+
+    assert result.outcome == "succeeded", result.message
+    # 2 m/s at 10 Hz: 0.2 m per setpoint, also where liftoff hands over to the climb.
+    assert max(_gaps((0.0, 0.0, 0.0), climb)) <= 0.2 + 1e-9
+    _assert_pose(climb[-1], (0.0, 0.0, 2.0, 0.0))
+
+
+def test_without_a_speed_limit_a_takeoff_commands_its_altitude_at_arming(seam):
+    s = seam()
+    s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+
+    assert result.outcome == "succeeded", result.message
+    _assert_pose(s.drone.setpoints[s.drone.armed_at], (2.0, 3.0, 5.0, 45.0))
+
+
+def test_a_takeoff_that_never_lifts_off_fails_at_the_liftoff_deadline_and_holds(seam, monkeypatch):
+    s = seam(max_speed=10.0, spoolup=math.inf, real_time_factor=4.0)
+    from peace.platforms import uav_tools
+
+    monkeypatch.setattr(uav_tools, "_LIFTOFF_TIMEOUT_S", 1.0)
+    s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+    published = s.drone.setpoint_count()
+    armed = s.drone.setpoint_times[s.drone.armed_at]
+    stopped = s.drone.clock.seconds()
+
+    assert result == ToolResult(
+        outcome="failed",
+        message="Takeoff timeout — no liftoff, current altitude=0.0m (target=5.0m)",
+    )
+    assert 1.0 <= stopped - armed < 2.0
+    _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 0.0, 45.0))
 
 
 def test_a_paced_move_longer_than_the_command_timeout_still_arrives(seam):

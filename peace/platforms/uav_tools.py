@@ -39,6 +39,10 @@ _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only 
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
 _LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
 _PACED_SLACK_S: float = 10.0             # seconds added to a paced move's arrival wait
+_LIFTOFF_LEAD: float = 1.0               # m; takeoff setpoint above the drone until liftoff
+_LIFTOFF_CLIMB: float = 0.2              # m; measured climb that counts as liftoff
+_LIFTOFF_TIMEOUT_S: float = 15.0         # seconds; PX4's spool-up and takeoff ramp take 3-8 s
+_LIFTOFF_POLL_S: float = 0.05            # seconds between Altitude reads while waiting for liftoff
 
 # PX4's speed caps, each with the parameter that overwrites it while that one is >= 0.
 _SPEED_CAPS: dict[str, str] = {
@@ -272,7 +276,11 @@ class UAVTools(RobotTools):
     def takeoff(self, height: float = 3.0) -> ToolResult:
         """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming.
 
-        A failed switch to OFFBOARD stops the setpoint stream and fails.
+        The setpoint holds the start position until PX4 reports OFFBOARD and accepts arming;
+        from then on it is paced from the position measured at arming. With a Speed limit, a
+        drone not known to be airborne first gets a setpoint at most _LIFTOFF_LEAD m above
+        the start, and the takeoff fails if it hasn't climbed _LIFTOFF_CLIMB m within
+        _LIFTOFF_TIMEOUT_S. A failed switch to OFFBOARD stops the setpoint stream and fails.
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
@@ -283,10 +291,11 @@ class UAVTools(RobotTools):
         except SafetyViolationError as e:
             return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
 
-        # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
+        # PX4 sequence: stream setpoints first, then OFFBOARD, then arm; hold until armed.
         speed = self._constraint_svc.max_speed
+        yaw = math.radians(state.orientation_yaw)
         self._start_position_stream(
-            state.position_x, state.position_y, target_z, math.radians(state.orientation_yaw), speed
+            state.position_x, state.position_y, state.position_z, yaw, speed=None
         )
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
@@ -304,6 +313,29 @@ class UAVTools(RobotTools):
             if not self._set_arm(True):
                 self._hold_measured_position()
                 return ToolResult(outcome="failed", message="ERROR: Arming failed before takeoff")
+
+        # PX4 ramps its climb up for seconds after arming: a paced setpoint must not run ahead.
+        lifting = speed is not None and state.on_ground is not False
+        if lifting:
+            lift_z = min(state.position_z + _LIFTOFF_LEAD, target_z)
+            self._start_position_stream(
+                state.position_x, state.position_y, lift_z, yaw, speed, from_measured=True
+            )
+            liftoff_z = min(state.position_z + _LIFTOFF_CLIMB, (state.position_z + lift_z) / 2)
+            if not self._wait_for_altitude(liftoff_z, _LIFTOFF_TIMEOUT_S):
+                self._hold_measured_position()
+                alt = self._observation.get_robot_state().position_z
+                parts = [
+                    (
+                        f"Takeoff timeout — no liftoff, current altitude={alt:.1f}m "
+                        f"(target={target_z:.1f}m)"
+                    ),
+                    clamp_note,
+                ]
+                return ToolResult(outcome="failed", message=". ".join(filter(None, parts)))
+        self._start_position_stream(
+            state.position_x, state.position_y, target_z, yaw, speed, from_measured=not lifting
+        )
 
         # No minimum-clearance monitor: a takeoff starts on the ground, below the minimum clearance.
         arrival, _ = self._wait_for_arrival(
@@ -589,6 +621,15 @@ class UAVTools(RobotTools):
             self._wait(0.2)
         return "timeout", state
 
+    def _wait_for_altitude(self, z: float, timeout: float) -> bool:
+        """Return True once the measured Altitude reaches z, False after timeout robot seconds."""
+        deadline = self._now() + timeout
+        while self._observation.get_robot_state().position_z < z:
+            if self._now() >= deadline:
+                return False
+            self._wait(_LIFTOFF_POLL_S)
+        return True
+
     def _climb_to_minimum_clearance(self, breach: RobotState) -> str:
         """Climb above the minimum clearance at the breach's x/y and heading.
 
@@ -631,14 +672,20 @@ class UAVTools(RobotTools):
     # ── Setpoint streaming ────────────────────────────────────────────────────
 
     def _start_position_stream(
-        self, x: float, y: float, z: float, yaw: float, speed: float | None
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: float,
+        speed: float | None,
+        from_measured: bool = False,
     ) -> None:
         """Stream PoseStamped setpoints toward (x, y, z, yaw) at the stream rate.
 
         With a speed (m/s), each tick advances the published position from the last one toward
-        the target by at most speed / stream rate along the straight line; a fresh stream starts
-        from the measured position. Without one, every tick publishes the target. Yaw is never
-        paced.
+        the target by at most speed / stream rate along the straight line; a fresh stream, or
+        any stream with from_measured, starts from the measured position. Without one, every
+        tick publishes the target. Yaw is never paced.
 
         If the worker thread is already running, the new target is swapped in
         under the lock and picked up on the next tick — this avoids tearing
@@ -650,7 +697,7 @@ class UAVTools(RobotTools):
             already_running = (
                 self._stream_thread is not None and self._stream_thread.is_alive()
             )
-            if not already_running:
+            if from_measured or not already_running:
                 state = self._observation.get_robot_state()
                 self._stream_setpoint = (state.position_x, state.position_y, state.position_z)
         if already_running:
