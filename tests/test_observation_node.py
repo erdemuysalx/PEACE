@@ -166,12 +166,12 @@ def _fly_connected(node, clock) -> None:
     node.subscriptions[_RANGEFINDER_TOPIC](_range(3.0))
 
 
-def _assert_link_lost_keeping_the_pose(state) -> None:
+def _assert_link_lost_keeping_the_pose(state, pose_timestamp: float = 100.0) -> None:
     assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
     assert (state.on_ground, state.height_above_ground) == (None, None)
     assert (state.position_x, state.position_y, state.position_z) == pytest.approx((1, 2, 3))
     assert (state.velocity_x, state.orientation_yaw) == pytest.approx((0.5, 90.0))
-    assert state.pose_timestamp == 100.0
+    assert state.pose_timestamp == pose_timestamp
 
 
 def test_a_reported_link_loss_makes_the_flags_unknown_and_keeps_the_pose(ros_stubs, monkeypatch):
@@ -189,7 +189,7 @@ def test_a_reported_link_loss_makes_the_flags_unknown_and_keeps_the_pose(ros_stu
     _assert_link_lost_keeping_the_pose(node.get_robot_state())
 
 
-def test_no_flight_controller_status_for_5_s_of_wall_time_is_a_link_loss(ros_stubs, monkeypatch):
+def test_odometry_keeps_the_link_up_on_a_slow_simulator(ros_stubs, monkeypatch):
     from peace.nodes import observation
 
     clock = _FakeClock(0.0)
@@ -197,11 +197,87 @@ def test_no_flight_controller_status_for_5_s_of_wall_time_is_a_link_loss(ros_stu
     node = _observation_node(monkeypatch)
     _fly_connected(node, clock)
 
-    clock.now = 104.9
+    # At 0.1x real time the 1 Hz status comes every 10 s of wall time, 30 Hz odometry every 0.3 s.
+    for step in range(1, 101):
+        clock.now = 100.0 + step * 0.3
+        node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0))
+        if step % 33 == 0:
+            node.subscriptions["/mavros/state"](_mavros_state("OFFBOARD", armed=True))
+        state = node.get_robot_state()
+        assert (state.connected, state.armed, state.flight_mode) == (True, True, "OFFBOARD")
+        assert (state.on_ground, state.height_above_ground) == (False, 3.0)
+
+
+def test_neither_status_nor_odometry_for_5_s_of_wall_time_is_a_link_loss(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+    clock.now = 102.0
+    node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0, vx=0.5))
+    # The pose was last measured at t=102 here, not at t=100.
+    clock.now = 106.9
     assert node.get_robot_state().connected is True
 
-    clock.now = 105.1
-    _assert_link_lost_keeping_the_pose(node.get_robot_state())
+    clock.now = 107.1
+    _assert_link_lost_keeping_the_pose(node.get_robot_state(), pose_timestamp=102.0)
+
+
+def test_a_reported_link_loss_holds_while_odometry_still_arrives(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+    node.subscriptions["/mavros/state"](_mavros_state("", connected=False))
+
+    for step in range(1, 21):
+        clock.now = 100.0 + step * 0.3
+        node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0))
+        assert node.get_robot_state().connected is False
+
+
+def test_odometry_does_not_end_a_link_loss(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+    _fly_connected(node, clock)
+    clock.now = 106.0
+    assert node.get_robot_state().connected is False
+
+    # A resumed simulator or restarted PX4 streams odometry before its next status.
+    node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0))
+
+    state = node.get_robot_state()
+    assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
+
+
+def test_odometry_before_the_first_status_is_no_link_loss_and_no_link(ros_stubs, monkeypatch):
+    from peace.nodes import observation
+
+    clock = _FakeClock(100.0)
+    monkeypatch.setattr(observation, "time", clock)
+    node = _observation_node(monkeypatch)
+
+    for step in range(30):
+        clock.now = 100.0 + step * 0.3
+        node.subscriptions["/mavros/local_position/odom"](_odometry(1.0, 2.0, 3.0, 90.0))
+        state = node.get_robot_state()
+        assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
+    node.subscriptions["/mavros/extended_state"](SimpleNamespace(landed_state=1))
+    node.subscriptions[_RANGEFINDER_TOPIC](_range(0.2))
+    clock.now = 120.0
+    node.subscriptions["/mavros/state"](_mavros_state("AUTO.LOITER", armed=False))
+
+    state = node.get_robot_state()
+    assert (state.connected, state.armed, state.flight_mode) == (True, False, "AUTO.LOITER")
+    # The first status starts the link; it ends no loss, so it forgets nothing.
+    assert (state.on_ground, state.height_above_ground) == (True, 0.2)
 
 
 @pytest.mark.parametrize("loss", ["reported", "status_stopped"])

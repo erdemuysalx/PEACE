@@ -135,7 +135,7 @@ class PeaceSettings(BaseSettings):
     )
     topic_odom: str = Field(
         default="/mavros/local_position/odom",
-        description="Odometry topic",
+        description="Odometry topic; must come from MAVROS, since it also keeps the link alive",
     )
     topic_camera_info: str = Field(
         default="/camera/color/camera_info",
