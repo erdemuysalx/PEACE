@@ -1,6 +1,7 @@
 """PeaceSettings: keys read from the .env file, defaults and value bounds."""
 
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -372,3 +373,31 @@ def test_descriptions_name_the_origin_not_home():
         name for name, text in descriptions.items() if re.search(r"\bhome\b", text, re.IGNORECASE)
     ]
     assert "Origin" in descriptions["action_horizontal_limit"]
+
+
+_README = Path(__file__).resolve().parents[1] / "README.md"
+
+
+def _readme_env_example() -> list[str]:
+    """Return the lines of the README's `.env` example block."""
+    text = _README.read_text(encoding="utf-8")
+    block = re.search(r"Edit `peace/\.env`:\n\n```bash\n(.*?)\n```", text, re.DOTALL)
+    assert block, "README has no .env example block"
+    return block.group(1).splitlines()
+
+
+def test_readme_env_example_uses_only_settings_keys():
+    keys = [
+        m.group(1)
+        for line in _readme_env_example()
+        if (m := re.match(r"^#?\s*([A-Z][A-Z0-9_]*)=", line))
+    ]
+
+    assert keys
+    assert [k for k in keys if k.lower() not in PeaceSettings.model_fields] == []
+
+
+def test_readme_env_example_values_pass_validation(tmp_path):
+    lines = [line for line in _readme_env_example() if re.match(r"^[A-Z][A-Z0-9_]*=", line)]
+
+    _settings_from(tmp_path, lines)

@@ -114,9 +114,9 @@ VLM_REASONING_EFFORT=none                # none keeps a thinking VLM from spendi
 ACTION_ENABLE_CONTROL=false              # set to true to allow MAVROS commands
 
 # Safety limits
-AGENT_MIN_ALTITUDE=1.0
-AGENT_MAX_ALTITUDE=50.0
-AGENT_HORIZONTAL_LIMIT=500.0
+ACTION_MIN_CLEARANCE=1.0                 # Minimum clearance: Height above ground in meters (below ACTION_MAX_ALTITUDE)
+ACTION_MAX_ALTITUDE=50.0                 # ceiling in meters on both the Altitude and the Height above ground
+ACTION_HORIZONTAL_LIMIT=500.0            # meters from the Origin (±x and ±y)
 
 # Replanning
 AGENT_MAX_REPLAN_DEPTH=2
