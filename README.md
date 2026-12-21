@@ -43,7 +43,7 @@ cd peace
 docker compose up -d
 ```
 
-This builds the image (ROS 2 Jazzy + Gazebo Harmonic + MAVROS + NoVNC) and mounts the project into `/root/peace` inside the container. The NoVNC interface is available at `http://localhost:6080`.
+This starts the `px4_sim` container from the px4-sim image (`erdemuysalx/px4-sim:latest`: ROS 2 Jazzy + Gazebo Harmonic + PX4 + MAVROS + NoVNC, built from the px4-sim repo) and mounts the project into `/root/PEACE` inside the container. The NoVNC interface is available at `http://localhost:6080`.
 
 #### PEACE world
 
@@ -75,15 +75,15 @@ Gazebo downloads the Fuel models on first load. The two patches, the road and th
 ### 3. Install inside the container
 
 ```bash
-docker exec -it px4_sitl bash
-cd /root/peace
+docker exec -it px4_sim bash
+cd /root/PEACE
 ./install.sh
 source .venv/bin/activate
 ```
 
 ### 4. Configure
 
-Edit `peace/.env`:
+Edit `.env` at the repository root:
 
 ```bash
 # Language model: any OpenAI-compatible Chat Completions server
@@ -158,10 +158,12 @@ In the px4-sim image, MAVROS and the ROS-Gazebo bridge start with the container:
 cd /root/PX4-Autopilot && make px4_sitl gz_x500_depth_lidar_down
 ```
 
+Add `HEADLESS=1` before `make` to run without the Gazebo window; see [Simulation speed](#simulation-speed).
+
 Without the px4-sim image (native setup), start MAVROS yourself, also on simulation time, and bridge Gazebo's `/clock` to ROS:
 
 ```bash
-ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557 -p use_sim_time:=true
+ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557 -p use_sim_time:=true -p conn_timeout:=60.0
 ros2 run ros_gz_bridge parameter_bridge /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock
 ```
 
