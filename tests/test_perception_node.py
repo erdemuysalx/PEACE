@@ -122,19 +122,52 @@ def _odometry(
     )
 
 
+def _record_color(node, at: float) -> None:
+    """Receive a colour frame at ROS-clock time `at`."""
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    node.clock.seconds = at
+    node._color_img_cb(SimpleNamespace(img=frames()[0]))
+
+
+def _record_depth(node, at: float, metres: float = DEPTH_M) -> None:
+    """Receive a depth frame of uniform `metres` at ROS-clock time `at`."""
+    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    node.clock.seconds = at
+    node._depth_img_cb(
+        SimpleNamespace(img=np.full((480, 640), metres, dtype=np.float32), encoding="32FC1")
+    )
+
+
+def _record_pose(node, at: float, x: float = POSE.x) -> None:
+    """Receive odometry at ROS-clock time `at`, with `x` tagging which Pose it is."""
+    node.clock.seconds = at
+    node._odom_cb(_odometry(x, POSE.y, POSE.z, POSE.heading))
+
+
+def _tick(node, at: float) -> _DeferredWorkerPool:
+    """Run one inference tick at ROS-clock time `at`; returns the pool holding the job if any."""
+    node.clock.seconds = at
+    node._worker_pool = deferred = _DeferredWorkerPool()
+    node._submit_inference()
+    return deferred
+
+
 def test_depth_frame_of_another_size_is_rejected_not_misregistered(
     ros_stubs, monkeypatch, fake_detector
 ):
     node = _perception_node(monkeypatch, fake_detector(OBJECTS))
-    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
+    _record_color(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
 
     node._depth_img_cb(
         SimpleNamespace(img=np.full((240, 320), DEPTH_M, dtype=np.float32), encoding="32FC1")
     )
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
 
-    assert node._depth_img is None
     error = node.get_logger().error.call_args.args[0]
     assert "Depth frame is 320x240, expected 640x480" in error
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == "No Scene: no depth frame received"
 
 
 def test_depth_is_read_along_the_viewing_ray_of_each_colour_pixel(
@@ -281,7 +314,7 @@ def test_scene_timestamp_is_the_capture_time_of_its_colour_frame_not_the_inferen
     node._color_img_cb(SimpleNamespace(img=color))
     node.clock.seconds += 0.3
     node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
-    node.clock.seconds += 0.4
+    node.clock.seconds += 0.1
     node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
     node.clock.seconds += 2.0
     node._worker_pool = deferred = _DeferredWorkerPool()
@@ -303,23 +336,23 @@ def _frame_with_pose(node, pose_offset: float | None) -> _DeferredWorkerPool:
 
 def _frame_and_pose_at(node, capture_time: float, pose_offset: float | None) -> _DeferredWorkerPool:
     """Like _frame_with_pose, with the frame captured at capture_time on the ROS clock."""
-    node._bridge.imgmsg_to_cv2.side_effect = lambda msg, desired_encoding: msg.img
-    color, depth = frames()
     if pose_offset is not None:
-        node.clock.seconds = capture_time + pose_offset
-        node._odom_cb(_odometry(POSE.x, POSE.y, POSE.z, POSE.heading))
-    node.clock.seconds = capture_time
-    node._color_img_cb(SimpleNamespace(img=color))
-    node._depth_img_cb(SimpleNamespace(img=depth, encoding="32FC1"))
-    node.clock.seconds = capture_time + 1.0
-    node._worker_pool = deferred = _DeferredWorkerPool()
-    node._submit_inference()
-    return deferred
+        _record_pose(node, capture_time + pose_offset)
+    _record_color(node, capture_time)
+    _record_depth(node, capture_time)
+    return _tick(node, capture_time + 1.0)
 
 
-@pytest.mark.parametrize("pose_offset", [-0.6, 0.6, -30.0, None])
+@pytest.mark.parametrize(
+    ("pose_offset", "reason"),
+    [
+        (-0.6, "closest Pose measured -0.60 s from the frame (limit 0.5 s)"),
+        (0.6, "closest Pose measured +0.60 s from the frame (limit 0.5 s)"),
+        (-30.0, "closest Pose measured -30.00 s from the frame (limit 0.5 s)"),
+    ],
+)
 def test_a_frame_whose_pose_was_measured_over_half_a_second_away_publishes_no_scene(
-    ros_stubs, monkeypatch, fake_detector, pose_offset
+    ros_stubs, monkeypatch, fake_detector, pose_offset, reason
 ):
     detector = fake_detector(OBJECTS)
     node = _perception_node(monkeypatch, detector)
@@ -330,8 +363,17 @@ def test_a_frame_whose_pose_was_measured_over_half_a_second_away_publishes_no_sc
     assert detector.frames == []
     node.publishers["/agent/perception/scene"].publish.assert_not_called()
     node.publishers["/agent/perception/annotated_img"].publish.assert_not_called()
-    assert "Pose" in node.get_logger().warn.call_args.args[0]
+    assert node.get_logger().warn.call_args.args[0] == f"No Scene: {reason}"
     assert not node._busy
+
+
+def test_a_frame_before_any_pose_publishes_no_scene(ros_stubs, monkeypatch, fake_detector):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+
+    deferred = _frame_with_pose(node, None)
+
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == "No Scene: no Pose received"
 
 
 def test_a_frame_received_before_the_ros_clock_started_publishes_no_scene(
@@ -362,6 +404,136 @@ def test_a_frame_whose_pose_was_measured_within_half_a_second_publishes_its_scen
     assert scene.timestamp == CAPTURE_TIME
     assert [o.label for o in scene.objects] == ["person", "car", "bench"]
     node.publishers["/agent/perception/annotated_img"].publish.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("pose_offsets", "expected_x"),
+    [
+        # The closest Pose came after the frame and is not the newest.
+        ((-0.3, 0.1, 0.9), 0.1),
+        # The closest Pose came before the frame; a newer one is further away.
+        ((-0.05, 0.4), -0.05),
+        # The SITL case: the newest Pose is 0.8 s past the frame, an older one matches it.
+        ((0.0, 0.8), 0.0),
+    ],
+)
+def test_a_frame_is_localized_with_the_pose_recorded_closest_to_its_capture(
+    ros_stubs, monkeypatch, fake_detector, pose_offsets, expected_x
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_color(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME)
+    for offset in pose_offsets:
+        _record_pose(node, CAPTURE_TIME + offset, x=offset)
+
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
+
+    _, _, pose, captured_at = deferred.job[1]
+    assert pose.x == expected_x
+    assert captured_at == CAPTURE_TIME
+
+
+def test_poses_older_than_the_history_are_not_used(ros_stubs, monkeypatch, fake_detector):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_color(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME + 2.5)
+
+    deferred = _tick(node, CAPTURE_TIME + 3.0)
+
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == (
+        "No Scene: closest Pose measured +2.50 s from the frame (limit 0.5 s)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("depth_offsets", "expected_offset"),
+    [
+        # The closest depth frame came after the colour frame and is not the newest.
+        ((-0.3, 0.1, 0.9), 0.1),
+        # The closest depth frame came before the colour frame; a newer one is further away.
+        ((-0.05, 0.4), -0.05),
+    ],
+)
+def test_a_frame_is_read_with_the_depth_frame_recorded_closest_to_its_capture(
+    ros_stubs, monkeypatch, fake_detector, depth_offsets, expected_offset
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_color(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
+    for offset in depth_offsets:
+        _record_depth(node, CAPTURE_TIME + offset, metres=DEPTH_M + offset)
+
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
+
+    _, depth, _, _ = deferred.job[1]
+    assert depth[HEIGHT // 2, WIDTH // 2] == pytest.approx(DEPTH_M + expected_offset)
+
+
+@pytest.mark.parametrize("depth_offset", [-0.6, 0.6])
+def test_a_frame_without_a_depth_frame_within_half_a_second_publishes_no_scene(
+    ros_stubs, monkeypatch, fake_detector, depth_offset
+):
+    detector = fake_detector(OBJECTS)
+    node = _perception_node(monkeypatch, detector)
+    _record_color(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME + depth_offset)
+
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
+
+    assert not hasattr(deferred, "job")
+    assert detector.frames == []
+    node.publishers["/agent/perception/scene"].publish.assert_not_called()
+    assert node.get_logger().warn.call_args.args[0] == (
+        f"No Scene: closest depth frame {depth_offset:+.2f} s from the frame (limit 0.5 s)"
+    )
+
+
+def test_a_frame_before_any_depth_frame_publishes_no_scene(ros_stubs, monkeypatch, fake_detector):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_color(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
+
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
+
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == "No Scene: no depth frame received"
+
+
+def test_depth_frames_older_than_the_history_are_not_used(ros_stubs, monkeypatch, fake_detector):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_color(node, CAPTURE_TIME)
+    _record_pose(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME + 2.5)
+
+    deferred = _tick(node, CAPTURE_TIME + 3.0)
+
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == (
+        "No Scene: closest depth frame +2.50 s from the frame (limit 0.5 s)"
+    )
+
+
+def test_poses_received_before_the_ros_clock_went_back_are_not_used(
+    ros_stubs, monkeypatch, fake_detector
+):
+    # A simulator restart sends sim time back to near 0 while the node keeps running.
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+    _record_pose(node, CAPTURE_TIME, x=1.0)
+    _record_pose(node, CAPTURE_TIME - 60.0, x=2.0)
+    _record_color(node, CAPTURE_TIME)
+    _record_depth(node, CAPTURE_TIME)
+
+    deferred = _tick(node, CAPTURE_TIME + 1.0)
+
+    assert not hasattr(deferred, "job")
+    assert node.get_logger().warn.call_args.args[0] == (
+        "No Scene: closest Pose measured -60.00 s from the frame (limit 0.5 s)"
+    )
 
 
 def test_camera_frames_are_received_reliably_and_odometry_best_effort(

@@ -4,6 +4,8 @@ import concurrent.futures
 import math
 import threading
 import time
+from collections import deque
+from typing import Generic, TypeVar
 
 import cv2
 import numpy as np
@@ -51,9 +53,37 @@ _DEPTH_CAMERA = CameraIntrinsics(
 # Optical centre of both x500_depth sensors (camera_link + sensor pose), body FLU in metres.
 _CAMERA_OFFSET = (0.132, 0.0, 0.261)
 
-# Largest gap (ROS-clock seconds) allowed between a Pose's measurement and its frame's capture
-# time for the frame to produce a Scene; beyond it Objects would be placed with a mismatched Pose.
-_MAX_POSE_OFFSET_S = 0.5
+# Largest gap (ROS-clock seconds) allowed between a colour frame's capture and the depth frame or
+# Pose paired with it for the frame to produce a Scene; beyond it Objects would be misplaced.
+_MAX_PAIRING_OFFSET_S = 0.5
+
+# How far back (ROS-clock seconds, from the newest entry) depth frames and Poses are kept for pairing.
+_HISTORY_S = 2.0
+
+_T = TypeVar("_T")
+
+
+class _TimedHistory(Generic[_T]):
+    """Items received within _HISTORY_S of the newest, each tagged with its ROS-clock receipt time."""
+
+    def __init__(self) -> None:
+        self._entries: deque[tuple[float, _T]] = deque()
+
+    def add(self, received_at: float, item: _T) -> None:
+        """Record an item and drop the ones older than _HISTORY_S before it.
+
+        A receipt time earlier than the newest entry means the ROS clock went back (a simulator
+        restart), so every earlier entry is dropped.
+        """
+        if self._entries and received_at < self._entries[-1][0]:
+            self._entries.clear()
+        self._entries.append((received_at, item))
+        while self._entries[0][0] < received_at - _HISTORY_S:
+            self._entries.popleft()
+
+    def closest(self, at: float) -> tuple[float, _T] | None:
+        """Return the (receipt time, item) received closest to `at`, or None if empty."""
+        return min(self._entries, key=lambda entry: abs(entry[0] - at), default=None)
 
 
 class PerceptionNode(Node):
@@ -74,9 +104,11 @@ class PerceptionNode(Node):
     job at a time to a single-worker thread pool, so slow detectors (VLM) never
     block ROS callbacks. Each job runs the PerceptionPipeline; the detector is
     chosen by settings.detector ("yolo" or "vlm") and must satisfy the Detector protocol.
-    Each scene is stamped with the capture time of its colour frame. Capture and Pose
-    measurement times are taken at receipt on the node's ROS clock (sim time in SITL); a frame
-    whose Pose was measured more than _MAX_POSE_OFFSET_S from its capture produces no Scene.
+    Each scene is stamped with the capture time of its colour frame. Frame and Pose times are
+    taken at receipt on the node's ROS clock (sim time in SITL). Each tick pairs the newest
+    colour frame with the depth frame and the Pose received closest to its capture, from the last
+    _HISTORY_S of each; if either is more than _MAX_PAIRING_OFFSET_S away, the tick publishes no
+    Scene.
     """
 
     def __init__(self, detector: Detector | None = None) -> None:
@@ -87,13 +119,12 @@ class PerceptionNode(Node):
         # ── Image states ─────────────────────────────────────────────────────
         self._color_img: np.ndarray | None = None
         self._color_captured_at: float = 0.0
-        self._depth_img: np.ndarray | None = None
+        # Depth frames already registered to the colour frame's geometry.
+        self._depth_imgs: _TimedHistory[np.ndarray] = _TimedHistory()
         self._img_lock = threading.Lock()
 
         # ── Pose state ───────────────────────────────────────────────────────
-        self._pose = Pose(x=0.0, y=0.0, z=0.0, roll=0.0, pitch=0.0, heading=0.0)
-        # ROS-clock time the cached Pose was measured; None until odometry arrives.
-        self._pose_measured_at: float | None = None
+        self._poses: _TimedHistory[Pose] = _TimedHistory()
         self._pose_lock = threading.Lock()
 
         # ── Single-slot thread pool (one inference running at a time) ────────
@@ -261,8 +292,9 @@ class PerceptionNode(Node):
                 img.astype(np.float32) * scale, _DEPTH_CAMERA, self._depth_svc.camera
             )
 
+            received_at = self._now()
             with self._img_lock:
-                self._depth_img = registered
+                self._depth_imgs.add(received_at, registered)
         except Exception as e:
             self.get_logger().error(f"Depth image error: {e}")
 
@@ -279,8 +311,7 @@ class PerceptionNode(Node):
         )
         measured_at = self._now()
         with self._pose_lock:
-            self._pose = pose
-            self._pose_measured_at = measured_at
+            self._poses.add(measured_at, pose)
 
     def _now(self) -> float:
         """Return the node's ROS clock in seconds (sim time in SITL)."""
@@ -297,33 +328,46 @@ class PerceptionNode(Node):
             return
 
         with self._img_lock:
-            if self._color_img is None or self._depth_img is None:
+            if self._color_img is None:
                 self.get_logger().warn("Images not available", throttle_duration_sec=5.0)
                 return
-            color_img, depth_img = self._color_img.copy(), self._depth_img.copy()
+            color_img = self._color_img.copy()
             captured_at = self._color_captured_at
+            closest_depth = self._depth_imgs.closest(captured_at)
+            if closest_depth is not None:
+                closest_depth = (closest_depth[0], closest_depth[1].copy())
 
         with self._pose_lock:
-            pose, pose_measured_at = self._pose, self._pose_measured_at
+            closest_pose = self._poses.closest(captured_at)
 
         # ROS time 0 means use_sim_time is on and /clock hasn't arrived: every stamp would be 0.
         if captured_at == 0.0:
-            reason = "ROS clock not started"
-        elif pose_measured_at is None:
-            reason = "no Pose received"
-        elif abs(pose_measured_at - captured_at) > _MAX_POSE_OFFSET_S:
-            reason = (
-                f"Pose measured {pose_measured_at - captured_at:+.2f} s from the frame "
-                f"(limit {_MAX_POSE_OFFSET_S:g} s)"
-            )
-        else:
-            reason = None
-        if reason is not None:
-            self.get_logger().warn(f"No Scene: {reason}", throttle_duration_sec=5.0)
+            self._log_no_scene("ROS clock not started")
+            return
+        if closest_depth is None:
+            self._log_no_scene("no depth frame received")
+            return
+        if closest_pose is None:
+            self._log_no_scene("no Pose received")
+            return
+        depth_received_at, depth_img = closest_depth
+        pose_measured_at, pose = closest_pose
+        limit = f"(limit {_MAX_PAIRING_OFFSET_S:g} s)"
+        if abs(depth_received_at - captured_at) > _MAX_PAIRING_OFFSET_S:
+            offset = depth_received_at - captured_at
+            self._log_no_scene(f"closest depth frame {offset:+.2f} s from the frame {limit}")
+            return
+        if abs(pose_measured_at - captured_at) > _MAX_PAIRING_OFFSET_S:
+            offset = pose_measured_at - captured_at
+            self._log_no_scene(f"closest Pose measured {offset:+.2f} s from the frame {limit}")
             return
 
         self._busy = True
         self._worker_pool.submit(self._run_inference, color_img, depth_img, pose, captured_at)
+
+    def _log_no_scene(self, reason: str) -> None:
+        """Log why this tick publishes no Scene."""
+        self.get_logger().warn(f"No Scene: {reason}", throttle_duration_sec=5.0)
 
     # ── Inference handling ────────────────────────────────────────────────────────
 
