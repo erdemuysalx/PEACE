@@ -131,6 +131,13 @@ class PerceptionNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+        # Best-effort drops most large image messages under load: any lost fragment loses the frame.
+        image_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
 
         # ── Callback groups ──────────────────────────────────────────────────
         reentrant_cb = ReentrantCallbackGroup()
@@ -148,14 +155,14 @@ class PerceptionNode(Node):
             Image,
             self.settings.topic_camera_color_image,
             self._color_img_cb,
-            best_effort_qos,
+            image_qos,
             callback_group=reentrant_cb,
         )
         self.create_subscription(
             Image,
             self.settings.topic_camera_depth_image,
             self._depth_img_cb,
-            best_effort_qos,
+            image_qos,
             callback_group=reentrant_cb,
         )
         self.create_subscription(

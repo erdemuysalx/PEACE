@@ -364,6 +364,22 @@ def test_a_frame_whose_pose_was_measured_within_half_a_second_publishes_its_scen
     node.publishers["/agent/perception/annotated_img"].publish.assert_called_once()
 
 
+def test_camera_frames_are_received_reliably_and_odometry_best_effort(
+    ros_stubs, monkeypatch, fake_detector
+):
+    qos = ros_stubs["rclpy.qos"]
+    monkeypatch.setattr(qos, "QoSProfile", lambda **kwargs: SimpleNamespace(**kwargs))
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+
+    subscribed = node.subscription_qos
+    for image_topic in ("/camera/color/image", "/camera/depth/image"):
+        assert subscribed[image_topic].reliability is qos.ReliabilityPolicy.RELIABLE
+        assert subscribed[image_topic].depth == 1
+    assert (
+        subscribed["/mavros/local_position/odom"].reliability is qos.ReliabilityPolicy.BEST_EFFORT
+    )
+
+
 class _RecordingDetector:
     """Stand-in for YoloDetector / VlmDetector that records its constructor arguments."""
 

@@ -93,6 +93,7 @@ class StubNode:
         self.node_name = node_name
         self.publishers: dict[str, MagicMock] = {}
         self.subscriptions: dict[str, Callable] = {}
+        self.subscription_qos: dict[str, object] = {}
         self.timers: list[tuple[float, Callable]] = []
         self.clock = StubClock()
         self._logger = MagicMock(name="logger")
@@ -104,9 +105,10 @@ class StubNode:
         return self.clock
 
     def create_subscription(
-        self, msg_type, topic: str, callback: Callable, *args, **kwargs
+        self, msg_type, topic: str, callback: Callable, qos_profile: object, *args, **kwargs
     ) -> MagicMock:
         self.subscriptions[topic] = callback
+        self.subscription_qos[topic] = qos_profile
         return MagicMock(name=f"subscription:{topic}")
 
     def create_publisher(self, msg_type, topic: str, *args, **kwargs) -> MagicMock:
