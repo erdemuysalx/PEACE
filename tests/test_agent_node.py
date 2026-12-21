@@ -2,15 +2,18 @@
 
 import json
 import math
+import os
+import signal
 import threading
 import time
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from peace.core.config import PeaceSettings
-from peace.exceptions import InferenceError, SafetyViolationError
+from peace.exceptions import InferenceError, RobotError, SafetyViolationError
 from peace.memory import Memory
 from peace.schemas import (
     TERMINAL_MISSION_STATES,
@@ -21,6 +24,7 @@ from peace.schemas import (
     ToolResult,
 )
 from peace.system_prompts import build_context
+from tests.conftest import StubClock
 
 _QUERY_TOPIC = "/agent/query"
 _TIMEOUT = 5.0
@@ -34,13 +38,20 @@ class _String:
 
 
 class _FakeClock:
-    """Stand-in for the time module with a settable time()."""
+    """Stand-in for the time module with a settable time().
+
+    monotonic() stands still, so jumps of time() never make the flight-controller status
+    stale (a Link loss is covered by the Observation node's tests).
+    """
 
     def __init__(self, now: float) -> None:
         self.now = now
 
     def time(self) -> float:
         return self.now
+
+    def monotonic(self) -> float:
+        return 0.0
 
 
 class _Gate:
@@ -77,7 +88,11 @@ class _FakeLlm:
 
 
 class _FakeTools:
-    """Tool set returning queued results (ToolResults or callables) and counting safety stops."""
+    """Tool set returning queued results (ToolResults or callables) and counting safety stops.
+
+    `events` lists the safety stops and the PX4 speed-cap calls in order; `cap_error` makes
+    applying the caps raise it.
+    """
 
     def __init__(self, node, observation, constraint_svc, settings) -> None:
         self.observation = observation
@@ -85,6 +100,8 @@ class _FakeTools:
         self.results: list = []
         self.calls: list[tuple[str, dict]] = []
         self.stops = 0
+        self.events: list[str] = []
+        self.cap_error: Exception | None = None
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
         self.calls.append((tool_name, arguments))
@@ -93,9 +110,33 @@ class _FakeTools:
 
     def stop_safely(self) -> None:
         self.stops += 1
+        self.events.append("stop_safely")
+
+    def apply_speed_caps(self) -> None:
+        self.events.append("apply_speed_caps")
+        if self.cap_error is not None:
+            raise self.cap_error
+
+    def restore_speed_caps(self) -> None:
+        self.events.append("restore_speed_caps")
 
     def interrupt(self) -> None:
         pass
+
+    def link_lost(self) -> bool:
+        return False
+
+    @staticmethod
+    def tool_names() -> list[str]:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.tool_names()
+
+    @staticmethod
+    def check_call(tool_name: str, arguments: dict) -> str | None:
+        from peace.platforms.uav_tools import UAVTools
+
+        return UAVTools.check_call(tool_name, arguments)
 
     def clear_interrupt(self) -> None:
         pass
@@ -163,7 +204,7 @@ def _wait_for(predicate) -> None:
 class _Harness:
     """An Agent node and its Observation node, built with fakes at the LLM and tool boundaries."""
 
-    def __init__(self, ros_stubs, monkeypatch, log_dir, **settings) -> None:
+    def __init__(self, ros_stubs, monkeypatch, log_dir, start: bool = True, **settings) -> None:
         ros_stubs["std_msgs.msg"].String = _String
         from peace.agent import agent as agent_module
         from peace.nodes import agent as agent_node
@@ -185,8 +226,12 @@ class _Harness:
         # Wired the way main() does it.
         self.memory = Memory(self.settings.memory_window) if self.settings.memory_enable else None
         self.observation = observation.ObservationNode(self.memory)
+        # The ROS clock follows the same fake time, as it does on hardware.
+        self.observation.get_clock = lambda: StubClock(self.clock.now)
         self.node = agent_node.AgentNode(self.observation, self.memory)
         self.tools = self.node.tools
+        if start:
+            self.node.start()
         self.log_dir = log_dir
         self.log_path = log_dir / "missions.jsonl"
 
@@ -241,10 +286,28 @@ class _Harness:
         scene_cb(_String(scene.model_dump_json()))
 
 
+class _Killed(Exception):
+    """Raised by the test's own SIGTERM handler, which stands in for process termination."""
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers() -> Iterator[None]:
+    """Keep main()'s signal handlers out of other tests; SIGTERM raises _Killed meanwhile."""
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def killed(signum: int, frame: object) -> None:
+        raise _Killed
+
+    signal.signal(signal.SIGTERM, killed)
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
+
+
 @pytest.fixture
 def harness(ros_stubs, monkeypatch, tmp_path):
-    def make(**settings) -> _Harness:
-        return _Harness(ros_stubs, monkeypatch, tmp_path / "logs", **settings)
+    def make(start: bool = True, **settings) -> _Harness:
+        return _Harness(ros_stubs, monkeypatch, tmp_path / "logs", start, **settings)
 
     return make
 
@@ -266,6 +329,7 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     observation_node = observation.ObservationNode()
 
     node = agent_node.AgentNode(observation_node)
+    node.start()
 
     assert set(node.subscriptions) == {_QUERY_TOPIC}
     assert [period for period, _ in node.timers] == [0.1]
@@ -404,7 +468,7 @@ def test_main_aborts_the_mission_while_the_executor_still_spins_then_destroys(
     assert calls == ["stop", "executor.shutdown", "destroy_node"]
 
 
-def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, monkeypatch):
+def test_main_installs_no_rclpy_signal_handlers(ros_stubs, monkeypatch):
     from peace.nodes import agent as agent_node
     from peace.nodes import observation
 
@@ -416,9 +480,69 @@ def test_main_leaves_sigint_to_python_so_shutdown_can_still_publish(ros_stubs, m
 
     agent_node.main()
 
-    ros_stubs["rclpy"].init.assert_called_once_with(
-        args=None, signal_handler_options=options.SIGTERM
-    )
+    ros_stubs["rclpy"].init.assert_called_once_with(args=None, signal_handler_options=options.NO)
+
+
+def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None]) -> list[str]:
+    """Run main() with an executor that spins until shut down; return the shutdown calls.
+
+    The spin returns 0.2 s after the shutdown, the way rclpy's executor leaves its wait.
+    """
+    from peace.nodes import agent as agent_node
+    from peace.nodes import observation
+
+    settings = PeaceSettings(_env_file=None, log_enable=False)
+    monkeypatch.setattr(observation, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "get_settings", lambda: settings)
+    monkeypatch.setattr(agent_node, "LargeModel", MagicMock(name="LargeModel"))
+    calls: list[str] = []
+    monkeypatch.setattr(agent_node.AgentNode, "start", lambda self: calls.append("start"))
+    monkeypatch.setattr(agent_node.AgentNode, "stop", lambda self: stop() or calls.append("stop"))
+    spinning = threading.Event()
+    executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
+
+    def spin() -> None:
+        spinning.wait(_TIMEOUT)
+        time.sleep(0.2)
+        calls.append("spin returned")
+
+    executor.spin.side_effect = spin
+    executor.shutdown.side_effect = lambda *_: spinning.set() or calls.append("executor.shutdown")
+    ros_stubs["rclpy"].shutdown.side_effect = lambda *_: calls.append("rclpy.shutdown")
+
+    try:
+        agent_node.main()
+    except KeyboardInterrupt:
+        pytest.fail("A signal escaped main()")
+
+    return calls
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["ctrl_c", "sigterm"])
+def test_a_signal_while_spinning_stops_the_agent_node_and_ends_the_spin_before_rclpy_shuts_down(
+    ros_stubs, monkeypatch, sig
+):
+    signaller = threading.Timer(0.2, os.kill, (os.getpid(), sig))
+    signaller.start()
+
+    calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=lambda: None)
+
+    signaller.join()
+    assert calls == ["start", "stop", "executor.shutdown", "spin returned", "rclpy.shutdown"]
+
+
+def test_a_repeated_sigterm_does_not_interrupt_the_agent_node_stopping(ros_stubs, monkeypatch):
+    def sigterm_again() -> None:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+
+    signaller = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM))
+    signaller.start()
+
+    calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=sigterm_again)
+
+    signaller.join()
+    assert calls == ["start", "stop", "executor.shutdown", "spin returned", "rclpy.shutdown"]
 
 
 # ── Context the language model receives ───────────────────────────────────────
@@ -556,7 +680,7 @@ def test_plan_and_replan_contexts_keep_at_most_memory_window_past_rows_per_histo
     h = harness(memory_enable=True, memory_window=1)
     _fly(h)
     h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
-    h.tools.results = [_failed("ERROR: land failed"), _succeeded("Landed")]
+    h.tools.results = [_failed("land failed"), _succeeded("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -609,7 +733,12 @@ def test_relative_times_round_to_whole_seconds():
     old = RobotState(timestamp=10.0)
 
     context = build_context(
-        RobotState(), Scene(timestamp=0.0, summary="", objects=[]), [old], [], now=17.6
+        RobotState(),
+        Scene(timestamp=0.0, summary="", objects=[]),
+        [old],
+        [],
+        now=17.6,
+        scene_now=17.6,
     )
 
     assert "t-8s  pos=" in context
@@ -633,7 +762,7 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
     h.llm.responses = [planning, replanning]
     h.tools.results = [
         _succeeded("Takeoff complete"),
-        _failed("ERROR: Object 'car' not found"),
+        _failed("Object 'car' not found"),
         replanned,
         land,
     ]
@@ -683,7 +812,7 @@ def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_
     assert records[2].plan_id == records[3].plan_id == logged.plans[1].plan_id
     assert [(r.outcome, r.message) for r in records] == [
         ("succeeded", "Takeoff complete"),
-        ("failed", "ERROR: Object 'car' not found"),
+        ("failed", "Object 'car' not found"),
         ("succeeded", "Found 'car'"),
         ("succeeded", "Landed"),
     ]
@@ -741,7 +870,7 @@ def test_the_logged_line_holds_the_latest_scene_at_query_time(harness):
 def test_each_mission_appends_its_own_line_to_the_mission_log(harness):
     h = harness()
     h.llm.responses = [_plan(("land", {})), _plan(("land", {}))]
-    h.tools.results = [_succeeded("Landed"), _failed("ERROR: land failed")]
+    h.tools.results = [_succeeded("Landed"), _failed("land failed")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -899,6 +1028,48 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
     assert h.execution_states()[-1]["state"] == "aborted"
     (logged,) = h.mission_log()
     assert logged.state == "aborted"
+
+
+def test_startup_caps_px4s_speeds_then_accepts_queries(harness):
+    h = harness(start=False)
+    assert h.node.subscriptions == {}
+
+    h.node.start()
+
+    assert h.tools.events == ["apply_speed_caps"]
+    assert set(h.node.subscriptions) == {_QUERY_TOPIC}
+
+
+def test_a_failed_speed_cap_fails_startup_and_no_query_is_accepted(harness):
+    h = harness(start=False)
+    h.tools.cap_error = RobotError("PX4 speed cap MPC_XY_VEL_MAX reads 3 m/s")
+
+    with pytest.raises(RobotError, match="MPC_XY_VEL_MAX"):
+        h.node.start()
+
+    assert h.node.subscriptions == {}
+
+
+def test_stop_when_idle_restores_px4s_speed_caps_after_the_safety_stop(harness):
+    h = harness()
+
+    h.node.stop()
+
+    assert h.tools.events == ["apply_speed_caps", "stop_safely", "restore_speed_caps"]
+
+
+def test_stop_mid_mission_restores_px4s_speed_caps_after_the_run_stops_safely(harness):
+    h = harness()
+    gate = _Gate(_aborted("Interrupted: 'takeoff' stopped before completion"))
+    h.llm.responses = [_plan(("takeoff", {}))]
+    h.tools.results = [gate]
+    h.tools.interrupt = gate.release.set
+
+    h.query("take off")
+    assert gate.entered.wait(_TIMEOUT)
+    h.node.stop()
+
+    assert h.tools.events == ["apply_speed_caps", "stop_safely", "restore_speed_caps"]
 
 
 def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):

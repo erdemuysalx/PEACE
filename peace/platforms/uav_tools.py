@@ -6,6 +6,8 @@ navigate_to_object/localize_object) from RobotTools and provides:
   - The actuation backend (_navigate_to_waypoint, _hold_position, stop_safely)
     over OFFBOARD setpoint streaming.
   - UAV-only tools registered via @tool: arm/disarm/takeoff/land/up/down.
+  - PX4's speed caps held at the Speed limit while PEACE runs
+    (apply_speed_caps / restore_speed_caps).
 All MAVROS infrastructure (publisher, service clients, setpoint stream thread)
 lives here; the Agent node injects the rclpy node, the Observation node and shared services.
 """
@@ -17,7 +19,10 @@ from typing import Literal, Optional
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.client import Client
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
 
@@ -34,6 +39,31 @@ _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only 
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
 _LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
 _PACED_SLACK_S: float = 10.0             # seconds added to a paced move's arrival wait
+_LIFTOFF_LEAD: float = 1.0               # m; takeoff setpoint above the drone until liftoff
+_LIFTOFF_CLIMB: float = 0.2              # m; measured climb that counts as liftoff
+_LIFTOFF_TIMEOUT_S: float = 15.0         # seconds; PX4's spool-up and takeoff ramp take 3-8 s
+_LIFTOFF_POLL_S: float = 0.05            # seconds between Altitude reads while waiting for liftoff
+
+# PX4's speed caps, each with the parameter that overwrites it while that one is >= 0.
+_SPEED_CAPS: dict[str, str] = {
+    "MPC_XY_VEL_MAX": "MPC_XY_VEL_ALL",
+    "MPC_Z_VEL_MAX_UP": "MPC_Z_VEL_ALL",
+    "MPC_Z_VEL_MAX_DN": "MPC_Z_VEL_ALL",
+}
+# Speeds PX4 lowers for good to a cap that drops below them (MulticopterPositionControl.cpp).
+_CAPPED_SPEEDS: tuple[str, ...] = (
+    "MPC_XY_CRUISE",
+    "MPC_VEL_MANUAL",
+    "MPC_VEL_MAN_BACK",
+    "MPC_VEL_MAN_SIDE",
+    "MPC_Z_V_AUTO_UP",
+    "MPC_Z_V_AUTO_DN",
+)
+# Parameter access runs before the robot clock is sure to tick, so these are wall seconds.
+_PARAM_TIMEOUT_S: float = 30.0          # MAVROS's time to serve the parameters
+_PARAM_SETTLE_S: float = 1.0            # PX4's time to overwrite a written cap before read-back
+_PARAM_POLL_S: float = 0.5              # interval between reads while MAVROS pulls the parameters
+_PARAM_TOLERANCE: float = 1e-4          # m/s; PX4 stores the caps as float32
 
 
 def _paced_step(
@@ -110,6 +140,62 @@ class UAVTools(RobotTools):
         self._land_client = node.create_client(
             CommandTOL, "/mavros/cmd/land", callback_group=reentrant_cb
         )
+        self._get_params_client = node.create_client(
+            GetParameters, "/mavros/param/get_parameters", callback_group=reentrant_cb
+        )
+        self._set_params_client = node.create_client(
+            SetParameters, "/mavros/param/set_parameters", callback_group=reentrant_cb
+        )
+
+        # PX4's speed parameters as read before apply_speed_caps wrote any; None until then.
+        self._saved_speed_params: dict[str, float] | None = None
+
+    # ── PX4 speed caps ────────────────────────────────────────────────────────
+
+    def apply_speed_caps(self) -> None:
+        """Lower PX4's speed caps to the Speed limit and confirm them by reading them back.
+
+        Each cap becomes the lower of its current value and the limit. The caps and the speeds
+        PX4 clamps to them are remembered first, for `restore_speed_caps`. Without a Speed
+        limit, or with control disabled, no parameter is read or written. Call it while the
+        node is spun: it waits for MAVROS service replies.
+
+        Raises:
+            RobotError: A parameter could not be read or written, or a cap read back other
+                than written (e.g. MPC_XY_VEL_ALL >= 0 overwrites it).
+        """
+        limit = self._constraint_svc.max_speed
+        if limit is None or not self._settings.action_enable_control:
+            return
+        self._saved_speed_params = self._read_params([*_SPEED_CAPS, *_CAPPED_SPEEDS])
+        caps = {name: min(self._saved_speed_params[name], limit) for name in _SPEED_CAPS}
+        self._write_params(caps)
+        time.sleep(_PARAM_SETTLE_S)
+        read_back = self._read_params(list(caps))
+        for name, value in caps.items():
+            if not math.isclose(read_back[name], value, abs_tol=_PARAM_TOLERANCE):
+                raise RobotError(
+                    f"PX4 speed cap {name} reads {read_back[name]:g} m/s after writing "
+                    f"{value:g} m/s; PX4 changed it (e.g. {_SPEED_CAPS[name]} >= 0 overwrites it)"
+                )
+        self._node.get_logger().info(
+            "PX4 speed caps set: " + ", ".join(f"{n}={v:g}" for n, v in caps.items())
+        )
+
+    def restore_speed_caps(self) -> None:
+        """Write back the PX4 parameters as read before `apply_speed_caps`; no-op if never applied.
+
+        The caps go first, so PX4 doesn't clamp the restored speeds to the lowered caps.
+
+        Raises:
+            RobotError: A parameter could not be written.
+        """
+        if self._saved_speed_params is None:
+            return
+        saved, self._saved_speed_params = self._saved_speed_params, None
+        self._write_params({name: saved[name] for name in _SPEED_CAPS})
+        self._write_params({name: saved[name] for name in _CAPPED_SPEEDS})
+        self._node.get_logger().info("PX4 speed caps restored")
 
     # ── UAV-specific tools ────────────────────────────────────────────────────
 
@@ -155,7 +241,7 @@ class UAVTools(RobotTools):
                 f"descending from {state.position_z:.1f} m to {tz:.1f} m",
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
         return self._navigate_to_waypoint(
             state.position_x,
             state.position_y,
@@ -172,7 +258,7 @@ class UAVTools(RobotTools):
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if not self._set_arm(True):
-            return ToolResult(outcome="failed", message="ERROR: Arming failed")
+            return ToolResult(outcome="failed", message="Arming failed")
         return ToolResult(outcome="succeeded", message="Armed successfully")
 
     @tool
@@ -180,15 +266,22 @@ class UAVTools(RobotTools):
         """Disarm the drone motors; succeed at once if they already are."""
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
-        if not self._observation.get_robot_state().armed:
+        if self._observation.get_robot_state().armed is False:
             return ToolResult(outcome="succeeded", message="Already disarmed")
         if not self._set_arm(False):
-            return ToolResult(outcome="failed", message="ERROR: Disarming failed")
+            return ToolResult(outcome="failed", message="Disarming failed")
         return ToolResult(outcome="succeeded", message="Disarmed successfully")
 
     @tool
     def takeoff(self, height: float = 3.0) -> ToolResult:
-        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming."""
+        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming.
+
+        The setpoint holds the start position until PX4 reports OFFBOARD and accepts arming;
+        from then on it is paced from the position measured at arming. With a Speed limit, a
+        drone not known to be airborne first gets a setpoint at most _LIFTOFF_LEAD m above
+        the start, and the takeoff fails if within _LIFTOFF_TIMEOUT_S PX4 neither reports it
+        off the ground nor has it climbed _LIFTOFF_CLIMB m. A failed switch to OFFBOARD stops the setpoint stream and fails.
+        """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         state = self._observation.get_robot_state()
@@ -196,18 +289,21 @@ class UAVTools(RobotTools):
         try:
             target_z, clamp_note = self._clamp_altitude(height)
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
-        # PX4 sequence: stream setpoints first, then OFFBOARD, then arm
+        # PX4 sequence: stream setpoints first, then OFFBOARD, then arm; hold until armed.
         speed = self._constraint_svc.max_speed
+        yaw = math.radians(state.orientation_yaw)
         self._start_position_stream(
-            state.position_x, state.position_y, target_z, math.radians(state.orientation_yaw), speed
+            state.position_x, state.position_y, state.position_z, yaw, speed=None
         )
         self._wait(_OFFBOARD_PRESTREAM_DELAY)
 
         if not self._set_mode("OFFBOARD"):
+            # A grounded drone outside OFFBOARD must not keep a live setpoint stream.
+            self._stop_stream()
             return ToolResult(
-                outcome="failed", message="ERROR: Failed to switch to OFFBOARD mode for takeoff"
+                outcome="failed", message="Failed to switch to OFFBOARD mode for takeoff"
             )
 
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
@@ -216,7 +312,30 @@ class UAVTools(RobotTools):
         if not state_pre_arm.armed:
             if not self._set_arm(True):
                 self._hold_measured_position()
-                return ToolResult(outcome="failed", message="ERROR: Arming failed before takeoff")
+                return ToolResult(outcome="failed", message="Arming failed before takeoff")
+
+        # PX4 ramps its climb up for seconds after arming: a paced setpoint must not run ahead.
+        lifting = speed is not None and state.on_ground is not False
+        if lifting:
+            lift_z = min(state.position_z + _LIFTOFF_LEAD, target_z)
+            self._start_position_stream(
+                state.position_x, state.position_y, lift_z, yaw, speed, from_measured=True
+            )
+            liftoff_z = min(state.position_z + _LIFTOFF_CLIMB, (state.position_z + lift_z) / 2)
+            if not self._wait_for_liftoff(liftoff_z, _LIFTOFF_TIMEOUT_S):
+                self._hold_measured_position()
+                alt = self._observation.get_robot_state().position_z
+                parts = [
+                    (
+                        f"Takeoff timeout — no liftoff, current altitude={alt:.1f}m "
+                        f"(target={target_z:.1f}m)"
+                    ),
+                    clamp_note,
+                ]
+                return ToolResult(outcome="failed", message=". ".join(filter(None, parts)))
+        self._start_position_stream(
+            state.position_x, state.position_y, target_z, yaw, speed, from_measured=not lifting
+        )
 
         # No minimum-clearance monitor: a takeoff starts on the ground, below the minimum clearance.
         arrival, _ = self._wait_for_arrival(
@@ -243,21 +362,32 @@ class UAVTools(RobotTools):
     def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
-        Fails without landing if the height above ground is unknown or the landing check
-        refuses; returns the move's result without landing if the move to (x, y) does not
-        succeed (the minimum-clearance monitor watches it and aborts it on a breach).
+        Lands through PX4's AUTO.LAND, also with the height above ground unknown, and succeeds
+        once PX4 reports on-ground. The touchdown wait scales with the height above ground,
+        or with the altitude when it is unknown. Fails without landing if a given (x, y)
+        violates a Geofence or the landing check refuses. Holds the measured position and
+        fails if PX4 doesn't switch to AUTO.LAND. Returns the move's result without landing if
+        the move to (x, y) does not succeed (the minimum-clearance monitor watches it and
+        aborts it on a breach).
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        try:
-            self._constraint_svc.require_height_above_ground(state.height_above_ground, "landing")
-        except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
         land_x = x if x is not None else state.position_x
         land_y = y if y is not None else state.position_y
+        try:
+            if x is not None or y is not None:
+                # Checked here too, because a spot within LANDING_SITE_TOLERANCE skips the move.
+                self._constraint_svc.validate_position(
+                    land_x,
+                    land_y,
+                    state.position_z,
+                    current=(state.position_x, state.position_y),
+                )
+        except SafetyViolationError as e:
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         # Use a horizontal tolerance to decide whether a re-position is needed —
         # exact float equality would force a redundant navigation step every time.
@@ -282,26 +412,27 @@ class UAVTools(RobotTools):
                 objects=self._observation.get_scene().objects,
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
-        # Stop the OFFBOARD setpoint stream BEFORE switching to AUTO.LAND so PX4
-        # does not see a fresh /mavros/setpoint_position/local message arrive
-        # mid mode-switch and re-engage OFFBOARD.
+        # The stream holds the drone until PX4 reports AUTO.LAND: stopped earlier, a refused
+        # switch would leave OFFBOARD without setpoints and trip PX4's offboard-loss failsafe.
+        if not self._set_mode("AUTO.LAND"):
+            self._hold_measured_position()
+            return ToolResult(outcome="failed", message="Failed to set AUTO.LAND mode")
         self._stop_stream()
 
-        if not self._set_mode("AUTO.LAND"):
-            return ToolResult(outcome="failed", message="ERROR: Failed to set AUTO.LAND mode")
-
-        # Touchdown timeout scales with altitude: a 28 m hover needs ~40 s to touch down.
-        state_at_land = self._observation.get_robot_state()
+        # The touchdown budget scales with the drop: a 28 m hover needs ~40 s to touch down.
+        # Without a Height above ground the Altitude stands in for it (ADR-0004).
+        drop = before_landing.height_above_ground
+        if drop is None:
+            drop = before_landing.position_z
         descent_budget = max(
-            self._settings.action_command_timeout,
-            state_at_land.position_z / _LAND_DESCENT_RATE + _LAND_SLACK_S,
+            self._settings.action_command_timeout, drop / _LAND_DESCENT_RATE + _LAND_SLACK_S
         )
-        deadline = time.time() + descent_budget
+        deadline = self._now() + descent_budget
 
         # Succeed at touchdown; PX4 auto-disarms a few seconds later on its own.
-        while time.time() < deadline:
+        while self._now() < deadline:
             state_now = self._observation.get_robot_state()
             if state_now.on_ground:
                 return ToolResult(
@@ -315,10 +446,11 @@ class UAVTools(RobotTools):
 
         # AUTO.LAND keeps descending; a hold would need OFFBOARD and break off the landing.
         state_final = self._observation.get_robot_state()
+        armed = "unknown" if state_final.armed is None else state_final.armed
         return ToolResult(
             outcome="failed",
             message=(
-                f"Land timeout — alt={state_final.position_z:.2f}m, armed={state_final.armed} "
+                f"Land timeout — alt={state_final.position_z:.2f}m, armed={armed} "
                 f"at ({land_x:.1f},{land_y:.1f})"
             ),
         )
@@ -344,7 +476,7 @@ class UAVTools(RobotTools):
                 x, y, z, current=(move_start.position_x, move_start.position_y)
             )
         except SafetyViolationError as e:
-            return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
+            return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
         distance = math.dist(
             (move_start.position_x, move_start.position_y, move_start.position_z), (x, y, z)
@@ -382,31 +514,40 @@ class UAVTools(RobotTools):
         )
 
     def _motion_refusal(self) -> ToolResult | None:
-        """Refuse movement while the drone is not airborne: disarmed or on the ground."""
+        """Refuse movement unless the drone is known to be armed and not on the ground."""
         state = self._observation.get_robot_state()
-        if not state.armed:
+        if state.armed is None:
+            reason = "armed state unknown"
+        elif not state.armed:
             reason = "disarmed"
         elif state.on_ground:
             reason = "on the ground"
         else:
             return None
         return ToolResult(
-            outcome="failed", message=f"ERROR: Not airborne ({reason}) — take off first"
+            outcome="failed", message=f"Not airborne ({reason}) — take off first"
         )
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
-        """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD."""
+        """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD.
+
+        Raises:
+            RobotError: PX4 doesn't switch to OFFBOARD.
+        """
         self._start_position_stream(x, y, z, yaw_rad, self._constraint_svc.max_speed)
         if self._observation.get_robot_state().flight_mode != "OFFBOARD":
             self._wait(_OFFBOARD_PRESTREAM_DELAY)
-            self._set_mode("OFFBOARD")
+            self._ensure_offboard_and_armed()
 
     def stop_safely(self) -> None:
-        """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream."""
+        """Switch to AUTO.LOITER if in OFFBOARD, then stop setpoint stream.
+
+        Returns within a moment of a Link loss, also when the simulator's clock has stopped.
+        """
         if self._observation.get_robot_state().flight_mode == "OFFBOARD":
             self._node.get_logger().info("Switching to AUTO.LOITER before stopping setpoints")
             self._set_mode("AUTO.LOITER", timeout=5.0)
-            time.sleep(0.5)
+            self._sleep(0.5, until_link_lost=True)
         self._stop_stream()
 
     # ── Internal navigation helpers ───────────────────────────────────────────
@@ -447,7 +588,7 @@ class UAVTools(RobotTools):
             y: Target y, in metres.
             z: Target altitude, in metres.
             tolerance: Arrival distance to the target, in metres.
-            timeout: Seconds to wait before giving up.
+            timeout: Seconds of the robot clock to wait before giving up.
             move_start: The robot state read before the move was commanded; given, the
                 minimum-clearance monitor ends the wait as "breach" when the measured height
                 above ground drops below the minimum clearance. The monitor arms once a reading
@@ -457,13 +598,13 @@ class UAVTools(RobotTools):
         Returns:
             How the wait ended and the last robot state read.
         """
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         state = self._observation.get_robot_state()
         monitor_armed = move_start is not None and (
             move_start.height_above_ground is not None
             and not self._constraint_svc.is_breach(move_start.height_above_ground)
         )
-        while time.time() < deadline:
+        while self._now() < deadline:
             state = self._observation.get_robot_state()
             if move_start is not None and state.height_above_ground is not None:
                 if not self._constraint_svc.is_breach(state.height_above_ground):
@@ -479,6 +620,20 @@ class UAVTools(RobotTools):
                 return "arrived", state
             self._wait(0.2)
         return "timeout", state
+
+    def _wait_for_liftoff(self, z: float, timeout: float) -> bool:
+        """Return True once PX4 reports the drone off the ground or its Altitude reaches z.
+
+        Returns False after timeout robot seconds.
+        """
+        deadline = self._now() + timeout
+        while True:
+            state = self._observation.get_robot_state()
+            if state.on_ground is False or state.position_z >= z:
+                return True
+            if self._now() >= deadline:
+                return False
+            self._wait(_LIFTOFF_POLL_S)
 
     def _climb_to_minimum_clearance(self, breach: RobotState) -> str:
         """Climb above the minimum clearance at the breach's x/y and heading.
@@ -506,8 +661,8 @@ class UAVTools(RobotTools):
             f"{breach.height_above_ground:.1f} m, below {self._constraint_svc.min_clearance:g} m"
         )
         climb = abs(climb_z - breach.position_z)
-        deadline = time.time() + self._arrival_timeout(climb, self._constraint_svc.max_speed)
-        while time.time() < deadline:
+        deadline = self._now() + self._arrival_timeout(climb, self._constraint_svc.max_speed)
+        while self._now() < deadline:
             state = self._observation.get_robot_state()
             height = state.height_above_ground
             cleared = height is not None and not self._constraint_svc.is_breach(height)
@@ -522,14 +677,20 @@ class UAVTools(RobotTools):
     # ── Setpoint streaming ────────────────────────────────────────────────────
 
     def _start_position_stream(
-        self, x: float, y: float, z: float, yaw: float, speed: float | None
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: float,
+        speed: float | None,
+        from_measured: bool = False,
     ) -> None:
         """Stream PoseStamped setpoints toward (x, y, z, yaw) at the stream rate.
 
         With a speed (m/s), each tick advances the published position from the last one toward
-        the target by at most speed / stream rate along the straight line; a fresh stream starts
-        from the measured position. Without one, every tick publishes the target. Yaw is never
-        paced.
+        the target by at most speed / stream rate along the straight line; a fresh stream, or
+        any stream with from_measured, starts from the measured position. Without one, every
+        tick publishes the target. Yaw is never paced.
 
         If the worker thread is already running, the new target is swapped in
         under the lock and picked up on the next tick — this avoids tearing
@@ -541,7 +702,7 @@ class UAVTools(RobotTools):
             already_running = (
                 self._stream_thread is not None and self._stream_thread.is_alive()
             )
-            if not already_running:
+            if from_measured or not already_running:
                 state = self._observation.get_robot_state()
                 self._stream_setpoint = (state.position_x, state.position_y, state.position_z)
         if already_running:
@@ -561,10 +722,10 @@ class UAVTools(RobotTools):
             self._node.get_logger().info("Setpoint stream stopped")
 
     def _stream_worker(self) -> None:
-        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz."""
+        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz of the robot clock."""
         period = 1.0 / self._settings.action_setpoint_stream_rate
         while not self._stream_stop.is_set():
-            tick = time.time()
+            tick = self._now()
             setpoint = None
             with self._lock:
                 target = self._stream_target
@@ -578,10 +739,7 @@ class UAVTools(RobotTools):
                     setpoint = (*position, target["yaw"])
             if setpoint:
                 self._publish_setpoint(*setpoint)
-            elapsed = time.time() - tick
-            remaining = period - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
+            self._sleep(tick + period - self._now(), self._stream_stop)
 
     def _publish_setpoint(self, x: float, y: float, z: float, yaw: float) -> None:
         """Build and publish a single PoseStamped message to MAVROS."""
@@ -602,42 +760,134 @@ class UAVTools(RobotTools):
     # ── MAVROS service helpers ────────────────────────────────────────────────
 
     def _set_mode(self, mode: str, timeout: float = 5.0) -> bool:
-        """Call the MAVROS set_mode service and return True on success."""
+        """Switch PX4 to mode through MAVROS and wait until the Robot state reports it.
+
+        Returns:
+            True once the reported flight mode equals mode, False if the request is refused,
+            the mode isn't reported within timeout seconds of the robot clock, or the link is
+            lost while waiting (at once, also when the simulator's clock has stopped).
+        """
         if not self._set_mode_client.wait_for_service(timeout_sec=timeout):
             self._node.get_logger().error("Set mode service unavailable")
             return False
         req = SetMode.Request()
         req.custom_mode = mode
         future = self._set_mode_client.call_async(req)
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         while not future.done():
-            if time.time() > deadline:
+            if self._link_lost_while(f"setting mode {mode}"):
+                return False
+            if self._now() > deadline:
                 self._node.get_logger().error("Set mode request timed out")
                 return False
-            time.sleep(0.01)
+            self._sleep(0.01, until_link_lost=True)
         result = future.result()
-        if result and result.mode_sent:
-            return True
-        self._node.get_logger().error(f"Failed to set mode to {mode}")
-        return False
+        if not (result and result.mode_sent):
+            self._node.get_logger().error(f"Failed to set mode to {mode}")
+            return False
+        # mode_sent only means MAVROS sent the request; PX4 confirms through its heartbeat.
+        while self._observation.get_robot_state().flight_mode != mode:
+            if self._link_lost_while(f"waiting for mode {mode}"):
+                return False
+            if self._now() > deadline:
+                self._node.get_logger().error(f"PX4 did not report mode {mode} in time")
+                return False
+            self._sleep(0.05, until_link_lost=True)
+        return True
+
+    def _link_lost_while(self, action: str) -> bool:
+        """Return True and log the action given up on a Link loss, else False."""
+        if not self.link_lost():
+            return False
+        self._node.get_logger().error(f"Link to the flight controller lost while {action}")
+        return True
 
     def _set_arm(self, arm: bool, timeout: float = 5.0) -> bool:
-        """Call the MAVROS arming service and return True on success."""
+        """Call the MAVROS arming service and return True on success.
+
+        Returns False on a refusal, after timeout seconds of the robot clock, or at once on a
+        Link loss.
+        """
         if not self._arming_client.wait_for_service(timeout_sec=timeout):
             self._node.get_logger().error("Arming service unavailable")
             return False
         req = CommandBool.Request()
         req.value = arm
         future = self._arming_client.call_async(req)
-        deadline = time.time() + timeout
+        deadline = self._now() + timeout
         while not future.done():
-            if time.time() > deadline:
+            if self._link_lost_while("arming" if arm else "disarming"):
+                return False
+            if self._now() > deadline:
                 self._node.get_logger().error("Arming request timed out")
                 return False
-            time.sleep(0.01)
+            self._sleep(0.01, until_link_lost=True)
         result = future.result()
         if result and result.success:
             self._node.get_logger().info("Armed" if arm else "Disarmed")
             return True
         self._node.get_logger().error("Arming command rejected")
         return False
+
+    def _read_params(self, names: list[str]) -> dict[str, float]:
+        """Read PX4 parameters through MAVROS, waiting for MAVROS to have pulled them.
+
+        Raises:
+            RobotError: A parameter is still unknown to MAVROS after _PARAM_TIMEOUT_S.
+        """
+        deadline = time.monotonic() + _PARAM_TIMEOUT_S
+        while True:
+            request = GetParameters.Request()
+            request.names = names
+            response = self._call_param_service(self._get_params_client, request)
+            values = {
+                name: value.double_value
+                for name, value in zip(names, response.values)
+                if value.type == ParameterType.PARAMETER_DOUBLE
+            }
+            missing = [name for name in names if name not in values]
+            if not missing:
+                return values
+            if time.monotonic() > deadline:
+                raise RobotError(
+                    f"PX4 parameter {missing[0]} not available from MAVROS "
+                    f"after {_PARAM_TIMEOUT_S:g} s"
+                )
+            time.sleep(_PARAM_POLL_S)
+
+    def _write_params(self, values: dict[str, float]) -> None:
+        """Write PX4 parameters through MAVROS, in the given order.
+
+        Raises:
+            RobotError: MAVROS reports a write as failed.
+        """
+        request = SetParameters.Request()
+        request.parameters = [
+            Parameter(
+                name=name,
+                value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value),
+            )
+            for name, value in values.items()
+        ]
+        response = self._call_param_service(self._set_params_client, request)
+        for (name, value), result in zip(values.items(), response.results):
+            if not result.successful:
+                raise RobotError(f"Writing PX4 parameter {name}={value:g} failed: {result.reason}")
+
+    def _call_param_service(
+        self, client: Client, request: GetParameters.Request | SetParameters.Request
+    ) -> GetParameters.Response | SetParameters.Response:
+        """Call a MAVROS parameter service and return its response.
+
+        Raises:
+            RobotError: The service is unavailable or doesn't answer within _PARAM_TIMEOUT_S.
+        """
+        if not client.wait_for_service(timeout_sec=_PARAM_TIMEOUT_S):
+            raise RobotError("MAVROS parameter service unavailable")
+        future = client.call_async(request)
+        deadline = time.monotonic() + _PARAM_TIMEOUT_S
+        while not future.done():
+            if time.monotonic() > deadline:
+                raise RobotError("MAVROS parameter request timed out")
+            time.sleep(0.01)
+        return future.result()

@@ -10,13 +10,13 @@ providing _navigate_to_waypoint, _hold_position, and stop_safely.
 
 from __future__ import annotations
 
+import inspect
 import math
 import threading
-import time
 from abc import ABC, abstractmethod
 from typing import Callable, ClassVar, Optional
 
-from peace.exceptions import SafetyViolationError, ToolInterrupted
+from peace.exceptions import LinkLost, SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import ToolResult
@@ -29,10 +29,16 @@ _LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for ob
 _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
 
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
+_CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clock
 
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(
     outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
+)
+
+# Without a flight-controller link no command reaches the robot, so replanning cannot help.
+NO_LINK = ToolResult(
+    outcome="aborted", message="No link to the flight controller — cannot command the robot"
 )
 
 
@@ -52,7 +58,7 @@ def _vocabulary_error(label: str) -> ToolResult | None:
     """Return the failed result for a normalised label outside the label vocabulary, else None."""
     if label in LABEL_VOCABULARY:
         return None
-    return ToolResult(outcome="failed", message=f"ERROR: '{label}' is not in the label vocabulary")
+    return ToolResult(outcome="failed", message=f"'{label}' is not in the label vocabulary")
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -110,22 +116,60 @@ class RobotTools(ABC):
 
         Returns:
             The tool's result; an interruption becomes an aborted result, and an unknown
-            tool, bad arguments or an exception inside the tool a failed one.
+            tool, bad arguments (see `check_call`) or an exception inside the tool a failed
+            one. On a Link loss (see `link_lost`) the tool aborts with NO_LINK: before it
+            starts, without commanding anything; at its next wait; or when it ends
+            unsuccessfully with the link lost.
         """
-        fn = self._tools.get(tool_name)
+        if error := self.check_call(tool_name, arguments):
+            result = ToolResult(outcome="failed", message=error)
+        elif self.link_lost():
+            return NO_LINK
+        else:
+            try:
+                result = self._tools[tool_name](self, **arguments)
+            except ToolInterrupted:
+                return ToolResult(
+                    outcome="aborted",
+                    message=f"Interrupted: '{tool_name}' stopped before completion",
+                )
+            except LinkLost:
+                return NO_LINK
+            except Exception as e:
+                result = ToolResult(
+                    outcome="failed",
+                    message=f"'{tool_name}' raised {type(e).__name__}: {e}",
+                )
+        # A link lost before the tool's first wait shows up as a refused command (e.g. a mode
+        # switch never confirmed), and whatever went wrong, no plan can be flown without it.
+        if result.outcome != "succeeded" and self.link_lost():
+            return NO_LINK
+        return result
+
+    @classmethod
+    def check_call(cls, tool_name: str, arguments: dict) -> str | None:
+        """Check a call against the tool set without running it.
+
+        Returns:
+            None when the tool exists and the arguments bind to its signature, else why not:
+            `Unknown tool '<name>'` or `Bad arguments for '<name>': <reason>`.
+        """
+        fn = cls._tools.get(tool_name)
         if fn is None:
-            return ToolResult(outcome="failed", message=f"ERROR: Unknown tool '{tool_name}'")
+            return f"Unknown tool '{tool_name}'"
         try:
-            return fn(self, **arguments)
-        except ToolInterrupted:
-            return ToolResult(
-                outcome="aborted", message=f"Interrupted: '{tool_name}' stopped before completion"
-            )
+            # None stands in for self: the registry holds unbound functions.
+            inspect.signature(fn).bind(None, **arguments)
         except TypeError as e:
-            message = f"ERROR: Bad arguments for '{tool_name}': {e}"
-        except Exception as e:
-            message = f"ERROR: '{tool_name}' raised {type(e).__name__}: {e}"
-        return ToolResult(outcome="failed", message=message)
+            return f"Bad arguments for '{tool_name}': {e}"
+        return None
+
+    def link_lost(self) -> bool:
+        """Return True on a Link loss while control is enabled; a dry run never loses it."""
+        return (
+            self._settings.action_enable_control
+            and not self._observation.get_robot_state().connected
+        )
 
     @classmethod
     def tool_names(cls) -> list[str]:
@@ -143,13 +187,49 @@ class RobotTools(ABC):
         self._interrupted.clear()
 
     def _wait(self, seconds: float) -> None:
-        """Sleep for seconds inside a tool.
+        """Sleep for seconds of the robot clock inside a tool.
 
         Raises:
             ToolInterrupted: As soon as `interrupt` is called, or at once if it already was.
+            LinkLost: As soon as the link is lost, or at once if it already is.
         """
-        if self._interrupted.wait(seconds):
-            raise ToolInterrupted
+        if self._sleep(seconds, self._interrupted, until_link_lost=True):
+            if self._interrupted.is_set():
+                raise ToolInterrupted
+            raise LinkLost
+
+    # ── Robot clock ───────────────────────────────────────────────────────────
+
+    def _now(self) -> float:
+        """Return the robot clock in seconds: the node's ROS clock (sim time in SITL)."""
+        return self._node.get_clock().now().nanoseconds / 1e9
+
+    def _sleep(
+        self,
+        seconds: float,
+        stop: threading.Event | None = None,
+        until_link_lost: bool = False,
+    ) -> bool:
+        """Sleep for seconds of the robot clock, ending early once stop is set.
+
+        With until_link_lost, it also ends early on a Link loss (see `link_lost`), which is
+        how a frozen simulator, whose clock never reaches the deadline, ends the sleep.
+
+        Returns:
+            True if stop was set, or the link lost, before the time ran out (at once if it
+            already was).
+        """
+        if stop is None:
+            stop = threading.Event()
+        deadline = self._now() + seconds
+        while not stop.is_set():
+            if until_link_lost and self.link_lost():
+                return True
+            remaining = deadline - self._now()
+            if remaining <= 0.0:
+                return False
+            stop.wait(min(remaining, _CLOCK_POLL_S))
+        return True
 
     # ── Shared helpers for tools ──────────────────────────────────────────────
 
@@ -367,14 +447,14 @@ class RobotTools(ABC):
         target = next((o for o in scene.objects if o.label == label and o.depth_valid), None)
         if target is None:
             return ToolResult(
-                outcome="failed", message=f"ERROR: Object '{label}' not found or depth invalid"
+                outcome="failed", message=f"Object '{label}' not found or depth invalid"
             )
-        age = time.time() - scene.timestamp
+        age = self._now() - scene.timestamp
         if age > _MAX_SCENE_AGE_S:
             return ToolResult(
                 outcome="failed",
                 message=(
-                    f"ERROR: Object '{label}' was last seen {age:.1f} s ago "
+                    f"Object '{label}' was last seen {age:.1f} s ago "
                     f"(limit {_MAX_SCENE_AGE_S:g} s)"
                 ),
             )
@@ -426,7 +506,12 @@ class RobotTools(ABC):
         y: Optional[float] = None,
         z: Optional[float] = None,
     ) -> ToolResult:
-        """Rotate in fine yaw steps until an object with this label appears in the latest Scene."""
+        """Rotate in fine yaw steps until an object with this label appears in the latest Scene.
+
+        A given x, y or z is first flown to like a waypoint (checks, arrival wait, timeout,
+        Minimum clearance monitor); the scan starts only once there, and a move that doesn't
+        succeed is returned as the result.
+        """
         label = normalize_label(label)
         if error := _vocabulary_error(label):
             return error
@@ -438,17 +523,24 @@ class RobotTools(ABC):
         hold_x = x if x is not None else state.position_x
         hold_y = y if y is not None else state.position_y
         hold_z = z if z is not None else state.position_z
+        start_yaw_deg = state.orientation_yaw
         clamp_note = ""
         if x is not None or y is not None or z is not None:
-            # A given position moves the robot, so it gets the same checks as waypoint.
             try:
                 hold_z, clamp_note = self._clamp_altitude(hold_z)
-                self._constraint_svc.validate_position(
-                    hold_x, hold_y, hold_z, current=(state.position_x, state.position_y)
-                )
             except SafetyViolationError as e:
-                return ToolResult(outcome="failed", message=f"ERROR: Safety violation — {e}")
-        start_yaw_deg = state.orientation_yaw
+                return ToolResult(outcome="failed", message=f"Safety violation — {e}")
+            moved = self._navigate_to_waypoint(
+                hold_x,
+                hold_y,
+                hold_z,
+                math.radians(start_yaw_deg),
+                tolerance=0.5,
+                label=f"Moved to scan position ({hold_x:.1f},{hold_y:.1f},{hold_z:.1f})m",
+                speed=None,
+            )
+            if moved.outcome != "succeeded":
+                return moved
         step_deg = 360.0 / self.LOCALIZE_STEPS
 
         self._node.get_logger().info(
@@ -498,7 +590,7 @@ class RobotTools(ABC):
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()
         return ToolResult(
-            outcome="failed", message=f"ERROR: '{label}' not found after full 360° scan"
+            outcome="failed", message=f"'{label}' not found after full 360° scan"
         )
 
     # ── Abstract — actuation backend; subclass implements ────────────────────
@@ -532,6 +624,9 @@ class RobotTools(ABC):
         """Command the platform to maintain (x, y, z, yaw), moving there at most at the Speed limit.
 
         Idempotent.
+
+        Raises:
+            RobotError: The platform can't be put under position control.
         """
 
     @abstractmethod

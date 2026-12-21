@@ -43,7 +43,7 @@ cd peace
 docker compose up -d
 ```
 
-This builds the image (ROS 2 Jazzy + Gazebo Harmonic + MAVROS + NoVNC) and mounts the project into `/root/peace` inside the container. The NoVNC interface is available at `http://localhost:6080`.
+This starts the `px4_sim` container from the px4-sim image (`erdemuysalx/px4-sim:latest`: ROS 2 Jazzy + Gazebo Harmonic + PX4 + MAVROS + NoVNC, built from the px4-sim repo) and mounts the project into `/root/PEACE` inside the container. The NoVNC interface is available at `http://localhost:6080`.
 
 #### PEACE world
 
@@ -53,7 +53,7 @@ PEACE ships its own Gazebo world, [`sim/worlds/peace.sdf`](sim/worlds/peace.sdf)
       - ./sim/worlds/peace.sdf:/root/PX4-Autopilot/Tools/simulation/gz/worlds/default.sdf:ro
 ```
 
-Then recreate the container with `docker compose up -d`. This stops any running SITL and discards the container's writable layer: PX4's SITL parameters and flight logs, and anything installed or edited inside the running container but not in the image (e.g. extra drone models, apt packages, bridge config). Check `docker container diff px4_sim` first. From then on, the usual `make px4_sitl gz_<model>` (e.g. `gz_x500_depth`) loads the PEACE world, and PX4's empty default world isn't available until the line is removed. The world's internal name stays `default`, so the camera bridge and `/world/default/...` services work unchanged. The container doesn't see later edits to the world file through this single-file mount (observed on Docker Desktop for macOS), so run `docker restart px4_sim` after editing it; a restart keeps the writable layer.
+Then recreate the container with `docker compose up -d`. This stops any running SITL and discards the container's writable layer: PX4's SITL parameters and flight logs, and anything installed or edited inside the running container but not in the image (e.g. extra drone models, apt packages, bridge config). Check `docker container diff px4_sim` first. From then on, the usual `make px4_sitl gz_<model>` (e.g. `gz_x500_depth_lidar_down`) loads the PEACE world, and PX4's empty default world isn't available until the line is removed. The world's internal name stays `default`, so the camera bridge and `/world/default/...` services work unchanged. The container doesn't see later edits to the world file through this single-file mount (observed on Docker Desktop for macOS), so run `docker restart px4_sim` after editing it; a restart keeps the writable layer.
 
 The drone spawns at the Gazebo world's (0, 0), so Gazebo world coordinates equal PEACE's Local frame. On an earth-toned ground, the world contains:
 
@@ -75,15 +75,15 @@ Gazebo downloads the Fuel models on first load. The two patches, the road and th
 ### 3. Install inside the container
 
 ```bash
-docker exec -it px4_sitl bash
-cd /root/peace
+docker exec -it px4_sim bash
+cd /root/PEACE
 ./install.sh
 source .venv/bin/activate
 ```
 
 ### 4. Configure
 
-Edit `peace/.env`:
+Edit `.env` at the repository root:
 
 ```bash
 # Language model: any OpenAI-compatible Chat Completions server
@@ -114,9 +114,9 @@ VLM_REASONING_EFFORT=none                # none keeps a thinking VLM from spendi
 ACTION_ENABLE_CONTROL=false              # set to true to allow MAVROS commands
 
 # Safety limits
-AGENT_MIN_ALTITUDE=1.0
-AGENT_MAX_ALTITUDE=50.0
-AGENT_HORIZONTAL_LIMIT=500.0
+ACTION_MIN_CLEARANCE=1.0                 # Minimum clearance: Height above ground in meters (below ACTION_MAX_ALTITUDE)
+ACTION_MAX_ALTITUDE=50.0                 # ceiling in meters on both the Altitude and the Height above ground
+ACTION_HORIZONTAL_LIMIT=500.0            # meters from the Origin (±x and ±y)
 
 # Replanning
 AGENT_MAX_REPLAN_DEPTH=2
@@ -124,7 +124,7 @@ AGENT_MAX_REPLAN_DEPTH=2
 # Memory
 MEMORY_ENABLE=false                      # past robot states + Scenes in the LLM context
 MEMORY_WINDOW=6                          # past snapshots kept per history (>= 1)
-MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots
+MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots (> 0)
 
 # Logging
 LOG_ENABLE=true
@@ -150,26 +150,31 @@ At startup the Agent node checks that the server's `/models` lists `LLM_MODEL` e
 
 ## Usage
 
-### Start PX4 SITL and MAVROS
+### Start PX4 SITL
 
-Inside the container:
+In the px4-sim image, MAVROS and the ROS-Gazebo bridge start with the container: MAVROS runs on simulation time, and Gazebo's clock is bridged to `/clock`. Start PX4 inside the container with the model that carries the downward rangefinder, which MAVROS publishes as `/mavros/rangefinder_down` (the height above ground in the robot state):
 
 ```bash
-# Terminal 1 — PX4 SITL
-cd /root/PX4-Autopilot && make px4_sitl gz_x500
+cd /root/PX4-Autopilot && make px4_sitl gz_x500_depth_lidar_down
+```
 
-# Terminal 2 — MAVROS
-ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557
+Add `HEADLESS=1` before `make` to run without the Gazebo window; see [Simulation speed](#simulation-speed).
+
+Without the px4-sim image (native setup), start MAVROS yourself, also on simulation time, and bridge Gazebo's `/clock` to ROS:
+
+```bash
+ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557 -p use_sim_time:=true -p conn_timeout:=60.0
+ros2 run ros_gz_bridge parameter_bridge /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock
 ```
 
 ### Launch agent nodes
 
 ```bash
-peace-perception
-peace-agent
+peace-perception --ros-args -p use_sim_time:=true
+peace-agent --ros-args -p use_sim_time:=true
 ```
 
-Starts the **Perception Node** and the **Agent Node** (which runs the planner-executor agent and the **Observation Node**) in the background. Ctrl+C stops both cleanly.
+Starts the **Perception Node** and the **Agent Node** (which runs the planner-executor agent and the **Observation Node**) in the background. Ctrl+C stops both cleanly. `use_sim_time:=true` puts the nodes on the simulator's clock, so the UAV tools' setpoint pacing and flight deadlines follow simulation time when Gazebo runs slower than real time; leave it out on real hardware.
 
 ### Send queries (interactive)
 
@@ -200,8 +205,8 @@ A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_d
 
 ```bash
 uv pip install -e '.[eval]'   # adds the optional `datasets` dependency
-peace-perception
-peace-agent
+peace-perception --ros-args -p use_sim_time:=true
+peace-agent --ros-args -p use_sim_time:=true
 python -m evaluation.run_dataset --limit 5
 ```
 

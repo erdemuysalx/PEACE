@@ -16,7 +16,7 @@ speed is in m/s; None = the fastest speed allowed.
 
 ## Objects
 - navigate_to_object(label: str, stop_distance: float = 2.0, z: float | None = None, tolerance: float = 0.5, speed: float | None = None) — move toward a detected object and stop stop_distance metres short; z = cruise altitude (None = current altitude)
-- localize_object(label: str, x: float | None = None, y: float | None = None, z: float | None = None) — rotate a full turn in 10° steps until the labeled object is detected; x/y/z = position to hold (None = current position)
+- localize_object(label: str, x: float | None = None, y: float | None = None, z: float | None = None) — rotate a full turn in 10° steps until the labeled object is detected; x/y/z = position to fly to first and scan from (None = current position)
 
 The label argument must be one of these labels, spelled exactly as listed; map the user's words to the matching label (e.g. human -> person, automobile -> car):
 {label_vocabulary}

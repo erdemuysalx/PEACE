@@ -48,9 +48,14 @@ def tools(ros_stubs):
 
         def __init__(self, objects: list[LocalizedObject]) -> None:
             super().__init__(
-                node=MagicMock(name="node"),
+                node=MagicMock(
+                    name="node",
+                    get_clock=lambda: SimpleNamespace(
+                        now=lambda: SimpleNamespace(nanoseconds=time.time_ns())
+                    ),
+                ),
                 observation=SimpleNamespace(
-                    get_robot_state=RobotState,
+                    get_robot_state=lambda: RobotState(connected=True),
                     get_scene=lambda: Scene(timestamp=time.time(), summary="", objects=objects),
                 ),
                 constraint_svc=MagicMock(name="constraint_svc"),
@@ -78,7 +83,7 @@ def test_unknown_label_errors_before_any_motion(tools, tool_name):
     result = robot.execute(tool_name, {"label": "human"})
 
     assert result == ToolResult(
-        outcome="failed", message="ERROR: 'human' is not in the label vocabulary"
+        outcome="failed", message="'human' is not in the label vocabulary"
     )
     assert robot.motion == []
 

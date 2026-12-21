@@ -122,4 +122,5 @@ class Agent(ABC):
             robot_state_history,
             scene_history,
             time.time(),
+            self._observation.now(),
         )

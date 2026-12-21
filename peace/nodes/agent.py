@@ -10,6 +10,7 @@ append the final Execution state to the Mission log.
 
 import concurrent.futures
 import logging
+import signal
 import threading
 
 import rclpy
@@ -34,6 +35,15 @@ from peace.system_prompts import get_planner_executor_system_prompt
 _POLL_PERIOD = 0.1  # seconds
 
 
+def _terminate_like_ctrl_c(signum: int, frame: object) -> None:
+    """SIGTERM handler: take the Ctrl+C exit path, and ignore any further SIGTERM.
+
+    A repeated SIGTERM would otherwise interrupt the safe stop it started.
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 class AgentNode(Node):
     """
     ROS driver for an Agent; contains no agentic logic.
@@ -45,7 +55,8 @@ class AgentNode(Node):
       - TOPIC_EXECUTION_STATE — JSON-serialised ExecutionState for the CLI
 
     A query is dropped while a mission runs or when the language model is
-    unavailable. Otherwise the node records the robot state and latest Scene,
+    unavailable, and none is received before `start` has capped PX4's speeds.
+    Otherwise the node records the robot state and latest Scene,
     runs `agent.run(query)` on a worker thread, and polls the Execution state
     monitor at 10 Hz, publishing the Execution state whenever its content changes.
     After the run it stops the robot safely, has the monitor stamp the model, the
@@ -126,24 +137,19 @@ class AgentNode(Node):
         )
 
         # ── ROS interfaces ───────────────────────────────────────────────────
-        reliable_qos = QoSProfile(
+        self._reliable_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.VOLATILE,
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        reentrant_cb = ReentrantCallbackGroup()
-        self.create_subscription(
-            String,
-            self.settings.topic_query,
-            self._query_cb,
-            reliable_qos,
-            callback_group=reentrant_cb,
-        )
+        self._reentrant_cb = ReentrantCallbackGroup()
         self._state_pub = self.create_publisher(
-            String, self.settings.topic_execution_state, reliable_qos
+            String, self.settings.topic_execution_state, self._reliable_qos
         )
-        self.create_timer(_POLL_PERIOD, self._poll_execution_state, callback_group=reentrant_cb)
+        self.create_timer(
+            _POLL_PERIOD, self._poll_execution_state, callback_group=self._reentrant_cb
+        )
 
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.llm_model} | "
@@ -152,11 +158,29 @@ class AgentNode(Node):
             f"ceiling={self.settings.action_max_altitude}m"
         )
 
+    def start(self) -> None:
+        """Cap PX4's speeds at the Speed limit, then subscribe to mission queries.
+
+        Call it while the executor spins: the caps need MAVROS service replies.
+
+        Raises:
+            RobotError: PX4's speed caps could not be set; no query is accepted.
+        """
+        self.tools.apply_speed_caps()
+        self.create_subscription(
+            String,
+            self.settings.topic_query,
+            self._query_cb,
+            self._reliable_qos,
+            callback_group=self._reentrant_cb,
+        )
+
     def stop(self) -> None:
         """Abort a running mission and wait for it to end, or stop the robot safely when idle.
 
-        Call it while the executor still spins: the aborted run's `stop_safely`
-        needs MAVROS service replies, and its tools read live odometry.
+        Then restore PX4's speed caps. Call it while the executor still spins: the aborted
+        run's `stop_safely` and the restore need MAVROS service replies, and the tools read
+        live odometry.
         """
         future = self._mission_future
         if future is not None and not future.done():
@@ -165,6 +189,7 @@ class AgentNode(Node):
                 self.agent.cancel()
         else:
             self.tools.stop_safely()
+        self.tools.restore_speed_caps()
 
     # ── Query handling ────────────────────────────────────────────────────────
 
@@ -248,12 +273,17 @@ class AgentNode(Node):
 
 
 def main(args: list[str] | None = None) -> None:
-    """Spin the Agent and Observation nodes; on exit, abort a running mission, then shut down."""
+    """Spin the Agent and Observation nodes, start the Agent node, and stop it on exit.
+
+    Stopping aborts a running mission and restores PX4's speed caps; it runs when the start
+    fails and on Ctrl+C or SIGTERM too. Then the nodes shut down.
+    """
     logging.basicConfig(format="[%(levelname)s] [%(name)s]: %(message)s")
     logging.getLogger("peace").setLevel(logging.INFO)
-    # Ctrl+C must reach Python as KeyboardInterrupt: rclpy's SIGINT handler invalidates the
-    # context before stop() can publish the aborted Execution state.
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.SIGTERM)
+    # Signals must reach Python as KeyboardInterrupt: rclpy's handlers invalidate the context
+    # before stop() can publish the aborted Execution state and reach MAVROS.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGTERM, _terminate_like_ctrl_c)
     settings = get_settings()
     memory = Memory(settings.memory_window) if settings.memory_enable else None
     observation = ObservationNode(memory)
@@ -261,16 +291,27 @@ def main(args: list[str] | None = None) -> None:
     executor = SingleThreadedExecutor()
     executor.add_node(observation)
     executor.add_node(node)
-    # Spun on a thread so the nodes keep receiving while Ctrl+C aborts a running mission.
-    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    # Spun on a thread so the nodes keep receiving while a signal aborts a running mission.
+    # Waited on via an Event: a signal inside Thread.join() voids later joins (bpo-45274).
+    spin_ended = threading.Event()
+
+    def spin_until_shutdown() -> None:
+        try:
+            executor.spin()
+        finally:
+            spin_ended.set()
+
+    spin_thread = threading.Thread(target=spin_until_shutdown, daemon=True)
     spin_thread.start()
     try:
-        spin_thread.join()
+        node.start()
+        spin_ended.wait()
     except KeyboardInterrupt:
         pass
     finally:
         node.stop()
         executor.shutdown()
+        spin_thread.join()
         node.destroy_node()
         observation.destroy_node()
         rclpy.shutdown()

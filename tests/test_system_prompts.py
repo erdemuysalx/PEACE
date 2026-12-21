@@ -205,7 +205,7 @@ def test_robot_state_block_shows_whether_the_robot_is_on_the_ground(on_ground, s
         position_z=0.2, flight_mode="AUTO.LAND", armed=True, on_ground=on_ground
     )
 
-    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0)
+    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0, scene_now=0.0)
 
     assert context.split("\n\n")[0] == (
         "Position: (0.00m, 0.00m, 0.20m), Height Above Ground: unknown, Yaw=0.0°\n"
@@ -227,7 +227,7 @@ def test_robot_state_block_shows_height_above_ground_after_the_position(height_a
         on_ground=False,
     )
 
-    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0)
+    context = build_context(robot_state, _NO_SCENE, [], [], now=0.0, scene_now=0.0)
 
     assert context.split("\n\n")[0] == (
         f"Position: (1.00m, 0.00m, 6.00m), Height Above Ground: {shown}, Yaw=0.0°\n"
@@ -237,11 +237,17 @@ def test_robot_state_block_shows_height_above_ground_after_the_position(height_a
 
 def test_robot_state_history_rows_show_height_above_ground_or_unknown():
     history = [
-        RobotState(timestamp=5.0, position_z=6.0, height_above_ground=2.04, flight_mode="OFFBOARD"),
-        RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD"),
+        RobotState(
+            timestamp=5.0,
+            position_z=6.0,
+            height_above_ground=2.04,
+            flight_mode="OFFBOARD",
+            armed=False,
+        ),
+        RobotState(timestamp=8.0, position_z=6.0, flight_mode="OFFBOARD", armed=False),
     ]
 
-    context = build_context(RobotState(), _NO_SCENE, history, [], now=10.0)
+    context = build_context(RobotState(), _NO_SCENE, history, [], now=10.0, scene_now=10.0)
 
     assert context.split("\n\n")[-1] == (
         "--- Robot State History (oldest → newest) ---\n"
@@ -250,6 +256,18 @@ def test_robot_state_history_rows_show_height_above_ground_or_unknown():
         "armed=False\n"
         "--- End of History ---"
     )
+
+
+def test_an_unknown_armed_flag_shows_as_unknown():
+    # A Link loss: armed and flight mode unknown, the pose kept.
+    lost = RobotState(timestamp=5.0, position_z=6.0)
+
+    context = build_context(lost, _NO_SCENE, [lost], [], now=10.0, scene_now=10.0)
+
+    assert context.split("\n\n")[0].endswith(
+        "Flight Mode: UNKNOWN, Armed: unknown, On Ground: unknown"
+    )
+    assert context.split("\n\n")[-1].splitlines()[1].endswith("mode=?  armed=unknown")
 
 
 _NO_SCENE = Scene(timestamp=0.0, summary="", objects=[])
@@ -270,7 +288,7 @@ _DEPTHLESS_CAR = LocalizedObject(id=1, label="car", bbox=[60, 10, 90, 50], confi
 def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
     scene = Scene(timestamp=1.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
-    context = build_context(RobotState(), scene, [], [], now=1.0)
+    context = build_context(RobotState(), scene, [], [], now=1.0, scene_now=1.0)
 
     assert context.split("\n\n")[1] == (
         "Detected Objects:\n"
@@ -279,10 +297,22 @@ def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
     )
 
 
+def test_scene_history_rows_are_relative_to_the_ros_clock_and_robot_rows_to_the_wall_clock():
+    past_state = RobotState(timestamp=1_700_000_090.0)
+    past_scene = Scene(timestamp=40.0, summary="", objects=[_PERSON])
+
+    context = build_context(
+        RobotState(), _NO_SCENE, [past_state], [past_scene], now=1_700_000_100.0, scene_now=43.0
+    )
+
+    assert "t-10s  pos=(0.0,0.0,0.0)m" in context
+    assert "t-3s  person at (3.0m, 4.0m)" in context
+
+
 def test_history_objects_without_depth_are_uncertain_and_have_no_coordinates():
     past = Scene(timestamp=5.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
-    context = build_context(RobotState(), _NO_SCENE, [], [past], now=10.0)
+    context = build_context(RobotState(), _NO_SCENE, [], [past], now=10.0, scene_now=10.0)
 
     assert context.split("\n\n")[-1] == (
         "--- Scene History (oldest → newest) ---\n"
@@ -342,7 +372,7 @@ def test_the_tools_are_listed_with_their_signatures_and_one_speed_note():
         (
             "- localize_object(label: str, x: float | None = None, y: float | None = None, "
             "z: float | None = None) — rotate a full turn in 10° steps until the labeled object "
-            "is detected; x/y/z = position to hold (None = current position)"
+            "is detected; x/y/z = position to fly to first and scan from (None = current position)"
         ),
         "",
         (

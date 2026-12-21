@@ -25,6 +25,10 @@ _LANDED_STATE_ON_GROUND = 1
 # high, so the reading no longer describes the surface below; PX4's MPC_TILTMAX_AIR is 45 deg too.
 _MAX_RANGEFINDER_TILT_DEG = 45.0
 
+# Wall seconds without a flight-controller message (status or odometry) before the link counts
+# as lost; ~30 Hz odometry keeps the gap under 1 s down to SITL at 0.05x, unlike the 1 Hz status.
+_LINK_TIMEOUT_S = 5.0
+
 
 class ObservationNode(Node):
     """
@@ -58,6 +62,9 @@ class ObservationNode(Node):
 
         self._lock = threading.Lock()
         self._robot_state = RobotState()
+        # Wall time (time.monotonic) of the latest flight-controller message that keeps the link
+        # alive; None before the first status.
+        self._link_alive_at: float | None = None
         self._scene = Scene(timestamp=0.0, summary="", objects=[])
         self._prev_mode: str | None = None
 
@@ -120,9 +127,16 @@ class ObservationNode(Node):
     # ── Telemetry and scene callbacks ─────────────────────────────────────────
 
     def _state_cb(self, msg: State) -> None:
-        """Update flight mode, armed and connected flags; log flight-mode changes."""
+        """Update flight mode, armed and connected flags; log flight-mode changes.
+
+        A status that reports or ends a Link loss forgets on-ground and height above ground,
+        which stay unknown until their own topics report again.
+        """
         with self._lock:
+            if not msg.connected or self._link_lost():
+                self._robot_state.on_ground = self._robot_state.height_above_ground = None
             self._robot_state.timestamp = time.time()
+            self._link_alive_at = time.monotonic()
             self._robot_state.flight_mode = msg.mode
             self._robot_state.armed = msg.armed
             self._robot_state.connected = msg.connected
@@ -161,7 +175,11 @@ class ObservationNode(Node):
             )
 
     def _odom_cb(self, msg: Odometry) -> None:
-        """Update position, velocity and orientation."""
+        """Update position, velocity and orientation; keep an established link alive.
+
+        Odometry neither starts a link before the first status nor ends a Link loss, because
+        the flags it would leave showing come from a status sent before the loss.
+        """
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
         v = msg.twist.twist.linear
@@ -179,7 +197,10 @@ class ObservationNode(Node):
         roll = math.atan2(sinr_cosp, cosr_cosp)
 
         with self._lock:
+            if self._link_alive_at is not None and not self._link_lost():
+                self._link_alive_at = time.monotonic()
             self._robot_state.timestamp = time.time()
+            self._robot_state.pose_timestamp = self._robot_state.timestamp
             self._robot_state.position_x = p.x
             self._robot_state.position_y = p.y
             self._robot_state.position_z = p.z
@@ -194,7 +215,7 @@ class ObservationNode(Node):
         """Record a copy of the live robot state into Memory, once telemetry has arrived."""
         with self._lock:
             if self._robot_state.timestamp:
-                self.memory.record_robot_state(self._robot_state.model_copy())
+                self.memory.record_robot_state(self._read_robot_state())
 
     def _scene_cb(self, msg: String) -> None:
         """Replace the latest Scene with the received one, recording the outgoing one."""
@@ -221,10 +242,43 @@ class ObservationNode(Node):
 
     # ── Read API (thread-safe, returns copies) ────────────────────────────────
 
+    def now(self) -> float:
+        """Return the node's ROS clock in seconds (sim time in SITL); Scenes are stamped on it."""
+        return self.get_clock().now().nanoseconds / 1e9
+
     def get_robot_state(self) -> RobotState:
-        """Return a copy of the current robot state."""
+        """Return a copy of the current robot state (see `RobotState` for a Link loss)."""
         with self._lock:
+            return self._read_robot_state()
+
+    def _read_robot_state(self) -> RobotState:
+        """Return a copy of the robot state, its flags unknown on a Link loss.
+
+        Call with the lock held.
+        """
+        if not self._link_lost():
             return self._robot_state.model_copy()
+        return self._robot_state.model_copy(
+            update={
+                "connected": False,
+                "armed": None,
+                "flight_mode": None,
+                "on_ground": None,
+                "height_above_ground": None,
+            }
+        )
+
+    def _link_lost(self) -> bool:
+        """Return True on a Link loss; never before the first flight-controller status.
+
+        A Link loss is MAVROS reporting the link down, or no flight-controller message (status
+        or odometry) for _LINK_TIMEOUT_S of wall time (a frozen simulator also freezes sim
+        time). Call with the lock held.
+        """
+        if self._link_alive_at is None:
+            return False
+        stale = time.monotonic() - self._link_alive_at > _LINK_TIMEOUT_S
+        return stale or not self._robot_state.connected
 
     def get_scene(self) -> Scene:
         """Return a deep copy of the latest Scene, so changing it never touches Memory."""

@@ -1,6 +1,7 @@
-"""PeaceSettings: detector selection and the single confidence threshold."""
+"""PeaceSettings: keys read from the .env file, defaults and value bounds."""
 
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -189,6 +190,69 @@ def test_rejects_a_speed_limit_of_zero_or_less(tmp_path, value):
         _settings_from(tmp_path, [f"ACTION_MAX_SPEED={value}"])
 
 
+@pytest.mark.parametrize(
+    ("lines", "key"),
+    [
+        (["ACTION_SETPOINT_STREAM_RATE=1.9"], "action_setpoint_stream_rate"),
+        (["PERCEPTION_INFERENCE_RATE=0"], "perception_inference_rate"),
+        (["PERCEPTION_INFERENCE_RATE=-0.2"], "perception_inference_rate"),
+        (["DETECTOR_CONFIDENCE_THRESHOLD=-0.1"], "detector_confidence_threshold"),
+        (["DETECTOR_CONFIDENCE_THRESHOLD=1.1"], "detector_confidence_threshold"),
+        (["MIN_DEPTH=5", "MAX_DEPTH=5"], "min_depth"),
+        (["MIN_DEPTH=10", "MAX_DEPTH=5"], "max_depth"),
+        (["ACTION_MIN_CLEARANCE=50", "ACTION_MAX_ALTITUDE=50"], "action_min_clearance"),
+        (["ACTION_MIN_CLEARANCE=60", "ACTION_MAX_ALTITUDE=50"], "action_max_altitude"),
+        (["AGENT_MAX_REPLAN_DEPTH=-1"], "agent_max_replan_depth"),
+        (["MEMORY_ENABLE=true", "MEMORY_INTERVAL=0"], "memory_interval"),
+        (["MEMORY_ENABLE=false", "MEMORY_INTERVAL=-1"], "memory_interval"),
+    ],
+    ids=[
+        "stream-rate-below-2",
+        "zero-inference-rate",
+        "negative-inference-rate",
+        "confidence-below-0",
+        "confidence-above-1",
+        "empty-depth-range",
+        "inverted-depth-range",
+        "clearance-at-ceiling",
+        "clearance-above-ceiling",
+        "negative-replan-depth",
+        "zero-memory-interval",
+        "negative-memory-interval-with-memory-off",
+    ],
+)
+def test_rejects_an_out_of_range_value_naming_the_key(tmp_path, lines, key):
+    with pytest.raises(ValidationError, match=key):
+        _settings_from(tmp_path, lines)
+
+
+def test_accepts_values_at_or_just_inside_the_bounds(tmp_path):
+    settings = _settings_from(
+        tmp_path,
+        [
+            "ACTION_SETPOINT_STREAM_RATE=2",
+            "DETECTOR_CONFIDENCE_THRESHOLD=1",
+            "AGENT_MAX_REPLAN_DEPTH=0",
+            "MIN_DEPTH=0.1",
+            "MAX_DEPTH=0.2",
+            "ACTION_MIN_CLEARANCE=0.5",
+            "ACTION_MAX_ALTITUDE=0.6",
+            "MEMORY_INTERVAL=0.1",
+        ],
+    )
+
+    assert (
+        settings.action_setpoint_stream_rate,
+        settings.detector_confidence_threshold,
+        settings.agent_max_replan_depth,
+        settings.memory_interval,
+    ) == (2.0, 1.0, 0, 0.1)
+    assert (
+        _settings_from(tmp_path, ["DETECTOR_CONFIDENCE_THRESHOLD=0"]).detector_confidence_threshold
+        == 0.0
+    )
+
+
 def test_scene_max_objects_defaults_to_ten_and_is_read_from_the_env_file(tmp_path):
     assert PeaceSettings(_env_file=None).scene_max_objects == 10
     assert _settings_from(tmp_path, ["SCENE_MAX_OBJECTS=3"]).scene_max_objects == 3
@@ -309,3 +373,31 @@ def test_descriptions_name_the_origin_not_home():
         name for name, text in descriptions.items() if re.search(r"\bhome\b", text, re.IGNORECASE)
     ]
     assert "Origin" in descriptions["action_horizontal_limit"]
+
+
+_README = Path(__file__).resolve().parents[1] / "README.md"
+
+
+def _readme_env_example() -> list[str]:
+    """Return the lines of the README's `.env` example block."""
+    text = _README.read_text(encoding="utf-8")
+    block = re.search(r"Edit `peace/\.env`:\n\n```bash\n(.*?)\n```", text, re.DOTALL)
+    assert block, "README has no .env example block"
+    return block.group(1).splitlines()
+
+
+def test_readme_env_example_uses_only_settings_keys():
+    keys = [
+        m.group(1)
+        for line in _readme_env_example()
+        if (m := re.match(r"^#?\s*([A-Z][A-Z0-9_]*)=", line))
+    ]
+
+    assert keys
+    assert [k for k in keys if k.lower() not in PeaceSettings.model_fields] == []
+
+
+def test_readme_env_example_values_pass_validation(tmp_path):
+    lines = [line for line in _readme_env_example() if re.match(r"^[A-Z][A-Z0-9_]*=", line)]
+
+    _settings_from(tmp_path, lines)
