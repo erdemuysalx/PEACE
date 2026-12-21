@@ -279,8 +279,8 @@ class UAVTools(RobotTools):
         The setpoint holds the start position until PX4 reports OFFBOARD and accepts arming;
         from then on it is paced from the position measured at arming. With a Speed limit, a
         drone not known to be airborne first gets a setpoint at most _LIFTOFF_LEAD m above
-        the start, and the takeoff fails if it hasn't climbed _LIFTOFF_CLIMB m within
-        _LIFTOFF_TIMEOUT_S. A failed switch to OFFBOARD stops the setpoint stream and fails.
+        the start, and the takeoff fails if within _LIFTOFF_TIMEOUT_S PX4 neither reports it
+        off the ground nor has it climbed _LIFTOFF_CLIMB m. A failed switch to OFFBOARD stops the setpoint stream and fails.
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
@@ -322,7 +322,7 @@ class UAVTools(RobotTools):
                 state.position_x, state.position_y, lift_z, yaw, speed, from_measured=True
             )
             liftoff_z = min(state.position_z + _LIFTOFF_CLIMB, (state.position_z + lift_z) / 2)
-            if not self._wait_for_altitude(liftoff_z, _LIFTOFF_TIMEOUT_S):
+            if not self._wait_for_liftoff(liftoff_z, _LIFTOFF_TIMEOUT_S):
                 self._hold_measured_position()
                 alt = self._observation.get_robot_state().position_z
                 parts = [
@@ -621,14 +621,19 @@ class UAVTools(RobotTools):
             self._wait(0.2)
         return "timeout", state
 
-    def _wait_for_altitude(self, z: float, timeout: float) -> bool:
-        """Return True once the measured Altitude reaches z, False after timeout robot seconds."""
+    def _wait_for_liftoff(self, z: float, timeout: float) -> bool:
+        """Return True once PX4 reports the drone off the ground or its Altitude reaches z.
+
+        Returns False after timeout robot seconds.
+        """
         deadline = self._now() + timeout
-        while self._observation.get_robot_state().position_z < z:
+        while True:
+            state = self._observation.get_robot_state()
+            if state.on_ground is False or state.position_z >= z:
+                return True
             if self._now() >= deadline:
                 return False
             self._wait(_LIFTOFF_POLL_S)
-        return True
 
     def _climb_to_minimum_clearance(self, breach: RobotState) -> str:
         """Climb above the minimum clearance at the breach's x/y and heading.

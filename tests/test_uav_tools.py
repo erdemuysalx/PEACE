@@ -119,8 +119,9 @@ class _SimDrone:
     parameter services and react to a change the way PX4's position controller does; with
     `params_loaded=False` MAVROS has not pulled them yet and reports each one as not set.
     Arming moves it by `arm_shift` metres (e.g. a bump on the ground), and `armed_at` holds the
-    number of setpoints received before the last accepted arming; for `spoolup` seconds of its
-    clock after arming it doesn't move (PX4 spooling up its motors and ramping its climb).
+    number of setpoints received before the last accepted arming and `armed_time` its clock
+    time; for `spoolup` seconds of its clock after arming it doesn't move (PX4 spooling up its
+    motors and ramping its climb).
     """
 
     def __init__(
@@ -165,7 +166,7 @@ class _SimDrone:
         self._arm_shift = arm_shift
         self.armed_at: int | None = None
         self._spoolup = spoolup
-        self._armed_time = -math.inf
+        self.armed_time = -math.inf
         self.clock = _SimClock(real_time_factor, sim_start)
         self._lock = threading.Lock()
         self.setpoints: list[tuple[float, float, float, float]] = []
@@ -252,7 +253,7 @@ class _SimDrone:
             elapsed, self._moved_at = now - self._moved_at, now
             if self.mode != "OFFBOARD" or not self.armed:
                 return
-            if now - self._armed_time < self._spoolup:
+            if now - self.armed_time < self._spoolup:
                 return
             sx, sy, sz, _ = self._start
             dx, dy, dz = p.x - sx, p.y - sy, p.z - sz
@@ -295,7 +296,7 @@ class _SimDrone:
             self.armed = request.value
             if request.value:
                 self.armed_at = len(self.setpoints)
-                self._armed_time = self.clock.seconds()
+                self.armed_time = self.clock.seconds()
                 x, y, z, yaw = self.pose
                 dx, dy, dz = self._arm_shift
                 self.pose = (x + dx, y + dy, z + dz, yaw)
@@ -1821,15 +1822,27 @@ def test_a_takeoff_that_never_lifts_off_fails_at_the_liftoff_deadline_and_holds(
 
     result = s.tools.execute("takeoff", {"height": 5.0})
     published = s.drone.setpoint_count()
-    armed = s.drone.setpoint_times[s.drone.armed_at]
     stopped = s.drone.clock.seconds()
 
     assert result == ToolResult(
         outcome="failed",
         message="Takeoff timeout — no liftoff, current altitude=0.0m (target=5.0m)",
     )
-    assert 1.0 <= stopped - armed < 2.0
+    assert 1.0 <= stopped - s.drone.armed_time < 2.0
     _assert_pose(s.drone.next_setpoint(after=published), (2.0, 3.0, 0.0, 45.0))
+
+
+def test_a_slow_takeoff_that_px4_reports_airborne_counts_as_lifted_off(seam, monkeypatch):
+    s = seam(max_speed=10.0, top_speed=0.1, real_time_factor=4.0)
+    from peace.platforms import uav_tools
+
+    # At 0.1 m/s the drone is still below the 0.2 m liftoff climb at this deadline.
+    monkeypatch.setattr(uav_tools, "_LIFTOFF_TIMEOUT_S", 1.0)
+    s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 1.0})
+
+    assert result.outcome == "succeeded", result.message
 
 
 def test_a_paced_move_longer_than_the_command_timeout_still_arrives(seam):
