@@ -292,16 +292,26 @@ def main(args: list[str] | None = None) -> None:
     executor.add_node(observation)
     executor.add_node(node)
     # Spun on a thread so the nodes keep receiving while a signal aborts a running mission.
-    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    # Waited on via an Event: a signal inside Thread.join() voids later joins (bpo-45274).
+    spin_ended = threading.Event()
+
+    def spin_until_shutdown() -> None:
+        try:
+            executor.spin()
+        finally:
+            spin_ended.set()
+
+    spin_thread = threading.Thread(target=spin_until_shutdown, daemon=True)
     spin_thread.start()
     try:
         node.start()
-        spin_thread.join()
+        spin_ended.wait()
     except KeyboardInterrupt:
         pass
     finally:
         node.stop()
         executor.shutdown()
+        spin_thread.join()
         node.destroy_node()
         observation.destroy_node()
         rclpy.shutdown()

@@ -484,7 +484,10 @@ def test_main_installs_no_rclpy_signal_handlers(ros_stubs, monkeypatch):
 
 
 def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None]) -> list[str]:
-    """Run main() with an executor that spins until shut down; return the shutdown calls."""
+    """Run main() with an executor that spins until shut down; return the shutdown calls.
+
+    The spin returns 0.2 s after the shutdown, the way rclpy's executor leaves its wait.
+    """
     from peace.nodes import agent as agent_node
     from peace.nodes import observation
 
@@ -497,7 +500,13 @@ def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None
     monkeypatch.setattr(agent_node.AgentNode, "stop", lambda self: stop() or calls.append("stop"))
     spinning = threading.Event()
     executor = ros_stubs["rclpy.executors"].SingleThreadedExecutor.return_value
-    executor.spin.side_effect = lambda: spinning.wait(_TIMEOUT)
+
+    def spin() -> None:
+        spinning.wait(_TIMEOUT)
+        time.sleep(0.2)
+        calls.append("spin returned")
+
+    executor.spin.side_effect = spin
     executor.shutdown.side_effect = lambda *_: spinning.set() or calls.append("executor.shutdown")
     ros_stubs["rclpy"].shutdown.side_effect = lambda *_: calls.append("rclpy.shutdown")
 
@@ -510,7 +519,7 @@ def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM], ids=["ctrl_c", "sigterm"])
-def test_a_signal_while_spinning_stops_the_agent_node_before_rclpy_shuts_down(
+def test_a_signal_while_spinning_stops_the_agent_node_and_ends_the_spin_before_rclpy_shuts_down(
     ros_stubs, monkeypatch, sig
 ):
     signaller = threading.Timer(0.2, os.kill, (os.getpid(), sig))
@@ -519,7 +528,7 @@ def test_a_signal_while_spinning_stops_the_agent_node_before_rclpy_shuts_down(
     calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=lambda: None)
 
     signaller.join()
-    assert calls == ["start", "stop", "executor.shutdown", "rclpy.shutdown"]
+    assert calls == ["start", "stop", "executor.shutdown", "spin returned", "rclpy.shutdown"]
 
 
 def test_a_repeated_sigterm_does_not_interrupt_the_agent_node_stopping(ros_stubs, monkeypatch):
@@ -533,7 +542,7 @@ def test_a_repeated_sigterm_does_not_interrupt_the_agent_node_stopping(ros_stubs
     calls = _main_with_spinning_executor(ros_stubs, monkeypatch, stop=sigterm_again)
 
     signaller.join()
-    assert calls == ["start", "stop", "executor.shutdown", "rclpy.shutdown"]
+    assert calls == ["start", "stop", "executor.shutdown", "spin returned", "rclpy.shutdown"]
 
 
 # ── Context the language model receives ───────────────────────────────────────

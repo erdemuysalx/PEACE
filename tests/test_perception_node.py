@@ -466,3 +466,38 @@ def test_a_vlm_the_server_does_not_list_is_logged_with_the_available_ids(ros_stu
         "VLM_MODEL 'gemma3:4' not listed at VLM_BASE_URL http://llama:8080/v1. "
         "Available: gemma3:4b, qwen3:8b"
     )
+
+
+class _ExternalShutdown(Exception):
+    """Stand-in for rclpy.executors.ExternalShutdownException."""
+
+
+def test_a_signal_that_shut_rclpy_down_mid_spin_ends_main_cleanly(ros_stubs, monkeypatch):
+    rclpy = ros_stubs["rclpy"]
+    ros_stubs["rclpy.executors"].ExternalShutdownException = _ExternalShutdown
+    from peace.nodes import perception
+
+    monkeypatch.setattr(perception, "PerceptionNode", MagicMock(name="PerceptionNode"))
+    context = {"ok": True}
+
+    def signal_mid_spin(node) -> None:
+        # rclpy's own signal handler shuts the context down, then the spin raises.
+        context["ok"] = False
+        raise _ExternalShutdown
+
+    def shutdown(*args, **kwargs) -> None:
+        if not context["ok"]:
+            raise RuntimeError("rcl_shutdown already called on the given context")
+        context["ok"] = False
+
+    def try_shutdown(*args, **kwargs) -> None:
+        context["ok"] = False
+
+    rclpy.spin.side_effect = signal_mid_spin
+    rclpy.shutdown.side_effect = shutdown
+    rclpy.try_shutdown.side_effect = try_shutdown
+    rclpy.ok.side_effect = lambda *args, **kwargs: context["ok"]
+
+    perception.main()
+
+    perception.PerceptionNode.return_value.destroy_node.assert_called_once_with()
