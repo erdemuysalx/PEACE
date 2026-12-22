@@ -160,6 +160,7 @@ class _SimDrone:
         self._ignored_modes = ignored_modes
         self._ground = ground
         self._rangefinder = rangefinder
+        self._rangefinder_silent = False
         self._touchdown_delay = touchdown_delay
         self._speed = speed
         self._top_speed = top_speed
@@ -219,6 +220,11 @@ class _SimDrone:
             self.armed = airborne if armed is None else armed
             self.mode = "AUTO.LOITER" if airborne else "POSCTL"
         self._report()
+
+    def stop_rangefinder(self) -> None:
+        """The rangefinder goes silent while the rest of the telemetry keeps coming."""
+        with self._lock:
+            self._rangefinder_silent = True
 
     def lose_link(self) -> None:
         """MAVROS's heartbeat timeout: it reports the link down, disarmed and in no mode."""
@@ -344,6 +350,7 @@ class _SimDrone:
             if not self.connected:
                 return
             state = SimpleNamespace(mode=self.mode, armed=self.armed, connected=True)
+            rangefinder_silent = self._rangefinder_silent
         height_above_ground = z - self._ground(x, y)
         # mavros_msgs/ExtendedState landed_state: 1 = on ground, 2 = in air.
         extended_state = SimpleNamespace(landed_state=1 if height_above_ground <= 0.0 else 2)
@@ -363,16 +370,24 @@ class _SimDrone:
                     ),
                 )
             ),
+            # MAVROS sends the twist in the body axes: east is rotated by the heading.
             twist=SimpleNamespace(
-                twist=SimpleNamespace(linear=SimpleNamespace(x=self._speed, y=0.0, z=0.0))
+                twist=SimpleNamespace(
+                    linear=SimpleNamespace(
+                        x=self._speed * math.cos(math.radians(yaw_deg)),
+                        y=-self._speed * math.sin(math.radians(yaw_deg)),
+                        z=0.0,
+                    )
+                )
             ),
         )
         self._observation.subscriptions[self._settings.topic_namespace + "/state"](state)
         self._observation.subscriptions[self._settings.topic_odom](odometry)
         topic = self._settings.topic_namespace + "/extended_state"
         self._observation.subscriptions[topic](extended_state)
-        topic = self._settings.topic_namespace + "/rangefinder_down"
-        self._observation.subscriptions[topic](rangefinder)
+        if not rangefinder_silent:
+            topic = self._settings.topic_namespace + "/rangefinder_down"
+            self._observation.subscriptions[topic](rangefinder)
 
 
 class _ToolSeam:
@@ -418,6 +433,8 @@ class _ToolSeam:
         monkeypatch.setattr(observation, "get_settings", lambda: self.settings)
         self.observation = observation.ObservationNode()
         self.drone = _SimDrone(self.observation, self.settings, **drone)
+        # MAVROS and the Observation node share the ROS clock (sim time in SITL).
+        self.observation.clock = self.drone.clock
         self.tools = uav_tools.UAVTools(
             node=self.drone,
             observation=self.observation,
@@ -1587,6 +1604,23 @@ def test_a_descent_with_unknown_height_above_ground_fails_at_once_without_comman
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
+
+
+def test_a_descent_after_the_rangefinder_went_silent_for_over_1_s_is_refused(seam):
+    s = seam(real_time_factor=10.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    s.drone.stop_rangefinder()
+    time.sleep(0.15)  # 1.5 s of the drone's clock
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)  # status and odometry still arrive
+
+    result = s.tools.execute("down", {"dist": 1.0})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message="Safety violation — Height above ground unknown: "
+        "descending from 5.0 m to 4.0 m is refused",
+    )
+    assert s.drone.setpoints == []
 
 
 @pytest.mark.parametrize(

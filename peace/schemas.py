@@ -129,12 +129,13 @@ class RobotState(BaseModel):
     on_ground: bool | None = Field(
         default=None,
         description="True when the flight controller reports the vehicle on the ground; "
-        "None until it reports and during a Link loss",
+        "None until it reports, when its report is over 1 s old, and during a Link loss",
     )
     height_above_ground: float | None = Field(
         default=None,
         description="Distance straight down to the surface below (metres), from the downward "
-        "rangefinder corrected by the tilt; None without a valid reading or during a Link loss",
+        "rangefinder corrected by the tilt; None without a valid reading in the last 1 s or "
+        "during a Link loss",
     )
 
 

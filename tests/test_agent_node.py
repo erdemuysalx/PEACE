@@ -571,6 +571,9 @@ def _fly(harness: _Harness) -> None:
     harness.scene(110.0, 113.0, [])
     harness.scene(115.0, 118.0, [_object("car", 3.0, 4.0, confidence=0.82)])
     harness.clock.now = 130.0
+    # The flight controller keeps reporting; readings older than 1 s would be unknown.
+    harness.extended_state(2)
+    harness.rangefinder(3.01)
 
 
 def _context_after_flight(harness: _Harness) -> str:

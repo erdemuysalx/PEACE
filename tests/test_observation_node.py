@@ -11,6 +11,20 @@ from peace.schemas import LocalizedObject, Scene
 
 _SCENE_TOPIC = "/agent/perception/scene"
 _RANGEFINDER_TOPIC = "/mavros/rangefinder_down"
+_EXTENDED_STATE_TOPIC = "/mavros/extended_state"
+_ODOM_TOPIC = "/mavros/local_position/odom"
+# SITL sim time counts from the simulator's start, far behind the wall clock.
+_SIM_START = 40.0
+# (topic, reading, Robot state field, its value) for each value that goes stale.
+_STALE_READINGS = [
+    (
+        _RANGEFINDER_TOPIC,
+        SimpleNamespace(range=4.82, min_range=0.1, max_range=100.0),
+        "height_above_ground",
+        4.82,
+    ),
+    (_EXTENDED_STATE_TOPIC, SimpleNamespace(landed_state=1), "on_ground", True),
+]
 
 
 class _FakeClock:
@@ -32,7 +46,9 @@ def _observation_node(monkeypatch, memory=None, **settings):
     monkeypatch.setattr(
         observation, "get_settings", lambda: PeaceSettings(_env_file=None, **settings)
     )
-    return observation.ObservationNode(memory)
+    node = observation.ObservationNode(memory)
+    node.clock.seconds = _SIM_START
+    return node
 
 
 def _odometry(
@@ -152,9 +168,32 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
 
     state = node.get_robot_state()
     assert (state.position_x, state.position_y, state.position_z) == (1.0, 2.0, 3.0)
-    assert state.velocity_x == 0.5
+    assert (state.velocity_x, state.velocity_y) == pytest.approx((0.0, 0.5))
     assert state.orientation_yaw == pytest.approx(90.0)
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
+
+
+@pytest.mark.parametrize(
+    ("yaw_deg", "pitch_deg", "velocity"),
+    [
+        (90.0, 0.0, (0.0, 2.0, 0.0)),  # facing north, flying forward
+        (0.0, 0.0, (2.0, 0.0, 0.0)),  # facing east
+        (180.0, 0.0, (-2.0, 0.0, 0.0)),
+        (90.0, -30.0, (0.0, 2.0 * math.cos(math.radians(30.0)), 1.0)),  # nose up 30 deg
+    ],
+)
+def test_the_odometry_velocity_comes_out_in_the_local_frame(
+    ros_stubs, monkeypatch, yaw_deg, pitch_deg, velocity
+):
+    node = _observation_node(monkeypatch)
+
+    # MAVROS sends the odometry twist in the body axes (forward, left, up).
+    node.subscriptions[_ODOM_TOPIC](_odometry(1.0, 2.0, 3.0, yaw_deg, vx=2.0, pitch_deg=pitch_deg))
+
+    state = node.get_robot_state()
+    assert (state.velocity_x, state.velocity_y, state.velocity_z) == pytest.approx(
+        velocity, abs=1e-9
+    )
 
 
 def _fly_connected(node, clock) -> None:
@@ -170,7 +209,7 @@ def _assert_link_lost_keeping_the_pose(state, pose_timestamp: float = 100.0) -> 
     assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
     assert (state.on_ground, state.height_above_ground) == (None, None)
     assert (state.position_x, state.position_y, state.position_z) == pytest.approx((1, 2, 3))
-    assert (state.velocity_x, state.orientation_yaw) == pytest.approx((0.5, 90.0))
+    assert (state.velocity_y, state.orientation_yaw) == pytest.approx((0.5, 90.0))
     assert state.pose_timestamp == pose_timestamp
 
 
@@ -347,6 +386,58 @@ def test_rangefinder_reading_sets_the_height_above_ground(ros_stubs, monkeypatch
     state = node.get_robot_state()
     assert state.height_above_ground == pytest.approx(4.82)
     assert state.timestamp == 100.0
+
+
+@pytest.mark.parametrize(("topic", "reading", "field", "value"), _STALE_READINGS)
+def test_a_value_is_unknown_1_s_after_its_last_reading_and_known_again_on_the_next(
+    ros_stubs, monkeypatch, topic, reading, field, value
+):
+    from peace.nodes import observation
+
+    wall = _FakeClock(100_000.0)
+    monkeypatch.setattr(observation, "time", wall)
+    node = _observation_node(monkeypatch)
+    node.subscriptions["/mavros/state"](_mavros_state("OFFBOARD", armed=True))
+    node.subscriptions[topic](reading)
+
+    # The age runs on the ROS clock (sim time in SITL); the wall clock stands still.
+    node.clock.seconds = _SIM_START + 0.9
+    assert getattr(node.get_robot_state(), field) == value
+    node.clock.seconds = _SIM_START + 1.1
+    state = node.get_robot_state()
+    assert getattr(state, field) is None
+    assert (state.connected, state.armed, state.flight_mode) == (True, True, "OFFBOARD")
+
+    node.subscriptions[topic](reading)
+
+    assert getattr(node.get_robot_state(), field) == value
+
+
+@pytest.mark.parametrize(("topic", "reading", "field", "value"), _STALE_READINGS)
+def test_a_reading_taken_before_the_ros_clock_started_is_unknown(
+    ros_stubs, monkeypatch, topic, reading, field, value
+):
+    node = _observation_node(monkeypatch)
+    # With use_sim_time on and no /clock yet, ROS time reads 0 and never ages.
+    node.clock.seconds = 0.0
+
+    node.subscriptions[topic](reading)
+
+    assert getattr(node.get_robot_state(), field) is None
+
+
+@pytest.mark.parametrize(("topic", "reading", "field", "value"), _STALE_READINGS)
+def test_a_reading_from_before_a_simulator_restart_is_unknown(
+    ros_stubs, monkeypatch, topic, reading, field, value
+):
+    node = _observation_node(monkeypatch)
+    node.clock.seconds = 1000.0
+    node.subscriptions[topic](reading)
+
+    # The restarted simulator's clock counts from 0 again.
+    node.clock.seconds = 5.0
+
+    assert getattr(node.get_robot_state(), field) is None
 
 
 def test_takes_the_rangefinder_reading_from_the_configured_mavros_namespace(ros_stubs, monkeypatch):

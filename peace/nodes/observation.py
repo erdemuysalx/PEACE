@@ -25,6 +25,10 @@ _LANDED_STATE_ON_GROUND = 1
 # high, so the reading no longer describes the surface below; PX4's MPC_TILTMAX_AIR is 45 deg too.
 _MAX_RANGEFINDER_TILT_DEG = 45.0
 
+# ROS-clock seconds (sim time in SITL) without a new reading before Height above ground or
+# on-ground counts as stale; PX4 streams both at several Hz of sim time.
+_READING_TIMEOUT_S = 1.0
+
 # Wall seconds without a flight-controller message (status or odometry) before the link counts
 # as lost; ~30 Hz odometry keeps the gap under 1 s down to SITL at 0.05x, unlike the 1 Hz status.
 _LINK_TIMEOUT_S = 5.0
@@ -43,7 +47,8 @@ class ObservationNode(Node):
 
     The robot state is stamped when telemetry arrives; the Scene carries the capture
     time of its frame. Readers on any thread get copies, never
-    the live snapshots.
+    the live snapshots. Height above ground and on-ground read as unknown once their topic
+    has been silent for _READING_TIMEOUT_S on the node's ROS clock.
 
     With a Memory, the node records the live robot state every MEMORY_INTERVAL
     seconds once telemetry has arrived, and on each Scene the outgoing Scene before
@@ -65,6 +70,10 @@ class ObservationNode(Node):
         # Wall time (time.monotonic) of the latest flight-controller message that keeps the link
         # alive; None before the first status.
         self._link_alive_at: float | None = None
+        # ROS-clock time (`now()`) of the latest rangefinder and extended-state readings; None
+        # before the first one.
+        self._height_read_at: float | None = None
+        self._on_ground_read_at: float | None = None
         self._scene = Scene(timestamp=0.0, summary="", objects=[])
         self._prev_mode: str | None = None
 
@@ -153,6 +162,7 @@ class ObservationNode(Node):
             on_ground = msg.landed_state == _LANDED_STATE_ON_GROUND
         with self._lock:
             self._robot_state.timestamp = time.time()
+            self._on_ground_read_at = self.now()
             self._robot_state.on_ground = on_ground
 
     def _rangefinder_down_cb(self, msg: Range) -> None:
@@ -170,6 +180,7 @@ class ObservationNode(Node):
             )
             upright = cos_tilt >= math.cos(math.radians(_MAX_RANGEFINDER_TILT_DEG))
             self._robot_state.timestamp = time.time()
+            self._height_read_at = self.now()
             self._robot_state.height_above_ground = (
                 reading * cos_tilt if in_range and upright else None
             )
@@ -177,7 +188,9 @@ class ObservationNode(Node):
     def _odom_cb(self, msg: Odometry) -> None:
         """Update position, velocity and orientation; keep an established link alive.
 
-        Odometry neither starts a link before the first status nor ends a Link loss, because
+        MAVROS sends the twist in the body axes; the velocity is rotated into the Local frame
+        by the orientation in the same message. Odometry neither starts a link before the first
+        status nor ends a Link loss, because
         the flags it would leave showing come from a status sent before the loss.
         """
         p = msg.pose.pose.position
@@ -196,6 +209,23 @@ class ObservationNode(Node):
         cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
         roll = math.atan2(sinr_cosp, cosr_cosp)
 
+        # Body (forward, left, up) to ENU: the rotation matrix of the orientation quaternion.
+        vx = (
+            (1.0 - 2.0 * (q.y * q.y + q.z * q.z)) * v.x
+            + 2.0 * (q.x * q.y - q.w * q.z) * v.y
+            + 2.0 * (q.x * q.z + q.w * q.y) * v.z
+        )
+        vy = (
+            2.0 * (q.x * q.y + q.w * q.z) * v.x
+            + (1.0 - 2.0 * (q.x * q.x + q.z * q.z)) * v.y
+            + 2.0 * (q.y * q.z - q.w * q.x) * v.z
+        )
+        vz = (
+            2.0 * (q.x * q.z - q.w * q.y) * v.x
+            + 2.0 * (q.y * q.z + q.w * q.x) * v.y
+            + (1.0 - 2.0 * (q.x * q.x + q.y * q.y)) * v.z
+        )
+
         with self._lock:
             if self._link_alive_at is not None and not self._link_lost():
                 self._link_alive_at = time.monotonic()
@@ -204,9 +234,9 @@ class ObservationNode(Node):
             self._robot_state.position_x = p.x
             self._robot_state.position_y = p.y
             self._robot_state.position_z = p.z
-            self._robot_state.velocity_x = v.x
-            self._robot_state.velocity_y = v.y
-            self._robot_state.velocity_z = v.z
+            self._robot_state.velocity_x = vx
+            self._robot_state.velocity_y = vy
+            self._robot_state.velocity_z = vz
             self._robot_state.orientation_roll = math.degrees(roll)
             self._robot_state.orientation_pitch = math.degrees(pitch)
             self._robot_state.orientation_yaw = math.degrees(yaw)
@@ -254,10 +284,17 @@ class ObservationNode(Node):
     def _read_robot_state(self) -> RobotState:
         """Return a copy of the robot state, its flags unknown on a Link loss.
 
+        Height above ground and on-ground are also unknown when their reading is stale.
         Call with the lock held.
         """
         if not self._link_lost():
-            return self._robot_state.model_copy()
+            now = self.now()
+            stale = {}
+            if not self._is_fresh(self._height_read_at, now):
+                stale["height_above_ground"] = None
+            if not self._is_fresh(self._on_ground_read_at, now):
+                stale["on_ground"] = None
+            return self._robot_state.model_copy(update=stale)
         return self._robot_state.model_copy(
             update={
                 "connected": False,
@@ -267,6 +304,17 @@ class ObservationNode(Node):
                 "height_above_ground": None,
             }
         )
+
+    @staticmethod
+    def _is_fresh(read_at: float | None, now: float) -> bool:
+        """Return True if a reading taken at `read_at` is at most _READING_TIMEOUT_S old.
+
+        A reading at ROS time 0 (use_sim_time before the first /clock) never ages, and one
+        from after `now` predates a simulator restart, so neither counts as fresh.
+        """
+        if read_at is None or read_at == 0.0:
+            return False
+        return 0.0 <= now - read_at <= _READING_TIMEOUT_S
 
     def _link_lost(self) -> bool:
         """Return True on a Link loss; never before the first flight-controller status.
