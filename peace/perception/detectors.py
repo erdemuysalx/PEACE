@@ -115,12 +115,14 @@ class YoloDetector:
 
             model = YOLO(model_path)
         except Exception as e:
-            self._error = str(e)
+            self._error = f"YOLO init failed: {e}"
             return
 
         unknown = sorted(set(model.names.values()) - set(LABEL_VOCABULARY))
         if unknown:
-            self._error = f"YOLO model class names not in the label vocabulary: {unknown}"
+            self._error = (
+                f"YOLO init failed: YOLO model class names not in the label vocabulary: {unknown}"
+            )
             return
         self._model = model
 
@@ -227,8 +229,14 @@ class VlmDetector:
 
     @property
     def error_message(self) -> str | None:
-        """Return None — VlmDetector does not capture a model load error."""
-        return None
+        """Return why the server can't serve the VLM, or None if the VLM is ready."""
+        if self.is_ready:
+            return None
+        available = ", ".join(self._large_model.available_models) or "none"
+        return (
+            f"VLM_MODEL '{self._large_model.model}' not listed at VLM_BASE_URL "
+            f"{self._large_model.base_url}. Available: {available}"
+        )
 
     def detect(self, image: np.ndarray) -> list[Object]:
         """Send a BGR image to the VLM and return contract-compliant Objects.

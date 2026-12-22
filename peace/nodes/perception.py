@@ -230,9 +230,6 @@ class PerceptionNode(Node):
                 confidence_threshold=self.settings.detector_confidence_threshold,
                 device=self.settings.yolo_device,
             )
-            if not det.is_ready:
-                self.get_logger().error(f"YOLO init failed: {det.error_message}")
-            return det
         else:
             large_model = LargeModel(
                 make_openai_client(
@@ -244,13 +241,9 @@ class PerceptionNode(Node):
                 reasoning_effort=self.settings.vlm_reasoning_effort,
             )
             det = VlmDetector(large_model=large_model, system_prompt=get_vlm_detector_prompt())
-            if not det.is_ready:
-                available = ", ".join(large_model.available_models) or "none"
-                self.get_logger().error(
-                    f"VLM_MODEL '{self.settings.vlm_model}' not listed at VLM_BASE_URL "
-                    f"{self.settings.vlm_base_url}. Available: {available}"
-                )
-            return det
+        if not det.is_ready:
+            self.get_logger().error(det.error_message)
+        return det
 
     # ── Camera and odometry callbacks ─────────────────────────────────────────────────
 

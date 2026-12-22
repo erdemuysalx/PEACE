@@ -11,7 +11,10 @@ class FakeOpenAI:
         ids: list[str] | Exception | None = None,
         content: str | Exception | None = "hello",
         finish_reason: str = "stop",
+        base_url: str = "http://fake:8080/v1/",
     ) -> None:
+        # The SDK stores its base URL with a trailing slash.
+        self.base_url = base_url
         self.ids = ["qwen3:8b"] if ids is None else ids
         self.content = content
         self.finish_reason = finish_reason

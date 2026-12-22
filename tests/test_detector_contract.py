@@ -373,6 +373,27 @@ def test_vlm_is_ready_follows_its_large_model(ids, ready):
     assert len(client.requests) == (1 if ready else 0)
 
 
+def _not_listed(available: str) -> str:
+    return (
+        f"VLM_MODEL '{VLM_MODEL}' not listed at VLM_BASE_URL http://llama:8080/v1. "
+        f"Available: {available}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("ids", "error"),
+    [
+        ([VLM_MODEL], None),
+        (["gemma4", "qwen3:8b"], _not_listed("gemma4, qwen3:8b")),
+        (ConnectionError("down"), _not_listed("none")),
+    ],
+)
+def test_vlm_error_message_names_the_model_the_server_and_the_ids_it_lists(ids, error):
+    client = FakeOpenAI(ids=ids, base_url="http://llama:8080/v1/")
+
+    assert make_vlm(client).error_message == error
+
+
 def test_vlm_out_of_vocabulary_label_drops_only_that_object(caplog):
     objects = [
         {"label": "human", "bbox": [100, 100, 200, 200], "confidence": 0.9},
