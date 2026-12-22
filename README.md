@@ -191,6 +191,8 @@ Opens an interactive prompt. Type natural language mission queries:
 > land
 ```
 
+Ctrl+C while a Mission runs aborts it: the Agent node interrupts the running step, stops the drone safely and ends the Mission as aborted by the operator; the CLI shows that end and returns to the prompt. A second Ctrl+C before the Mission has ended quits the CLI without waiting. Ctrl+C at the prompt quits. The cancel travels on `TOPIC_CANCEL` (default `/agent/cancel`); it does not replace the RC or ground-station kill switch on hardware.
+
 ### Single query
 
 ```bash

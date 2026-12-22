@@ -54,6 +54,10 @@ class _Harness:
             def __init__(self) -> None:
                 super().__init__()
                 harness.nodes.append(self)
+                cancel_publisher = self.publishers[get_settings().topic_cancel]
+                cancel_publisher.publish.side_effect = lambda _: harness.cancels.append(
+                    harness.clock.now - _SEND_TIME
+                )
 
         monkeypatch.setattr(cli, "AgentCLI", _RecordedCLI)
         self.rclpy = ros_stubs["rclpy"]
@@ -65,6 +69,12 @@ class _Harness:
         self.rclpy.spin_once = self._spin_once
         self.script: list[tuple[float, ExecutionState]] = []
         self.on_spin: Callable[[], None] | None = None
+        # Seconds after the send at which Ctrl+C arrives while the CLI spins.
+        self.ctrl_c_at: list[float] = []
+        # Seconds after the send at which the CLI published a cancel.
+        self.cancels: list[float] = []
+        self.inputs: list[str | type[BaseException]] = []
+        monkeypatch.setattr(cli._console, "input", self._input)
         self.context_up = True
         self.rclpy.shutdown = self._shutdown
         self.rclpy.try_shutdown = self._try_shutdown
@@ -72,6 +82,9 @@ class _Harness:
     def _spin_once(self, node, timeout_sec: float) -> None:
         if self.on_spin is not None:
             self.on_spin()
+        if self.ctrl_c_at and _SEND_TIME + self.ctrl_c_at[0] <= self.clock.now:
+            self.ctrl_c_at.pop(0)
+            raise KeyboardInterrupt
         self.clock.now += timeout_sec
         assert self.clock.now < _SEND_TIME + 100_000, "the CLI never stopped waiting"
         topic = get_settings().topic_execution_state
@@ -86,6 +99,15 @@ class _Harness:
 
     def _try_shutdown(self) -> None:
         self.context_up = False
+
+    def _input(self, prompt: str) -> str:
+        """Return the next scripted prompt input, or raise it if it is an exception type."""
+        line = self.inputs.pop(0)
+        if not isinstance(line, str):
+            raise line
+        # Each query is sent at the start-up send time, so one script serves every query.
+        self.clock.now = _SEND_TIME
+        return line
 
     def run(self, *argv: str) -> str:
         """Run `peace-cli` with `argv` and return what it printed."""
@@ -185,6 +207,131 @@ def test_monitor_option_is_rejected(harness: _Harness) -> None:
         harness.run("--query", "hover", "--monitor")
 
     assert exit_info.value.code == 2
+
+
+def test_ctrl_c_during_a_mission_publishes_a_cancel_and_waits_for_its_terminal_state(
+    harness: _Harness,
+) -> None:
+    query = "survey the field"
+    harness.script = [
+        (0.5, _state(query, "executing", "Executing", _SEND_TIME + 0.4)),
+        (5.0, _state(query, "aborted", "Mission aborted by the operator", _SEND_TIME + 0.4)),
+    ]
+    harness.ctrl_c_at = [2.0]
+
+    output = harness.run("--query", query)
+
+    assert [round(t, 1) for t in harness.cancels] == [2.0]
+    assert harness.script == []
+    assert "Mission aborted by the operator" in output
+
+
+def test_the_cli_stays_open_for_the_next_query_after_ctrl_c_aborts_a_mission(
+    harness: _Harness,
+) -> None:
+    harness.script = [
+        (0.5, _state("hover", "executing", "Executing", _SEND_TIME + 0.4)),
+        (3.0, _state("hover", "aborted", "Mission aborted by the operator", _SEND_TIME + 0.4)),
+    ]
+    harness.ctrl_c_at = [1.0]
+    harness.inputs = ["hover", "exit"]
+
+    output = harness.run()
+
+    assert harness.inputs == []
+    assert len(harness.cancels) == 1
+    assert "Mission aborted by the operator" in output
+    assert harness.context_up is False
+
+
+def test_ctrl_c_during_the_acceptance_check_still_cancels_and_keeps_waiting(
+    harness: _Harness,
+) -> None:
+    query = "survey the field"
+    harness.script = [
+        (1.0, _state(query, "executing", "Executing", _SEND_TIME + 0.9)),
+        (5.0, _state(query, "aborted", "Mission aborted by the operator", _SEND_TIME + 0.9)),
+    ]
+    read_clock = harness.clock.time
+    interrupted: list[None] = []
+
+    def clock_interrupted_once() -> float:
+        if not interrupted and harness.clock.now >= _SEND_TIME + 0.3:
+            interrupted.append(None)
+            raise KeyboardInterrupt
+        return read_clock()
+
+    harness.clock.time = clock_interrupted_once
+
+    output = harness.run("--query", query)
+
+    assert interrupted
+    assert [round(t, 1) for t in harness.cancels] == [1.0]
+    assert "Mission aborted by the operator" in output
+
+
+def test_ctrl_c_before_the_mission_starts_sends_the_cancel_once_it_starts(
+    harness: _Harness,
+) -> None:
+    query = "survey the field"
+    harness.script = [
+        (2.0, _state(query, "planning", "Planning...", _SEND_TIME + 1.9)),
+        (4.0, _state(query, "aborted", "Mission aborted by the operator", _SEND_TIME + 1.9)),
+    ]
+    harness.ctrl_c_at = [0.5]
+
+    output = harness.run("--query", query)
+
+    assert [round(t, 1) for t in harness.cancels] == [2.0]
+    assert "Mission aborted by the operator" in output
+
+
+def test_ctrl_c_on_a_query_that_is_never_accepted_sends_no_cancel(harness: _Harness) -> None:
+    harness.script = [(1.0, _state("land", "executing", "OTHER MISSION", _SEND_TIME - 5.0))]
+    harness.ctrl_c_at = [0.5]
+
+    output = harness.run("--query", "hover")
+
+    assert harness.cancels == []
+    assert "not accepted" in output
+
+
+def test_a_second_ctrl_c_during_a_mission_exits_the_cli(harness: _Harness) -> None:
+    query = "survey the field"
+    harness.script = [
+        (0.5, _state(query, "executing", "Executing", _SEND_TIME + 0.4)),
+        (50.0, _state(query, "aborted", "Mission aborted by the operator", _SEND_TIME + 0.4)),
+    ]
+    harness.ctrl_c_at = [1.0, 2.0]
+
+    harness.run("--query", query)
+
+    assert len(harness.cancels) == 1
+    assert len(harness.script) == 1
+    assert harness.context_up is False
+
+
+def test_ctrl_c_at_the_prompt_exits_the_cli(harness: _Harness) -> None:
+    harness.inputs = [KeyboardInterrupt, "hover"]
+
+    harness.run()
+
+    assert harness.inputs == ["hover"]
+    query_publisher = harness.nodes[0].publishers[get_settings().topic_query]
+    query_publisher.publish.assert_not_called()
+    assert harness.cancels == []
+    assert harness.context_up is False
+
+
+def test_the_welcome_text_says_ctrl_c_aborts_the_running_mission_and_has_no_question_hint(
+    harness: _Harness,
+) -> None:
+    harness.inputs = ["exit"]
+
+    output = harness.run()
+
+    assert re.search(r"Ctrl\+C\s+abort the running Mission", output)
+    assert "for shortcuts" not in output
 
 
 def test_ctrl_c_after_the_context_is_down_raises_no_error(harness: _Harness) -> None:

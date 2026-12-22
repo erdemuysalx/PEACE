@@ -3,9 +3,10 @@ Agent node — the ROS driver that runs an Agent on mission queries.
 
 The node wires the language model, the Observation node, the optional
 Memory, the tools and the Execution state monitor into the agent, runs one
-mission at a time on a worker thread, publishes the Execution state by polling
-the monitor, and after every mission stops the robot safely and has the monitor
-append the final Execution state to the Mission log.
+mission at a time on a worker thread, aborts it on the operator's cancel,
+publishes the Execution state by polling the monitor, and after every mission
+stops the robot safely and has the monitor append the final Execution state to
+the Mission log.
 """
 
 import concurrent.futures
@@ -20,7 +21,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 
 from peace.agent import PlannerExecutorAgent
 from peace.core.config import get_settings
@@ -51,6 +52,7 @@ class AgentNode(Node):
 
     Subscribes to:
       - TOPIC_QUERY — natural-language mission queries from the CLI
+      - TOPIC_CANCEL — operator stop from the CLI: aborts the running Mission, no-op when idle
 
     Publishes:
       - TOPIC_EXECUTION_STATE — JSON-serialised ExecutionState for the CLI
@@ -162,7 +164,7 @@ class AgentNode(Node):
         )
 
     def start(self) -> None:
-        """Cap PX4's speeds at the Speed limit, then subscribe to mission queries.
+        """Cap PX4's speeds at the Speed limit, then subscribe to mission queries and cancels.
 
         Call it while the executor spins: the caps need MAVROS service replies.
 
@@ -174,6 +176,13 @@ class AgentNode(Node):
             String,
             self.settings.topic_query,
             self._query_cb,
+            self._reliable_qos,
+            callback_group=self._reentrant_cb,
+        )
+        self.create_subscription(
+            Empty,
+            self.settings.topic_cancel,
+            self._cancel_cb,
             self._reliable_qos,
             callback_group=self._reentrant_cb,
         )
@@ -220,6 +229,14 @@ class AgentNode(Node):
             self._run_mission, query, robot_state, scene
         )
         self._mission_future.add_done_callback(self._log_run_error)
+
+    def _cancel_cb(self, msg: Empty) -> None:
+        """Abort the running Mission on the operator's request; no-op while no Mission runs.
+
+        A cancel between accepting a query and the run starting its Mission is a no-op too.
+        """
+        self.get_logger().info("Cancel received")
+        self.agent.cancel()
 
     def _log_run_error(self, future: concurrent.futures.Future) -> None:
         """Log an exception that escaped a mission run, which the worker pool would swallow."""

@@ -276,6 +276,7 @@ _AGENT_TOPICS = {
     "topic_annotated_image": "/agent/perception/annotated_img",
     "topic_query": "/agent/query",
     "topic_execution_state": "/agent/execution_state",
+    "topic_cancel": "/agent/cancel",
 }
 
 

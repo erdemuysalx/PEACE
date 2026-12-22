@@ -15,7 +15,7 @@ from rich.rule import Rule
 from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 
 import peace
 from peace.core.config import get_settings
@@ -57,8 +57,9 @@ def _print_welcome(model: str) -> None:
     right.append("  Describe your mission in plain language.\n", style="")
     right.append('  Try: "take off to 5m and hover for 10s"\n\n', style="dim")
     right.append("  Shortcuts\n", style=f"bold {_ACCENT}")
-    right.append("  exit / q    quit the session\n", style="")
-    right.append("  Ctrl+C      interrupt current mission\n", style="")
+    right.append("  exit / q  quit the session\n", style="")
+    right.append("  Ctrl+C    abort the running Mission\n", style="")
+    right.append("            (at the prompt: quit)\n", style="dim")
 
     grid = Table.grid(expand=True)
     grid.add_column(ratio=1)
@@ -74,14 +75,14 @@ def _print_welcome(model: str) -> None:
             padding=(0, 1),
         )
     )
-    _console.print(f"[dim]  ? for shortcuts · type exit to quit[/dim]\n")
+    _console.print()
 
 
 class AgentCLI(Node):
-    """CLI client: publishes queries and follows the Execution state of each one's Mission."""
+    """CLI client: publishes queries and cancels, and follows the Execution state of each Mission."""
 
     def __init__(self) -> None:
-        """Create the query publisher and the Execution state subscriber."""
+        """Create the query and cancel publishers and the Execution state subscriber."""
         super().__init__("agent_cli")
 
         settings = get_settings()
@@ -89,6 +90,7 @@ class AgentCLI(Node):
             String, settings.topic_execution_state, self._execution_state_cb, 10
         )
         self._query_pub = self.create_publisher(String, settings.topic_query, 10)
+        self._cancel_pub = self.create_publisher(Empty, settings.topic_cancel, 10)
 
         self._state: ExecutionState | None = None
         self._sent_query: str | None = None
@@ -151,15 +153,31 @@ class AgentCLI(Node):
         """Block until the sent query's Mission reaches a terminal state, however long it runs.
 
         Returns early, printing that the query was not accepted, if the Mission hasn't
-        started within the acceptance window.
+        started within the acceptance window. The first Ctrl+C cancels the Mission and keeps
+        waiting for its terminal state; a cancel before the Mission has started is sent once
+        its first Execution state arrives, so it never reaches another client's Mission.
+
+        Raises:
+            KeyboardInterrupt: On a second Ctrl+C while waiting.
         """
         accept_deadline = self._sent_at + _ACCEPT_WINDOW
+        cancel_requested = False
+        cancel_sent = False
         with Live(self._render(), console=_console, refresh_per_second=10, transient=False) as live:
             while not self._mission_done:
-                if self._state is None and time.time() >= accept_deadline:
-                    break
-                live.update(self._render())
-                rclpy.spin_once(self, timeout_sec=0.1)
+                try:
+                    if self._state is None and time.time() >= accept_deadline:
+                        break
+                    if cancel_requested and not cancel_sent and self._state is not None:
+                        self._cancel_pub.publish(Empty())
+                        cancel_sent = True
+                    live.update(self._render())
+                    rclpy.spin_once(self, timeout_sec=0.1)
+                except KeyboardInterrupt:
+                    if cancel_requested:
+                        raise
+                    cancel_requested = True
+                    live.console.print(Text("  Aborting the Mission...", style="yellow"))
             live.update(self._render())
 
         if self._state is None:

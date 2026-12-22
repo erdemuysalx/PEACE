@@ -165,6 +165,10 @@ class PeaceSettings(BaseSettings):
         default="/agent/execution_state",
         description="Execution state topic (Agent node -> CLI)",
     )
+    topic_cancel: str = Field(
+        default="/agent/cancel",
+        description="Cancel topic (CLI -> Agent node); a message aborts the running Mission",
+    )
 
     # RUNTIME CONFIGURATION
     # These parameters control node behavior and can be overridden via environment variables

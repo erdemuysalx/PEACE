@@ -27,6 +27,7 @@ from peace.system_prompts import build_context
 from tests.conftest import StubClock
 
 _QUERY_TOPIC = "/agent/query"
+_CANCEL_TOPIC = "/agent/cancel"
 _TIMEOUT = 5.0
 
 
@@ -241,6 +242,9 @@ class _Harness:
     def query(self, data: str) -> None:
         self.node.subscriptions[self.settings.topic_query](_String(data))
 
+    def cancel(self) -> None:
+        self.node.subscriptions[self.settings.topic_cancel](SimpleNamespace())
+
     def poll_execution_state(self) -> None:
         (_, poll) = self.node.timers[0]
         poll()
@@ -318,7 +322,7 @@ def harness(ros_stubs, monkeypatch, tmp_path):
 # ── Wiring ────────────────────────────────────────────────────────────────────
 
 
-def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_agent_and_tools(
+def test_agent_node_subscribes_only_to_the_query_and_cancel_topics_and_hands_observation_node_to_agent_and_tools(
     ros_stubs, monkeypatch
 ):
     from peace.agent import PlannerExecutorAgent
@@ -334,7 +338,7 @@ def test_agent_node_subscribes_only_to_queries_and_hands_observation_node_to_age
     node = agent_node.AgentNode(observation_node)
     node.start()
 
-    assert set(node.subscriptions) == {_QUERY_TOPIC}
+    assert set(node.subscriptions) == {_QUERY_TOPIC, _CANCEL_TOPIC}
     assert [period for period, _ in node.timers] == [0.1]
     assert node.tools._observation is observation_node
     assert isinstance(node.agent, PlannerExecutorAgent)
@@ -913,15 +917,15 @@ def test_a_query_is_plain_text_even_when_it_looks_like_a_json_envelope(harness):
     assert logged.query == envelope
 
 
-def test_queries_and_execution_states_use_the_configured_topics(harness):
-    h = harness(topic_query="/x/query", topic_execution_state="/x/state")
+def test_queries_cancels_and_execution_states_use_the_configured_topics(harness):
+    h = harness(topic_query="/x/query", topic_execution_state="/x/state", topic_cancel="/x/cancel")
     h.llm.responses = [_plan(("land", {}))]
     h.tools.results = [_succeeded("Landed")]
 
     h.query("land")
     h.wait_until_terminal()
 
-    assert set(h.node.subscriptions) == {"/x/query"}
+    assert set(h.node.subscriptions) == {"/x/query", "/x/cancel"}
     assert set(h.node.publishers) == {"/x/state"}
     assert [(s["state"], s["message"]) for s in h.execution_states()] == [
         ("succeeded", "Mission complete")
@@ -1033,6 +1037,40 @@ def test_stop_before_the_run_starts_its_mission_still_aborts(harness):
     assert logged.state == "aborted"
 
 
+def test_a_cancel_mid_mission_interrupts_the_step_and_ends_it_aborted_by_the_operator(harness):
+    h = harness()
+    gate = _Gate(_aborted("Interrupted: 'takeoff' stopped before completion"))
+    h.llm.responses = [_plan(("takeoff", {}), ("land", {}))]
+    h.tools.results = [gate, _succeeded("Landed")]
+    h.tools.interrupt = gate.release.set
+
+    h.query("take off and land")
+    assert gate.entered.wait(_TIMEOUT)
+    h.cancel()
+    h.wait_until_terminal()
+
+    assert h.tools.calls == [("takeoff", {})]
+    assert h.tools.stops == 1
+    last = h.execution_states()[-1]
+    assert (last["state"], last["message"]) == ("aborted", "Mission aborted by the operator")
+    (logged,) = h.mission_log()
+    assert (logged.state, logged.message) == ("aborted", "Mission aborted by the operator")
+    _assert_next_query_runs(h)
+
+
+def test_a_cancel_while_idle_does_nothing_and_the_next_mission_runs(harness):
+    h = harness()
+    interrupts: list[None] = []
+    h.tools.interrupt = lambda: interrupts.append(None)
+
+    h.cancel()
+
+    assert interrupts == []
+    assert h.execution_states() == []
+    _assert_next_query_runs(h)
+    assert interrupts == []
+
+
 def test_startup_caps_px4s_speeds_then_accepts_queries(harness):
     h = harness(start=False)
     assert h.node.subscriptions == {}
@@ -1040,7 +1078,7 @@ def test_startup_caps_px4s_speeds_then_accepts_queries(harness):
     h.node.start()
 
     assert h.tools.events == ["apply_speed_caps"]
-    assert set(h.node.subscriptions) == {_QUERY_TOPIC}
+    assert set(h.node.subscriptions) == {_QUERY_TOPIC, _CANCEL_TOPIC}
 
 
 def test_a_failed_speed_cap_fails_startup_and_no_query_is_accepted(harness):
