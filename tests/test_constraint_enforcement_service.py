@@ -373,3 +373,29 @@ def test_the_site_check_comes_before_the_keep_out():
         _service().validate_landing(
             requested=(5.0, 0.0), position=(0.0, 0.0), objects=[_object("person", 0.0, 0.0)]
         )
+
+
+@pytest.mark.parametrize(
+    ("requested", "position", "message"),
+    [
+        (None, (-30.0, 10.0), "landing spot (-30.0, 10.0) is inside"),
+        ((-30.0, 10.0), (-30.2, 10.0), "landing spot (-30.0, 10.0) is inside"),
+        ((-19.8, 10.0), (-20.2, 10.0), "the drone at (-20.2, 10.0) is inside"),
+    ],
+    ids=["here", "requested-spot", "drone-short-of-the-spot"],
+)
+def test_a_landing_inside_a_no_fly_zone_is_refused(requested, position, message):
+    with pytest.raises(SafetyViolationError) as error:
+        _service(no_fly_zones=[_GARDEN]).validate_landing(
+            requested=requested, position=position, objects=[]
+        )
+
+    assert str(error.value) == (
+        f"No-fly zone violated: {message} 'private garden' (x -40 to -20 m, y 0 to 20 m)"
+    )
+
+
+def test_a_landing_outside_every_no_fly_zone_passes_the_zone_check():
+    _service(no_fly_zones=[_GARDEN]).validate_landing(
+        requested=None, position=(-19.9, 10.0), objects=[]
+    )

@@ -365,7 +365,8 @@ class UAVTools(RobotTools):
         Lands through PX4's AUTO.LAND, also with the height above ground unknown, and succeeds
         once PX4 reports on-ground. The touchdown wait scales with the height above ground,
         or with the altitude when it is unknown. Fails without landing if a given (x, y)
-        violates a Geofence or the landing check refuses. Holds the measured position and
+        violates a Geofence, the landing spot (the drone's position without (x, y)) or the
+        drone lies in a No-fly zone, or the landing check refuses. Holds the measured position and
         fails if PX4 doesn't switch to AUTO.LAND. Returns the move's result without landing if
         the move to (x, y) does not succeed (the minimum-clearance monitor watches it and
         aborts it on a breach).

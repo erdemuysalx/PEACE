@@ -1110,6 +1110,45 @@ def test_a_target_inside_a_no_fly_zone_is_refused_without_commanding_anything(se
     assert s.drone.arming_calls == []
 
 
+def test_a_plain_landing_inside_a_no_fly_zone_is_refused_without_commanding_anything(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-30.0, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=(
+            "Safety violation — No-fly zone violated: landing spot (-30.0, 10.0) is inside "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_a_plain_landing_outside_every_no_fly_zone_lands(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-19.0, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result.outcome == "succeeded", result.message
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
+def test_a_plain_landing_beyond_the_horizontal_limit_lands(seam):
+    # Only the No-fly zones bind a plain landing: a drone that drifted out must still come down.
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(150.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {})
+
+    assert result.outcome == "succeeded", result.message
+    assert s.drone.modes == ["AUTO.LAND"]
+
+
 def test_a_landing_spot_within_the_site_tolerance_inside_a_no_fly_zone_is_refused(seam):
     # The drone hovers 0.3 m east of the garden: close enough to land without a move first.
     s = seam(no_fly_zones=[_GARDEN])
@@ -1127,6 +1166,23 @@ def test_a_landing_spot_within_the_site_tolerance_inside_a_no_fly_zone_is_refuse
     assert s.drone.setpoints == []
     assert s.drone.modes == []
     assert s.drone.arming_calls == []
+
+
+def test_a_landing_spot_just_outside_a_no_fly_zone_is_refused_while_the_drone_hovers_inside(seam):
+    # The spot is 0.4 m from the drone, within the site tolerance, so no move comes first.
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-20.2, 10.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute("land", {"x": -19.8, "y": 10.0})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=(
+            "Safety violation — No-fly zone violated: the drone at (-20.2, 10.0) is inside "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.modes == []
 
 
 def test_a_waypoint_just_outside_a_no_fly_zone_is_flown(seam):
@@ -1211,14 +1267,68 @@ def test_a_detour_around_a_no_fly_zone_is_flown(seam):
     _assert_pose(s.measured()[:2], (-50.0, 10.0))
 
 
-def test_a_move_out_of_a_no_fly_zone_is_flown(seam):
+def test_a_takeoff_inside_a_no_fly_zone_is_flown(seam):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-30.0, 10.0, 0.0, 0.0, airborne=False)
+
+    result = s.tools.execute("takeoff", {"height": 5.0})
+
+    assert result.outcome == "succeeded", result.message
+    _assert_pose(s.measured()[:3], (-30.0, 10.0, 5.0))
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "yaw_deg", "end"),
+    [
+        ("waypoint", {"x": -10.0, "y": 10.0}, 0.0, (-10.0, 10.0)),
+        ("forward", {"dist": 20.0}, 0.0, (-10.0, 10.0)),
+        ("backward", {"dist": 20.0}, 180.0, (-10.0, 10.0)),
+        ("left", {"dist": 15.0}, 0.0, (-30.0, 25.0)),
+        ("right", {"dist": 15.0}, 0.0, (-30.0, -5.0)),
+        ("land", {"x": -10.0, "y": 10.0}, 0.0, (-10.0, 10.0)),
+    ],
+)
+def test_any_move_from_inside_a_no_fly_zone_to_a_point_outside_is_flown(
+    seam, tool, args, yaw_deg, end
+):
+    s = seam(no_fly_zones=[_GARDEN])
+    s.drone.spawn(-30.0, 10.0, 5.0, yaw_deg, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result.outcome == "succeeded", result.message
+    _assert_pose(s.measured()[:2], end)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "target"),
+    [
+        ("up", {"dist": 2.0}, "(-30.0, 10.0)"),
+        ("down", {"dist": 2.0}, "(-30.0, 10.0)"),
+        ("land", {"x": -30.0, "y": 10.0}, "(-30.0, 10.0)"),
+        ("land", {"x": -25.0, "y": 10.0}, "(-25.0, 10.0)"),
+        ("forward", {"dist": 5.0}, "(-25.0, 10.0)"),
+        ("waypoint", {"x": -25.0, "y": 15.0}, "(-25.0, 15.0)"),
+    ],
+)
+def test_a_move_that_stays_inside_a_no_fly_zone_is_refused_without_commanding_anything(
+    seam, tool, args, target
+):
     s = seam(no_fly_zones=[_GARDEN])
     s.drone.spawn(-30.0, 10.0, 5.0, 0.0, airborne=True)
 
-    result = s.tools.execute("waypoint", {"x": -10.0, "y": 10.0})
+    result = s.tools.execute(tool, args)
 
-    assert result.outcome == "succeeded", result.message
-    _assert_pose(s.measured()[:2], (-10.0, 10.0))
+    assert result == ToolResult(
+        outcome="failed",
+        message=(
+            f"Safety violation — No-fly zone violated: target {target} is inside "
+            "'private garden' (x -40 to -20 m, y 0 to 20 m)"
+        ),
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
 
 
 @pytest.mark.parametrize(

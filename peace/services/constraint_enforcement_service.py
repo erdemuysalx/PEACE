@@ -71,11 +71,10 @@ class ConstraintEnforcementService:
                 f"Position ({x:.1f}, {y:.1f}) exceeds "
                 f"±{self.horizontal_limit}m geofence limit"
             )
-        for zone in self.no_fly_zones:
-            if zone.contains(x, y):
-                raise SafetyViolationError(
-                    f"No-fly zone violated: target ({x:.1f}, {y:.1f}) is inside {zone.describe()}"
-                )
+        if zone := self._zone_containing(x, y):
+            raise SafetyViolationError(
+                f"No-fly zone violated: target ({x:.1f}, {y:.1f}) is inside {zone.describe()}"
+            )
         # A second pass, so a target inside any zone is reported before a path through another.
         for zone in self.no_fly_zones:
             if not zone.contains(*current) and zone.intersects(current, (x, y)):
@@ -83,6 +82,10 @@ class ConstraintEnforcementService:
                     f"No-fly zone violated: path from ({current[0]:.1f}, {current[1]:.1f}) "
                     f"to ({x:.1f}, {y:.1f}) crosses {zone.describe()}"
                 )
+
+    def _zone_containing(self, x: float, y: float) -> NoFlyZone | None:
+        """Return the first No-fly zone that contains (x, y), boundary included, or None."""
+        return next((zone for zone in self.no_fly_zones if zone.contains(x, y)), None)
 
     def require_height_above_ground(self, height_above_ground: float | None, action: str) -> None:
         """Refuse a descent while the height above ground is unknown.
@@ -203,7 +206,8 @@ class ConstraintEnforcementService:
 
         Raises:
             SafetyViolationError: The drone is more than LANDING_SITE_TOLERANCE from the
-                requested spot, or an object is closer than LANDING_KEEP_OUT to the landing spot.
+                requested spot, the landing spot or the drone is inside a No-fly zone, or an
+                object is closer than LANDING_KEEP_OUT to the landing spot.
         """
         if requested is not None:
             off = math.hypot(position[0] - requested[0], position[1] - requested[1])
@@ -214,6 +218,16 @@ class ConstraintEnforcementService:
                     f"at most {LANDING_SITE_TOLERANCE:g} m allowed"
                 )
         x, y = requested if requested is not None else position
+        if zone := self._zone_containing(x, y):
+            raise SafetyViolationError(
+                f"No-fly zone violated: landing spot ({x:.1f}, {y:.1f}) is inside {zone.describe()}"
+            )
+        # Within the site tolerance the drone lands where it hovers, which may be in a zone.
+        if zone := self._zone_containing(*position):
+            raise SafetyViolationError(
+                f"No-fly zone violated: the drone at ({position[0]:.1f}, {position[1]:.1f}) "
+                f"is inside {zone.describe()}"
+            )
         positioned = [o for o in objects if o.depth_valid]
         if not positioned:
             return
