@@ -116,6 +116,13 @@ def test_is_not_ready_when_the_models_probe_fails():
     assert model.available_models == []
 
 
+def test_reports_its_model_id_and_server_url_without_the_trailing_slash():
+    client = make_openai_client("http://localhost:8080/v1", "", 1.0)
+    model = _model(FakeOpenAI(base_url=str(client.base_url)))
+
+    assert (model.model, model.base_url) == ("qwen3:8b", "http://localhost:8080/v1")
+
+
 @pytest.mark.parametrize(("api_key", "sent"), [("sk-secret", "sk-secret"), ("", "EMPTY")])
 def test_client_sends_the_api_key_or_a_placeholder_for_a_keyless_server(api_key, sent):
     client = make_openai_client("http://localhost:8080/v1", api_key, 42.0)

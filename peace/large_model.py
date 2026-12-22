@@ -65,6 +65,16 @@ class LargeModel:
         return self._model in self._available_models
 
     @property
+    def model(self) -> str:
+        """The model id sent with every request."""
+        return self._model
+
+    @property
+    def base_url(self) -> str:
+        """The server URL, without the trailing slash the client adds."""
+        return str(self._client.base_url).rstrip("/")
+
+    @property
     def available_models(self) -> list[str]:
         """The model ids the server listed at construction."""
         return list(self._available_models)

@@ -12,7 +12,6 @@ import numpy as np
 import rclpy
 from cv_bridge import CvBridge
 from nav_msgs.msg import Odometry
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -170,38 +169,30 @@ class PerceptionNode(Node):
             depth=1,
         )
 
-        # ── Callback groups ──────────────────────────────────────────────────
-        reentrant_cb = ReentrantCallbackGroup()
-        mutex_cb = MutuallyExclusiveCallbackGroup()
-
         # ── Subscribers ───────────────────────────────────────────────────────
         self.create_subscription(
             CameraInfo,
             self.settings.topic_camera_info,
             self._camera_info_cb,
             reliable_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Image,
             self.settings.topic_camera_color_image,
             self._color_img_cb,
             image_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Image,
             self.settings.topic_camera_depth_image,
             self._depth_img_cb,
             image_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Odometry,
             self.settings.topic_odom,
             self._odom_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
@@ -212,7 +203,7 @@ class PerceptionNode(Node):
 
         # Periodic inference timer
         inference_period = 1.0 / self.settings.perception_inference_rate
-        self.create_timer(inference_period, self._submit_inference, callback_group=mutex_cb)
+        self.create_timer(inference_period, self._submit_inference)
 
         self.get_logger().info(
             f"Perception Node ready | detector={self.settings.detector} | "
@@ -230,9 +221,6 @@ class PerceptionNode(Node):
                 confidence_threshold=self.settings.detector_confidence_threshold,
                 device=self.settings.yolo_device,
             )
-            if not det.is_ready:
-                self.get_logger().error(f"YOLO init failed: {det.error_message}")
-            return det
         else:
             large_model = LargeModel(
                 make_openai_client(
@@ -244,13 +232,9 @@ class PerceptionNode(Node):
                 reasoning_effort=self.settings.vlm_reasoning_effort,
             )
             det = VlmDetector(large_model=large_model, system_prompt=get_vlm_detector_prompt())
-            if not det.is_ready:
-                available = ", ".join(large_model.available_models) or "none"
-                self.get_logger().error(
-                    f"VLM_MODEL '{self.settings.vlm_model}' not listed at VLM_BASE_URL "
-                    f"{self.settings.vlm_base_url}. Available: {available}"
-                )
-            return det
+        if not det.is_ready:
+            self.get_logger().error(det.error_message)
+        return det
 
     # ── Camera and odometry callbacks ─────────────────────────────────────────────────
 
@@ -447,9 +431,9 @@ class PerceptionNode(Node):
         cv2.imwrite(filename, img)
 
 
-def main(args=None) -> None:
+def main() -> None:
     """Initialise ROS2, spin the PerceptionNode, and shut down on exit."""
-    rclpy.init(args=args)
+    rclpy.init()
     node = PerceptionNode()
     try:
         rclpy.spin(node)

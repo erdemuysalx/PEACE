@@ -7,7 +7,6 @@ import time
 from mavros_msgs.msg import ExtendedState, State
 from nav_msgs.msg import Odometry
 from pydantic import ValidationError
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Range
@@ -89,49 +88,39 @@ class ObservationNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        reentrant_cb = ReentrantCallbackGroup()
 
         self.create_subscription(
             State,
             self.settings.topic_namespace + "/state",
             self._state_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             ExtendedState,
             self.settings.topic_namespace + "/extended_state",
             self._extended_state_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Range,
             self.settings.topic_namespace + "/rangefinder_down",
             self._rangefinder_down_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Odometry,
             self.settings.topic_odom,
             self._odom_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             String,
             self.settings.topic_scene,
             self._scene_cb,
             reliable_qos,
-            callback_group=reentrant_cb,
         )
         if self.memory is not None:
-            self.create_timer(
-                self.settings.memory_interval,
-                self._sample_robot_state,
-                callback_group=reentrant_cb,
-            )
+            self.create_timer(self.settings.memory_interval, self._sample_robot_state)
 
     # ── Telemetry and scene callbacks ─────────────────────────────────────────
 

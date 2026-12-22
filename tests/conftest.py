@@ -13,7 +13,6 @@ from peace.schemas import Object
 _ROS_MODULES = (
     "rclpy",
     "rclpy.node",
-    "rclpy.callback_groups",
     "rclpy.client",
     "rclpy.executors",
     "rclpy.qos",

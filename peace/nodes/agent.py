@@ -16,7 +16,6 @@ import threading
 import traceback
 
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -148,13 +147,10 @@ class AgentNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        self._reentrant_cb = ReentrantCallbackGroup()
         self._state_pub = self.create_publisher(
             String, self.settings.topic_execution_state, self._reliable_qos
         )
-        self.create_timer(
-            _POLL_PERIOD, self._poll_execution_state, callback_group=self._reentrant_cb
-        )
+        self.create_timer(_POLL_PERIOD, self._poll_execution_state)
 
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.llm_model} | "
@@ -177,14 +173,12 @@ class AgentNode(Node):
             self.settings.topic_query,
             self._query_cb,
             self._reliable_qos,
-            callback_group=self._reentrant_cb,
         )
         self.create_subscription(
             Empty,
             self.settings.topic_cancel,
             self._cancel_cb,
             self._reliable_qos,
-            callback_group=self._reentrant_cb,
         )
 
     def stop(self) -> None:
@@ -329,7 +323,7 @@ class AgentNode(Node):
         self._state_pub.publish(msg)
 
 
-def main(args: list[str] | None = None) -> None:
+def main() -> None:
     """Spin the Agent and Observation nodes, start the Agent node, and stop it on exit.
 
     Stopping aborts a running mission and restores PX4's speed caps; it runs when the start
@@ -339,7 +333,7 @@ def main(args: list[str] | None = None) -> None:
     logging.getLogger("peace").setLevel(logging.INFO)
     # Signals must reach Python as KeyboardInterrupt: rclpy's handlers invalidate the context
     # before stop() can publish the aborted Execution state and reach MAVROS.
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     signal.signal(signal.SIGTERM, _terminate_like_ctrl_c)
     settings = get_settings()
     memory = Memory(settings.memory_window) if settings.memory_enable else None

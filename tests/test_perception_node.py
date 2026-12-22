@@ -1,7 +1,9 @@
 """PerceptionNode delegates inference to PerceptionPipeline and publishes its result."""
 
 import math
+import sys
 from types import SimpleNamespace
+from typing import NoReturn
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -10,6 +12,7 @@ import pytest
 from peace.core.config import PeaceSettings
 from peace.exceptions import ReplyCutOffError
 from peace.schemas import Object, Scene
+from tests.fake_openai import FakeOpenAI
 from tests.synthetic_scene import (
     CAPTURE_TIME,
     DEPTH_M,
@@ -654,10 +657,13 @@ def test_vlm_detector_reaches_the_vlm_on_the_vlm_settings(
 def test_a_vlm_the_server_does_not_list_is_logged_with_the_available_ids(ros_stubs, monkeypatch):
     from peace.nodes import perception
 
-    large_model = MagicMock(name="LargeModel")
-    large_model.return_value.is_ready = False
-    large_model.return_value.available_models = ["gemma3:4b", "qwen3:8b"]
-    monkeypatch.setattr(perception, "LargeModel", large_model)
+    monkeypatch.setattr(
+        perception,
+        "make_openai_client",
+        lambda base_url, api_key, timeout: FakeOpenAI(
+            ids=["gemma3:4b", "qwen3:8b"], base_url=base_url + "/"
+        ),
+    )
     settings = PeaceSettings(
         _env_file=None, detector="vlm", vlm_base_url="http://llama:8080/v1", vlm_model="gemma3:4"
     )
@@ -665,10 +671,27 @@ def test_a_vlm_the_server_does_not_list_is_logged_with_the_available_ids(ros_stu
 
     node = perception.PerceptionNode()
 
-    node.get_logger().error.assert_any_call(
+    expected = (
         "VLM_MODEL 'gemma3:4' not listed at VLM_BASE_URL http://llama:8080/v1. "
         "Available: gemma3:4b, qwen3:8b"
     )
+    assert node._detector.error_message == expected
+    node.get_logger().error.assert_called_once_with(expected)
+
+
+def test_a_yolo_model_that_fails_to_load_is_logged_with_the_load_error(ros_stubs, monkeypatch):
+    from peace.nodes import perception
+
+    def missing_weights(model_path: str) -> NoReturn:
+        raise FileNotFoundError(f"{model_path} does not exist")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=missing_weights))
+    settings = PeaceSettings(_env_file=None, detector="yolo", yolo_model="missing.pt")
+    monkeypatch.setattr(perception, "get_settings", lambda: settings)
+
+    node = perception.PerceptionNode()
+
+    node.get_logger().error.assert_called_once_with("YOLO init failed: missing.pt does not exist")
 
 
 class _ExternalShutdown(Exception):

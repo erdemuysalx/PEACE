@@ -279,7 +279,7 @@ def _exit_on_sigterm(signum: int, frame: object) -> None:
     raise SystemExit(0)
 
 
-def main(args=None) -> None:
+def main() -> None:
     """Entry point for interactive and single-query CLI modes."""
     parser = argparse.ArgumentParser(description="PEACE CLI")
     parser.add_argument("--query", nargs="*", help="Query to send (omit for interactive mode)")

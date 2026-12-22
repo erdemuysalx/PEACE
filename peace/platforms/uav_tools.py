@@ -21,7 +21,6 @@ from geometry_msgs.msg import Point, PoseStamped, Quaternion
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.client import Client
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
@@ -33,7 +32,6 @@ from peace.schemas import RobotState, ToolOutcome, ToolResult
 from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
-_STREAM_RATE: float = 10.0               # Hz
 _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode switch)
 _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
@@ -120,32 +118,18 @@ class UAVTools(RobotTools):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        reentrant_cb = ReentrantCallbackGroup()
-
         # ── Publisher ──────────────────────────────────────────────────────────
         self._position_pub = node.create_publisher(
             PoseStamped, "/mavros/setpoint_position/local", best_effort_qos
         )
 
         # ── Service clients ────────────────────────────────────────────────────
-        self._set_mode_client = node.create_client(
-            SetMode, "/mavros/set_mode", callback_group=reentrant_cb
-        )
-        self._arming_client = node.create_client(
-            CommandBool, "/mavros/cmd/arming", callback_group=reentrant_cb
-        )
-        self._takeoff_client = node.create_client(
-            CommandTOL, "/mavros/cmd/takeoff", callback_group=reentrant_cb
-        )
-        self._land_client = node.create_client(
-            CommandTOL, "/mavros/cmd/land", callback_group=reentrant_cb
-        )
-        self._get_params_client = node.create_client(
-            GetParameters, "/mavros/param/get_parameters", callback_group=reentrant_cb
-        )
-        self._set_params_client = node.create_client(
-            SetParameters, "/mavros/param/set_parameters", callback_group=reentrant_cb
-        )
+        self._set_mode_client = node.create_client(SetMode, "/mavros/set_mode")
+        self._arming_client = node.create_client(CommandBool, "/mavros/cmd/arming")
+        self._takeoff_client = node.create_client(CommandTOL, "/mavros/cmd/takeoff")
+        self._land_client = node.create_client(CommandTOL, "/mavros/cmd/land")
+        self._get_params_client = node.create_client(GetParameters, "/mavros/param/get_parameters")
+        self._set_params_client = node.create_client(SetParameters, "/mavros/param/set_parameters")
 
         # PX4's speed parameters as read before apply_speed_caps wrote any; None until then.
         self._saved_speed_params: dict[str, float] | None = None
