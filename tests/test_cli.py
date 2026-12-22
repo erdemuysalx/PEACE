@@ -54,15 +54,22 @@ class _Harness:
             def __init__(self) -> None:
                 super().__init__()
                 harness.nodes.append(self)
-                cancel_publisher = self.publishers[get_settings().topic_cancel]
-                cancel_publisher.publish.side_effect = lambda _: harness.cancels.append(
-                    harness.clock.now - _SEND_TIME
-                )
+                settings = get_settings()
+                for topic in (settings.topic_query, settings.topic_cancel):
+                    self.publishers[topic].get_subscription_count.side_effect = lambda topic=topic: (
+                        int(harness._matched(topic))
+                    )
+                self.publishers[settings.topic_query].publish.side_effect = harness._send_query
+                self.publishers[settings.topic_cancel].publish.side_effect = harness._send_cancel
 
         monkeypatch.setattr(cli, "AgentCLI", _RecordedCLI)
         self.rclpy = ros_stubs["rclpy"]
-        # The CLI's start-up pause ends exactly at the send time.
+        # Starts 0.5 s before the send time, when the Agent node's readers match by default.
         self.clock = _FakeTime(_SEND_TIME - 0.5)
+        self.reader_matched_at: dict[str, float | None] = {}
+        self.match_readers(query=0.0, cancel=0.0)
+        # Seconds after the send at which the CLI published a query the Agent node received.
+        self.queries: list[float] = []
         self.output = io.StringIO()
         monkeypatch.setattr(cli, "time", self.clock)
         monkeypatch.setattr(cli, "_console", Console(file=self.output, width=200))
@@ -73,11 +80,40 @@ class _Harness:
         self.ctrl_c_at: list[float] = []
         # Seconds after the send at which the CLI published a cancel.
         self.cancels: list[float] = []
+        # Cancels published before the Agent node's reader matched.
+        self.lost_cancels = 0
         self.inputs: list[str | type[BaseException]] = []
         monkeypatch.setattr(cli._console, "input", self._input)
         self.context_up = True
         self.rclpy.shutdown = self._shutdown
         self.rclpy.try_shutdown = self._try_shutdown
+
+    def match_readers(self, query: float | None, cancel: float | None) -> None:
+        """Set when the Agent node's query and cancel readers match the CLI's writers.
+
+        Args:
+            query: Seconds after the send for the query reader; None never.
+            cancel: Seconds after the send for the cancel reader; None never.
+        """
+        # A message published before its reader matched is lost.
+        self.reader_matched_at = {
+            get_settings().topic_query: query,
+            get_settings().topic_cancel: cancel,
+        }
+
+    def _matched(self, topic: str) -> bool:
+        matched_at = self.reader_matched_at[topic]
+        return matched_at is not None and _SEND_TIME + matched_at <= self.clock.now
+
+    def _send_query(self, msg: _String) -> None:
+        if self._matched(get_settings().topic_query):
+            self.queries.append(self.clock.now - _SEND_TIME)
+
+    def _send_cancel(self, msg: _String) -> None:
+        if self._matched(get_settings().topic_cancel):
+            self.cancels.append(self.clock.now - _SEND_TIME)
+        else:
+            self.lost_cancels += 1
 
     def _spin_once(self, node, timeout_sec: float) -> None:
         if self.on_spin is not None:
@@ -88,7 +124,7 @@ class _Harness:
         self.clock.now += timeout_sec
         assert self.clock.now < _SEND_TIME + 100_000, "the CLI never stopped waiting"
         topic = get_settings().topic_execution_state
-        while self.script and _SEND_TIME + self.script[0][0] <= self.clock.now:
+        while self.queries and self.script and _SEND_TIME + self.script[0][0] <= self.clock.now:
             _, state = self.script.pop(0)
             node.subscriptions[topic](_String(state.model_dump_json()))
 
@@ -173,6 +209,75 @@ def test_no_matching_state_within_the_window_prints_not_accepted(harness: _Harne
         r"not accepted.*Agent node busy.*language model not ready.*Agent node not running", output
     )
     assert 10.0 <= harness.clock.now - _SEND_TIME < 15.0
+
+
+def test_a_query_is_sent_once_the_agent_node_is_discovered(harness: _Harness) -> None:
+    # Measured live: the CLI's writer matched the Agent node's reader up to 2.6 s after start.
+    query = "land"
+    harness.match_readers(query=1.9, cancel=1.9)
+    harness.script = [(2.5, _state(query, "succeeded", "Landed", _SEND_TIME + 2.0))]
+
+    output = harness.run("--query", query)
+
+    assert "Landed" in output
+    assert "not accepted" not in output
+    assert [round(t, 1) for t in harness.queries] == [1.9]
+
+
+def test_a_query_typed_at_the_first_prompt_is_sent_once_the_agent_node_is_discovered(
+    harness: _Harness,
+) -> None:
+    harness.match_readers(query=2.0, cancel=2.0)
+    harness.script = [(2.5, _state("hover", "succeeded", "Hovered", _SEND_TIME + 2.1))]
+    harness.inputs = ["hover", "exit"]
+
+    output = harness.run()
+
+    assert "Hovered" in output
+    assert "not accepted" not in output
+    assert [round(t, 1) for t in harness.queries] == [2.0]
+
+
+def test_ctrl_c_before_the_agent_node_can_receive_a_cancel_sends_it_once_it_can(
+    harness: _Harness,
+) -> None:
+    query = "survey the field"
+    harness.match_readers(query=0.0, cancel=2.0)
+    harness.script = [
+        (0.5, _state(query, "executing", "Executing", _SEND_TIME + 0.4)),
+        (5.0, _state(query, "aborted", "Mission aborted by the operator", _SEND_TIME + 0.4)),
+    ]
+    harness.ctrl_c_at = [1.0]
+
+    output = harness.run("--query", query)
+
+    assert [round(t, 1) for t in harness.queries] == [0.0]
+    assert [round(t, 1) for t in harness.cancels] == [2.0]
+    assert harness.lost_cancels == 0
+    assert "Mission aborted by the operator" in output
+
+
+def test_a_query_is_sent_whether_or_not_the_agent_node_reads_cancels(harness: _Harness) -> None:
+    harness.match_readers(query=0.0, cancel=None)
+    harness.script = [(0.5, _state("hover", "succeeded", "Hovered", _SEND_TIME + 0.4))]
+
+    output = harness.run("--query", "hover")
+
+    assert "Hovered" in output
+    assert [round(t, 1) for t in harness.queries] == [0.0]
+
+
+def test_no_agent_node_within_the_window_prints_not_accepted_and_sends_nothing(
+    harness: _Harness,
+) -> None:
+    harness.match_readers(query=None, cancel=None)
+    started = harness.clock.now
+
+    output = harness.run("--query", "hover")
+
+    assert re.search(r"not accepted.*Agent node not running", output)
+    assert harness.nodes[0].publishers[get_settings().topic_query].publish.call_count == 0
+    assert 10.0 <= harness.clock.now - started < 15.0
 
 
 def test_a_long_mission_is_followed_to_its_terminal_state(harness: _Harness) -> None:

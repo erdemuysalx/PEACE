@@ -29,7 +29,8 @@ from peace.schemas import (
 
 _ACCENT = "#ffb86c"
 
-# How long the Agent node gets to start the Mission before the query counts as not accepted.
+# How long the query writer gets to match the Agent node's reader, and then how long the
+# Agent node gets to start the Mission, before the query counts as not accepted.
 _ACCEPT_WINDOW = 10.0  # seconds
 
 _STATE_STYLE = {"succeeded": "green", "failed": "red", "aborted": "red"}
@@ -96,9 +97,6 @@ class AgentCLI(Node):
         self._sent_query: str | None = None
         self._sent_at = 0.0
 
-        # Brief pause so publishers register before first message
-        time.sleep(0.5)
-
     @property
     def _mission_done(self) -> bool:
         return self._state is not None and self._state.state in TERMINAL_MISSION_STATES
@@ -116,11 +114,24 @@ class AgentCLI(Node):
         self._state = state
 
     def send_query(self, query: str) -> bool:
-        """Publish a plain-text query to the Agent node and follow only the Mission it starts."""
+        """Publish a plain-text query to the Agent node and follow only the Mission it starts.
+
+        Blocks until the query writer has matched the Agent node's reader, for at most the
+        acceptance window.
+
+        Returns:
+            Whether the query was published; False for an empty query or no Agent node.
+        """
         # The Agent node strips the query before starting the Mission.
         query = query.strip()
         if not query:
             _console.print("[red]Query cannot be empty[/red]")
+            return False
+        if not self._wait_for_agent_node():
+            _console.print(
+                "[yellow]Query not accepted (Agent node not running: nothing subscribed to "
+                f"{self._query_pub.topic_name})[/yellow]"
+            )
             return False
         self._state = None
         self._sent_query = query
@@ -128,6 +139,22 @@ class AgentCLI(Node):
         msg = String()
         msg.data = query
         self._query_pub.publish(msg)
+        return True
+
+    def _wait_for_agent_node(self) -> bool:
+        """Wait until the query writer has matched the Agent node's reader.
+
+        A reliable, volatile writer drops a message published before it has matched a reader,
+        and matching can take seconds after the CLI starts.
+
+        Returns:
+            Whether the writer matched within the acceptance window.
+        """
+        deadline = time.time() + _ACCEPT_WINDOW
+        while self._query_pub.get_subscription_count() == 0:
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.01)
         return True
 
     def _render(self) -> Group:
@@ -155,7 +182,8 @@ class AgentCLI(Node):
         Returns early, printing that the query was not accepted, if the Mission hasn't
         started within the acceptance window. The first Ctrl+C cancels the Mission and keeps
         waiting for its terminal state; a cancel before the Mission has started is sent once
-        its first Execution state arrives, so it never reaches another client's Mission.
+        its first Execution state arrives, so it never reaches another client's Mission, and
+        a cancel is held until its writer has matched the Agent node's reader, so it isn't lost.
 
         Raises:
             KeyboardInterrupt: On a second Ctrl+C while waiting.
@@ -168,7 +196,12 @@ class AgentCLI(Node):
                 try:
                     if self._state is None and time.time() >= accept_deadline:
                         break
-                    if cancel_requested and not cancel_sent and self._state is not None:
+                    if (
+                        cancel_requested
+                        and not cancel_sent
+                        and self._state is not None
+                        and self._cancel_pub.get_subscription_count() > 0
+                    ):
                         self._cancel_pub.publish(Empty())
                         cancel_sent = True
                     live.update(self._render())
