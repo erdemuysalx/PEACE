@@ -206,19 +206,6 @@ peace-cli --query "takeoff to 10 meters and hold position"
 
 Sends one query and follows its Mission until it ends, however long it runs. If the Agent node doesn't start the Mission within about 10 s, the CLI reports the query as not accepted (Agent node busy, language model not ready, or Agent node not running).
 
-## Evaluation
-
-A reference batch runner lives at [`evaluation/run_dataset.py`](evaluation/run_dataset.py). It drives PEACE through a dataset of pre-defined prompts; the agent appends one line per mission to the Mission log (`missions.jsonl`). The default dataset is the public HuggingFace repo [erdemuysalx/uav-mission-prompts](https://huggingface.co/datasets/erdemuysalx/uav-mission-prompts).
-
-```bash
-uv pip install -e '.[eval]'   # adds the optional `datasets` dependency
-peace-perception --ros-args -p use_sim_time:=true
-peace-agent --ros-args -p use_sim_time:=true
-python -m evaluation.run_dataset --limit 5
-```
-
-This script is not the canonical way to use PEACE — it is a worked example of how to publish plain-text queries onto `/agent/query` programmatically.
-
 ## Citation
 
 If you use PEACE in your research, please cite our paper ([arXiv:2606.00104](https://arxiv.org/abs/2606.00104)):
