@@ -1,11 +1,13 @@
 """Command-line interface for PEACE."""
 
 import argparse
+import signal
 import sys
 import time
 
 import rclpy
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rich.console import Console, Group
 from rich.live import Live
 from rich.panel import Panel
@@ -26,6 +28,9 @@ from peace.schemas import (
 )
 
 _ACCENT = "#ffb86c"
+
+# How long the Agent node gets to start the Mission before the query counts as not accepted.
+_ACCEPT_WINDOW = 10.0  # seconds
 
 _STATE_STYLE = {"succeeded": "green", "failed": "red", "aborted": "red"}
 
@@ -73,7 +78,7 @@ def _print_welcome(model: str) -> None:
 
 
 class AgentCLI(Node):
-    """CLI client: publishes queries and follows the live Execution state."""
+    """CLI client: publishes queries and follows the Execution state of each one's Mission."""
 
     def __init__(self) -> None:
         """Create the query publisher and the Execution state subscriber."""
@@ -86,6 +91,8 @@ class AgentCLI(Node):
         self._query_pub = self.create_publisher(String, settings.topic_query, 10)
 
         self._state: ExecutionState | None = None
+        self._sent_query: str | None = None
+        self._sent_at = 0.0
 
         # Brief pause so publishers register before first message
         time.sleep(0.5)
@@ -95,18 +102,27 @@ class AgentCLI(Node):
         return self._state is not None and self._state.state in TERMINAL_MISSION_STATES
 
     def _execution_state_cb(self, msg: String) -> None:
-        """Keep the latest Execution state."""
+        """Keep the latest Execution state of the Mission the last query started."""
         try:
-            self._state = ExecutionState.model_validate_json(msg.data)
+            state = ExecutionState.model_validate_json(msg.data)
         except ValueError as e:
             self.get_logger().debug(f"Failed to parse the Execution state: {e}")
+            return
+        # Another client's Mission, or an earlier Mission with the same query.
+        if state.query != self._sent_query or state.started_at < self._sent_at:
+            return
+        self._state = state
 
     def send_query(self, query: str) -> bool:
-        """Publish a plain-text query to the agent and forget the last Execution state."""
-        if not query.strip():
+        """Publish a plain-text query to the Agent node and follow only the Mission it starts."""
+        # The Agent node strips the query before starting the Mission.
+        query = query.strip()
+        if not query:
             _console.print("[red]Query cannot be empty[/red]")
             return False
         self._state = None
+        self._sent_query = query
+        self._sent_at = time.time()
         msg = String()
         msg.data = query
         self._query_pub.publish(msg)
@@ -131,18 +147,25 @@ class AgentCLI(Node):
             items.append(line)
         return Group(*items)
 
-    def wait_for_completion(self, timeout: float = 300.0) -> None:
-        """Block until a terminal Execution state is received or timeout expires."""
-        deadline = time.time() + timeout
+    def wait_for_completion(self) -> None:
+        """Block until the sent query's Mission reaches a terminal state, however long it runs.
+
+        Returns early, printing that the query was not accepted, if the Mission hasn't
+        started within the acceptance window.
+        """
+        accept_deadline = self._sent_at + _ACCEPT_WINDOW
         with Live(self._render(), console=_console, refresh_per_second=10, transient=False) as live:
-            while not self._mission_done and time.time() < deadline:
+            while not self._mission_done:
+                if self._state is None and time.time() >= accept_deadline:
+                    break
                 live.update(self._render())
                 rclpy.spin_once(self, timeout_sec=0.1)
             live.update(self._render())
 
-        if not self._mission_done:
+        if self._state is None:
             _console.print(
-                "[yellow]No terminal Execution state received — returning to prompt[/yellow]"
+                "[yellow]Query not accepted (Agent node busy, language model not ready, "
+                "or Agent node not running)[/yellow]"
             )
             return
 
@@ -200,13 +223,15 @@ def _format_step_call(step: ToolCall) -> str:
     return f"{step.tool}({', '.join(f'{k}={v}' for k, v in step.args.items())})"
 
 
+def _exit_on_sigterm(signum: int, frame: object) -> None:
+    """Exit with status 0, unwinding through the cleanup in `main`."""
+    raise SystemExit(0)
+
+
 def main(args=None) -> None:
     """Entry point for interactive and single-query CLI modes."""
     parser = argparse.ArgumentParser(description="PEACE CLI")
     parser.add_argument("--query", nargs="*", help="Query to send (omit for interactive mode)")
-    parser.add_argument(
-        "--monitor", action="store_true", help="Keep running to monitor the Execution state"
-    )
 
     # Separate CLI args from ROS 2 args
     cli_args: list[str] = []
@@ -219,7 +244,9 @@ def main(args=None) -> None:
 
     parsed = parser.parse_args(cli_args)
 
-    rclpy.init(args=ros_args or None)
+    # rclpy's handlers would invalidate the context under a CLI still waiting at the prompt.
+    rclpy.init(args=ros_args or None, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
     cli = AgentCLI()
 
     try:
@@ -227,11 +254,7 @@ def main(args=None) -> None:
             query_text = " ".join(parsed.query)
             _console.print(f"\n[dim]{query_text}[/dim]")
             if cli.send_query(query_text):
-                if parsed.monitor:
-                    _console.print("[dim]Monitoring execution (Ctrl+C to exit)...[/dim]")
-                    rclpy.spin(cli)
-                else:
-                    cli.wait_for_completion()
+                cli.wait_for_completion()
         else:
             model = get_settings().llm_model
             _print_welcome(model)
@@ -248,9 +271,11 @@ def main(args=None) -> None:
                         _console.print()
                 except KeyboardInterrupt:
                     break
+    except KeyboardInterrupt:
+        pass
     finally:
         cli.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

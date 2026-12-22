@@ -194,10 +194,10 @@ Opens an interactive prompt. Type natural language mission queries:
 ### Single query
 
 ```bash
-peace-cli "takeoff to 10 meters and hold position"
+peace-cli --query "takeoff to 10 meters and hold position"
 ```
 
-Add `--monitor` to keep the terminal open and follow the live Execution state after the query is sent.
+Sends one query and follows its Mission until it ends, however long it runs. If the Agent node doesn't start the Mission within about 10 s, the CLI reports the query as not accepted (Agent node busy, language model not ready, or Agent node not running).
 
 ## Evaluation
 
