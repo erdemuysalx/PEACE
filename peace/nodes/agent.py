@@ -12,6 +12,7 @@ import concurrent.futures
 import logging
 import signal
 import threading
+import traceback
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -62,6 +63,8 @@ class AgentNode(Node):
     After the run it stops the robot safely, has the monitor stamp the model, the
     start and end robot states and the start Scene on the final Execution state and
     append it to the Mission log, and always publishes that terminal Execution state.
+    If the run or the safe stop raises, the Mission ends as failed with the exception as
+    its reason, is logged and published the same way, and the next query is accepted.
     """
 
     def __init__(self, observation: ObservationNode, memory: Memory | None = None) -> None:
@@ -229,11 +232,26 @@ class AgentNode(Node):
         robot_state: RobotState,
         scene: Scene,
     ) -> None:
-        """Run the agent, then stop safely, log the Mission and publish its terminal state."""
+        """Run the agent, then stop safely, log the Mission and publish its terminal state.
+
+        If the agent's run or the safe stop raises, the Mission ends as `failed` with the
+        exception as its reason, and is logged and published all the same.
+        """
+        previous = self.monitor.execution_state
+        previous_id = previous.mission_id if previous is not None else None
+        crashes: list[str] = []
         try:
-            self.agent.run(query)
+            try:
+                self.agent.run(query)
+            except Exception as e:
+                crashes.append(self._log_crash("Agent run", e))
+                self._end_crashed(query, previous_id, crashes)
+            try:
+                self.tools.stop_safely()
+            except Exception as e:
+                crashes.append(self._log_crash("Safe stop", e))
+                self._end_crashed(query, previous_id, crashes)
         finally:
-            self.tools.stop_safely()
             # The next mission queues behind this worker, so the snapshot below stays this one.
             with self._lock:
                 self._busy = False
@@ -245,6 +263,28 @@ class AgentNode(Node):
         )
         with self._publish_lock:
             self._publish(state)
+
+    def _log_crash(self, stage: str, error: Exception) -> str:
+        """Log the traceback of an exception that escaped `stage`; return its Mission reason."""
+        trace = "".join(traceback.format_exception(error))
+        self.get_logger().error(f"{stage} crashed:\n{trace}")
+        return f"{stage} crashed: {type(error).__name__}: {error}"
+
+    def _end_crashed(self, query: str, previous_id: str | None, crashes: list[str]) -> None:
+        """End this run's Mission as `failed` with every crash so far as its reason.
+
+        Args:
+            query: The run's query, for a Mission the run never started.
+            previous_id: Mission id the monitor held before the run, or None.
+            crashes: Reason lines of the crashes, in order.
+        """
+        # Held so the poll never publishes a Mission started here before it ends.
+        with self._publish_lock:
+            state = self.monitor.execution_state
+            if state is None or state.mission_id == previous_id:
+                # The run raised before starting its Mission; record one so the crash is logged.
+                self.monitor.start(query)
+            self.monitor.end("failed", "; ".join(crashes))
 
     # ── Execution state publishing ────────────────────────────────────────────
 

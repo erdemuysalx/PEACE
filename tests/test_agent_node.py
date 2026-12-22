@@ -91,7 +91,7 @@ class _FakeTools:
     """Tool set returning queued results (ToolResults or callables) and counting safety stops.
 
     `events` lists the safety stops and the PX4 speed-cap calls in order; `cap_error` makes
-    applying the caps raise it.
+    applying the caps raise it, and `stop_error` makes the safety stop raise it.
     """
 
     def __init__(self, node, observation, constraint_svc, settings) -> None:
@@ -102,6 +102,7 @@ class _FakeTools:
         self.stops = 0
         self.events: list[str] = []
         self.cap_error: Exception | None = None
+        self.stop_error: Exception | None = None
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
         self.calls.append((tool_name, arguments))
@@ -111,6 +112,8 @@ class _FakeTools:
     def stop_safely(self) -> None:
         self.stops += 1
         self.events.append("stop_safely")
+        if self.stop_error is not None:
+            raise self.stop_error
 
     def apply_speed_caps(self) -> None:
         self.events.append("apply_speed_caps")
@@ -1072,22 +1075,155 @@ def test_stop_mid_mission_restores_px4s_speed_caps_after_the_run_stops_safely(ha
     assert h.tools.events == ["apply_speed_caps", "stop_safely", "restore_speed_caps"]
 
 
-def test_a_crashing_run_is_logged_stops_safely_and_frees_the_node(harness):
-    h = harness()
+def _raise(error: Exception) -> Callable[..., None]:
+    def raiser(*_: object) -> None:
+        raise error
 
-    def crash(query: str) -> None:
-        raise ValueError("agent bug")
+    return raiser
 
-    h.node.agent.run = crash
-    h.query("land")
-    _wait_for(lambda: h.node.get_logger().error.called)
-    h.node.get_logger().error.assert_called_with("Mission run crashed: ValueError('agent bug')")
-    assert h.tools.stops == 1
 
-    del h.node.agent.run
+def _start_mission_then_raise(h: _Harness, error: Exception) -> Callable[[str], None]:
+    def run(query: str) -> None:
+        h.node.monitor.start(query)
+        raise error
+
+    return run
+
+
+def _terminal_states(h: _Harness) -> list[dict]:
+    return [s for s in h.execution_states() if s["state"] in TERMINAL_MISSION_STATES]
+
+
+def _assert_next_query_runs(h: _Harness) -> None:
     h.llm.responses = [_plan(("land", {}))]
     h.tools.results = [_succeeded("Landed")]
+    h.query("land again")
+    h.wait_until_terminal(len(_terminal_states(h)) + 1)
+
+    last = h.execution_states()[-1]
+    assert (last["query"], last["state"]) == ("land again", "succeeded")
+    assert (h.mission_log()[-1].query, h.mission_log()[-1].state) == ("land again", "succeeded")
+
+
+def test_a_run_crashing_mid_mission_ends_it_failed_published_and_logged(harness):
+    h = harness()
+    h.node.agent.run = _start_mission_then_raise(h, RuntimeError("agent bug"))
+
     h.query("land")
     h.wait_until_terminal()
 
-    assert h.execution_states()[-1]["state"] == "succeeded"
+    (state,) = _terminal_states(h)
+    assert (state["query"], state["state"], state["message"]) == (
+        "land",
+        "failed",
+        "Agent run crashed: RuntimeError: agent bug",
+    )
+    (logged,) = h.mission_log()
+    assert (logged.mission_id, logged.state, logged.message) == (
+        state["mission_id"],
+        "failed",
+        "Agent run crashed: RuntimeError: agent bug",
+    )
+    assert h.tools.stops == 1
+
+    del h.node.agent.run
+    _assert_next_query_runs(h)
+
+
+def test_a_run_crashing_before_its_mission_starts_ends_a_failed_mission_for_the_query(harness):
+    h = harness()
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_succeeded("Landed")]
+    h.query("first")
+    h.wait_until_terminal()
+    h.node.agent.run = _raise(ValueError("agent bug"))
+
+    h.query("land")
+    h.wait_until_terminal(2)
+
+    first, crashed = _terminal_states(h)
+    assert (crashed["query"], crashed["state"], crashed["message"]) == (
+        "land",
+        "failed",
+        "Agent run crashed: ValueError: agent bug",
+    )
+    assert crashed["mission_id"] != first["mission_id"]
+    assert [(s.query, s.state) for s in h.mission_log()] == [
+        ("first", "succeeded"),
+        ("land", "failed"),
+    ]
+    assert h.tools.stops == 2
+
+    del h.node.agent.run
+    _assert_next_query_runs(h)
+
+
+def test_a_safe_stop_crashing_after_a_succeeded_run_ends_the_mission_failed(harness):
+    h = harness()
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_succeeded("Landed")]
+    h.tools.stop_error = RobotError("MAVROS service timed out")
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    (state,) = _terminal_states(h)
+    assert (state["query"], state["state"], state["message"]) == (
+        "land",
+        "failed",
+        "Safe stop crashed: RobotError: MAVROS service timed out",
+    )
+    (logged,) = h.mission_log()
+    assert (logged.mission_id, logged.state, logged.message) == (
+        state["mission_id"],
+        "failed",
+        "Safe stop crashed: RobotError: MAVROS service timed out",
+    )
+    assert [r.tool for r in logged.tool_records] == ["land"]
+
+    h.tools.stop_error = None
+    _assert_next_query_runs(h)
+
+
+def test_a_crashing_run_and_safe_stop_end_the_mission_failed_with_both_reasons(harness):
+    h = harness()
+    h.node.agent.run = _start_mission_then_raise(h, RuntimeError("agent bug"))
+    h.tools.stop_error = RobotError("MAVROS service timed out")
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    (state,) = _terminal_states(h)
+    assert (state["state"], state["message"]) == (
+        "failed",
+        (
+            "Agent run crashed: RuntimeError: agent bug; "
+            "Safe stop crashed: RobotError: MAVROS service timed out"
+        ),
+    )
+    (logged,) = h.mission_log()
+    assert (logged.state, logged.message) == (state["state"], state["message"])
+
+    del h.node.agent.run
+    h.tools.stop_error = None
+    _assert_next_query_runs(h)
+
+
+def test_a_run_crashing_before_its_mission_starts_publishes_only_the_failed_state(harness):
+    h = harness()
+    h.node.agent.run = _raise(ValueError("agent bug"))
+    start = h.node.monitor.start
+
+    def start_then_poll(query: str) -> None:
+        start(query)
+        # A poll that lands between the crash Mission's start and end.
+        poll = threading.Thread(target=h.poll_execution_state)
+        poll.start()
+        poll.join(0.2)
+
+    h.node.monitor.start = start_then_poll
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    assert [s["state"] for s in h.execution_states()] == ["failed"]
