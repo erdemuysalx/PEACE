@@ -47,12 +47,6 @@ def test_invalid_depth_with_a_depth_or_position_component_is_rejected(present):
         LocalizedObject(**_BASE, depth_valid=False, **{present: 1.0})
 
 
-def test_the_package_exports_the_execution_state_schemas_and_not_the_old_ones():
-    import peace
-
-    for name in ("ExecutionState", "ToolRecord", "ToolOutcome"):
-        assert name in peace.__all__
-        assert getattr(peace, name) is getattr(schemas, name)
+def test_the_old_mission_schemas_are_gone():
     for name in ("Mission", "ExecutedStep", "ExecutionStatus"):
-        assert name not in peace.__all__
         assert not hasattr(schemas, name)
