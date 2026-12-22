@@ -136,18 +136,19 @@ def test_no_placeholder_is_left_unreplaced(zones, max_speed):
     assert re.findall(r"\{[a-z_]+\}", prompt) == []
 
 
-def test_the_schema_and_the_example_have_the_plan_keys_with_abort_in_one_order():
+def test_the_schema_and_the_example_have_the_plan_keys_with_the_verdict_in_one_order():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
     schema, example = re.findall(r"```json\n(.*?)```", prompt, re.DOTALL)
     for block in (schema, example):
         assert re.findall(r'^  "(\w+)":', block, re.MULTILINE) == [
             "reasoning",
-            "abort",
+            "verdict",
             "steps",
             "safety_checks",
         ]
-    assert '"abort": false,' in example
+    assert '"verdict": "execute | failed | aborted",' in schema
+    assert '"verdict": "execute",' in example
 
 
 def test_the_intro_says_the_planner_is_asked_again_only_after_a_failure():
@@ -159,7 +160,7 @@ def test_the_intro_says_the_planner_is_asked_again_only_after_a_failure():
         "consulting you. If a step fails or your answer is not a valid plan, you are asked "
         "again with the calls that succeeded, the failure, the calls that remain and the "
         "current world context; answer with a revised plan that continues from where "
-        "execution stopped, or with an abort."
+        "execution stopped, or with a verdict that ends the mission."
     )
 
 
@@ -171,13 +172,26 @@ def test_the_planner_lands_only_when_the_user_asks():
     )
 
 
-def test_a_clarification_question_is_an_abort():
+def test_a_clarification_question_is_a_failed_verdict():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
     assert (
         "4. If multiple objects of the same type exist and the user has not specified which "
-        'one, ask for clarification by setting abort to true and reasoning to start with "Question:".'
+        'one, ask for clarification by setting verdict to "failed" and reasoning to start with '
+        '"Question:".'
     ) in _section(prompt, "MISSION RULES")
+
+
+def test_the_rules_say_when_to_give_each_verdict():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert _section(prompt, "MISSION RULES").endswith(
+        '5. Set verdict to "failed" when the mission cannot be done (e.g. the target is not '
+        'there, or the query asks for something the drone cannot do), or to "aborted" when it '
+        "must not go on (e.g. it would break a safety limit, the only route crosses a No-fly zone, "
+        "or the query asks to enter one); reasoning then states why, and no step is executed. "
+        'Otherwise set verdict to "execute" and give at least one step.'
+    )
 
 
 def test_coordinate_frame_is_measured_from_the_origin_and_launch_is_the_origin():

@@ -191,8 +191,11 @@ class ToolCall(BaseModel):
     reasoning: str = ""
 
 
+PlanVerdict = Literal["execute", "failed", "aborted"]
+
+
 class MissionPlan(BaseModel):
-    """One planning call's answer: a plan to execute, an abort, or a failed plan with its error."""
+    """One planning call's answer: steps and a verdict, or a failed plan with its error."""
 
     timestamp: float = Field(
         default_factory=time.time, description="Plan creation timestamp (seconds)"
@@ -201,12 +204,14 @@ class MissionPlan(BaseModel):
         default_factory=lambda: str(uuid.uuid4()), description="Unique plan identifier"
     )
     steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
-    reasoning: str = Field(..., description="Step-by-step thinking that led to this plan")
+    reasoning: str = Field(
+        ..., description="Step-by-step thinking that led to this plan, or why the Mission ends"
+    )
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
-    abort: bool = Field(
-        default=False,
-        description="True when the language model ended the Mission; reasoning says why and "
-        "the steps are not executed",
+    verdict: PlanVerdict = Field(
+        default="execute",
+        description="execute to run the steps; failed or aborted when the language model "
+        "ended the Mission in that state, with reasoning saying why and no step executed",
     )
     error: str | None = Field(
         default=None,

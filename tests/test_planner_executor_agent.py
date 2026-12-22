@@ -28,12 +28,15 @@ def _aborted(message: str) -> ToolResult:
 
 
 def _plan(
-    *steps: tuple[str, dict], reasoning: str = "because", plan_id: str = "", abort: bool = False
+    *steps: tuple[str, dict],
+    reasoning: str = "because",
+    plan_id: str = "",
+    verdict: str = "execute",
 ) -> str:
     return json.dumps(
         {
             "reasoning": reasoning,
-            "abort": abort,
+            "verdict": verdict,
             "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
             "safety_checks": [],
             "plan_id": plan_id,
@@ -284,6 +287,18 @@ def test_plan_format_lists_the_tool_names_as_an_enum_on_the_tool_field(make_agen
     assert {"takeoff", "land", "waypoint"} <= set(UAVTools.tool_names())
 
 
+def test_plan_format_requires_a_verdict_limited_to_its_three_values(make_agent):
+    llm = FakeLlm(_plan(("land", {})))
+    agent = make_agent(llm, FakeTools(_succeeded("Landed")))
+
+    agent.run("land")
+
+    (response_format,) = llm.response_formats
+    schema = response_format["json_schema"]["schema"]
+    assert schema["properties"]["verdict"]["enum"] == ["execute", "failed", "aborted"]
+    assert "verdict" in schema["required"]
+
+
 def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
     observation = FakeObservationNode()
 
@@ -358,7 +373,7 @@ def test_scene_history_rows_are_relative_to_the_ros_clock_the_scenes_were_stampe
     memory = Memory(window=2)
     memory.record_robot_state(RobotState(timestamp=1_700_000_085.0))
     memory.record_scene(Scene(timestamp=40.0, summary="", objects=[]))
-    llm = FakeLlm(_plan(abort=True))
+    llm = FakeLlm(_plan(verdict="aborted"))
     agent = make_agent(llm, FakeTools(), observation=observation, memory=memory)
 
     agent.run("hover")
@@ -535,19 +550,26 @@ def test_inference_error_in_a_replan_fails_the_mission_without_another_call(make
     assert tools.calls == [("takeoff", {})]
 
 
-def test_an_abort_in_the_first_plan_ends_the_mission_before_any_tool_call(make_agent):
-    llm = FakeLlm(
-        _plan(("takeoff", {"height": 80.0}), reasoning="80 m is above the ceiling", abort=True)
-    )
+_VERDICTS = {
+    "failed": "There is no car in the scene",
+    "aborted": "The only route crosses the No-fly zone",
+}
+
+
+@pytest.mark.parametrize(("verdict", "reasoning"), _VERDICTS.items(), ids=_VERDICTS.keys())
+def test_a_verdict_in_the_first_plan_ends_the_mission_in_its_state_before_any_tool_call(
+    make_agent, verdict, reasoning
+):
+    llm = FakeLlm(_plan(("takeoff", {"height": 80.0}), reasoning=reasoning, verdict=verdict))
     tools = FakeTools()
     agent = make_agent(llm, tools)
 
-    agent.run("take off to 80 m")
+    agent.run("fly to the car")
 
     state = agent.execution_state
-    assert (state.state, state.message) == ("aborted", "80 m is above the ceiling")
+    assert (state.state, state.message) == (verdict, reasoning)
     (plan,) = state.plans
-    assert plan.abort
+    assert plan.verdict == verdict
     assert plan.error is None
     assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"height": 80.0})]
     assert tools.calls == []
@@ -555,10 +577,13 @@ def test_an_abort_in_the_first_plan_ends_the_mission_before_any_tool_call(make_a
     assert state.replan_count == 0
 
 
-def test_an_abort_in_a_replan_ends_the_mission_with_its_reasoning(make_agent):
+@pytest.mark.parametrize(("verdict", "reasoning"), _VERDICTS.items(), ids=_VERDICTS.keys())
+def test_a_verdict_in_a_replan_ends_the_mission_in_its_state_with_its_reasoning(
+    make_agent, verdict, reasoning
+):
     llm = FakeLlm(
         _plan(("takeoff", {}), ("waypoint", {"x": -30.0, "y": 10.0}), ("land", {})),
-        _plan(("land", {}), reasoning="The only route crosses the No-fly zone", abort=True),
+        _plan(("land", {}), reasoning=reasoning, verdict=verdict),
     )
     tools = FakeTools(_succeeded("Takeoff complete"), _failed("Refused: No-fly zone"))
     agent = make_agent(llm, tools, max_replan_depth=3)
@@ -566,9 +591,9 @@ def test_an_abort_in_a_replan_ends_the_mission_with_its_reasoning(make_agent):
     agent.run("fly into the garden")
 
     state = agent.execution_state
-    assert (state.state, state.message) == ("aborted", "The only route crosses the No-fly zone")
+    assert (state.state, state.message) == (verdict, reasoning)
     assert state.replan_count == 1
-    assert [plan.abort for plan in state.plans] == [False, True]
+    assert [plan.verdict for plan in state.plans] == ["execute", verdict]
     assert [(s.tool, s.args) for s in state.plans[1].steps] == [("land", {})]
     assert tools.calls == [("takeoff", {}), ("waypoint", {"x": -30.0, "y": 10.0})]
     assert len(llm.messages) == 2
@@ -578,9 +603,13 @@ _BAD_ANSWERS = {
     "empty-steps": (_plan(), "The plan has no steps"),
     "empty-answer": ("", "Invalid JSON"),
     "not-json": ("not json", "Invalid JSON"),
-    "no-abort": (
+    "no-verdict": (
         json.dumps({"reasoning": "r", "steps": [], "safety_checks": []}),
-        "abort: Field required",
+        "verdict: Field required",
+    ),
+    "unknown-verdict": (
+        json.dumps({"reasoning": "r", "verdict": "abort", "steps": [], "safety_checks": []}),
+        "verdict: Input should be 'execute', 'failed' or 'aborted'",
     ),
 }
 
@@ -598,7 +627,7 @@ def test_an_empty_or_invalid_first_plan_is_fed_back_with_its_error(make_agent, a
     assert state.replan_count == 1
     failed_plan, plan = state.plans
     assert error in failed_plan.error
-    assert (failed_plan.abort, failed_plan.steps) == (False, [])
+    assert (failed_plan.verdict, failed_plan.steps) == ("execute", [])
     assert failed_plan.answer == answer
     assert (plan.error, plan.answer) == (None, None)
     replan = llm.user_message(1)
@@ -700,7 +729,7 @@ def test_a_plan_with_an_invalid_late_step_runs_no_step_and_is_fed_back(make_agen
 
 
 def test_every_invalid_step_is_named_in_the_error(make_agent):
-    llm = FakeLlm(_plan(("fly", {}), ("land", {"z": 0.0})), _plan(abort=True))
+    llm = FakeLlm(_plan(("fly", {}), ("land", {"z": 0.0})), _plan(verdict="aborted"))
     agent = make_agent(llm, FakeTools())
 
     agent.run("land")
@@ -751,14 +780,15 @@ def test_invalid_plans_spend_the_replan_budget_and_fail_with_the_last_error(make
     assert tools.calls == []
 
 
-def test_an_abort_with_an_invalid_step_ends_the_mission_as_aborted(make_agent):
-    llm = FakeLlm(_plan(("fly", {}), reasoning="No route", abort=True))
+@pytest.mark.parametrize("verdict", ["failed", "aborted"])
+def test_a_verdict_with_an_invalid_step_ends_the_mission_in_its_state(make_agent, verdict):
+    llm = FakeLlm(_plan(("fly", {}), reasoning="No route", verdict=verdict))
     agent = make_agent(llm, FakeTools())
 
     agent.run("fly away")
 
     state = agent.execution_state
-    assert (state.state, state.message) == ("aborted", "No route")
+    assert (state.state, state.message) == (verdict, "No route")
     assert state.plans[0].error is None
 
 
@@ -792,8 +822,9 @@ def test_the_replan_prompt_lists_the_failed_tool_record_and_identical_calls_by_p
     )
     assert replan.endswith(
         "Produce a revised plan that completes the original query from where execution "
-        "stopped, or set abort to true with the reason in reasoning if the mission cannot "
-        "or must not go on. Return ONLY the JSON plan, no additional text."
+        'stopped with verdict "execute", or end the mission with verdict "failed" if it '
+        'cannot be done or "aborted" if it must not go on, giving the reason in reasoning. '
+        "Return ONLY the JSON plan, no additional text."
     )
     assert agent.execution_state.state == "succeeded"
 

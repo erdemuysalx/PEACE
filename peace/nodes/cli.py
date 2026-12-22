@@ -149,8 +149,10 @@ class AgentCLI(Node):
         state = self._state
         assert state is not None
         plans = state.plans
-        # An abort's message is the last plan's reasoning, already shown above.
-        if not (plans and plans[-1].abort and plans[-1].reasoning == state.message):
+        # An ending verdict's message is the last plan's reasoning, already shown above.
+        if plans and plans[-1].verdict != "execute" and plans[-1].reasoning == state.message:
+            _console.print(Text(f"  Mission {state.state}", style=_STATE_STYLE[state.state]))
+        else:
             _console.print(Text(f"  {state.message}", style=_STATE_STYLE[state.state]))
 
 
@@ -170,7 +172,7 @@ def _render_plan(
     """
     items: list = []
     if plan.reasoning:
-        style = "red" if plan.abort else "dim italic"
+        style = "dim italic" if plan.verdict == "execute" else "red"
         items.append(Text(f"  {plan.reasoning}", style=style))
     if plan.error is not None:
         items.append(Text(f"  ✖ Invalid plan: {plan.error}", style="red"))

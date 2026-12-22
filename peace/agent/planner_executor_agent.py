@@ -11,17 +11,21 @@ from peace.large_model import LargeModel
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import RobotTools
-from peace.schemas import MissionPlan, MissionState, ToolCall, ToolRecord
+from peace.schemas import MissionPlan, MissionState, PlanVerdict, ToolCall, ToolRecord
 from peace.services.execution_state_monitor import ExecutionStateMonitor
 
 logger = logging.getLogger(__name__)
 
 _OPERATOR_ABORT = "Mission aborted by the operator"
 _LINK_LOST = "Mission aborted: link lost to the flight controller"
-_EMPTY_PLAN = "The plan has no steps; give at least one step, or set abort to true with the reason"
+_EMPTY_PLAN = (
+    'The plan has no steps; give at least one step, or set verdict to "failed" or "aborted" '
+    "with the reason"
+)
 _REPLAN_INSTRUCTION = (
-    "Produce a revised plan that completes the original query from where execution stopped, "
-    "or set abort to true with the reason in reasoning if the mission cannot or must not go on. "
+    "Produce a revised plan that completes the original query from where execution stopped "
+    'with verdict "execute", or end the mission with verdict "failed" if it cannot be done or '
+    '"aborted" if it must not go on, giving the reason in reasoning. '
     "Return ONLY the JSON plan, no additional text."
 )
 
@@ -38,9 +42,13 @@ class _PlanResponse(BaseModel):
     """The language model's structured-output plan: only the fields it writes, in prompt order."""
 
     reasoning: str = Field(
-        ..., description="Step-by-step thinking that led to this plan, or why the mission aborts"
+        ..., description="Step-by-step thinking that led to this plan, or why the mission ends"
     )
-    abort: bool = Field(..., description="True to end the mission without executing any step")
+    verdict: PlanVerdict = Field(
+        ...,
+        description="execute to run the steps; failed (cannot be done) or aborted (must not go "
+        "on) to end the mission without executing any step",
+    )
     steps: list[ToolCall] = Field(..., description="Ordered tool calls to execute")
     safety_checks: list[str] = Field(..., description="Safety constraints to enforce")
 
@@ -67,14 +75,15 @@ class PlannerExecutorAgent(Agent):
     A step's Tool outcome decides what happens next, whatever its message says: an
     `aborted` step ends the Mission as aborted without asking the language model. A
     `failed` step, or a failed plan, goes back to the language model with its reason, up
-    to `max_replan_depth` replans; the model
-    answers with a revised plan or an abort, which ends the Mission as aborted. A Link
-    loss before the first planning call or a replan call ends the Mission as aborted
-    without asking the language model, since no plan could be flown. A failed plan is
-    an empty or invalid planning answer, or a plan with a step whose tool is unknown or
-    whose arguments don't bind to it; every step is checked before the first runs. Plans
-    and Tool records accumulate in the Execution state, and every plan gets a fresh
-    plan id while the Mission keeps its mission id.
+    to `max_replan_depth` replans, after which the Mission ends as failed. The first plan
+    and every replan carry a verdict: `execute` runs the steps, while `failed` (cannot be
+    done) or `aborted` (must not go on) ends the Mission in that state with the plan's
+    reasoning as its message. A Link loss before the first planning call or a replan call
+    ends the Mission as aborted without asking the language model, since no plan could be
+    flown. A failed plan is an empty or invalid planning answer, or a plan with a step
+    whose tool is unknown or whose arguments don't bind to it; every step is checked
+    before the first runs. Plans and Tool records accumulate in the Execution state, and
+    every plan gets a fresh plan id while the Mission keeps its mission id.
     """
 
     def __init__(
@@ -129,8 +138,8 @@ class PlannerExecutorAgent(Agent):
         failed_call = ""
         replan_count = 0
         while True:
-            if plan.abort:
-                return "aborted", plan.reasoning
+            if plan.verdict != "execute":
+                return plan.verdict, plan.reasoning
             if plan.error is not None:
                 reason = plan.error
                 # Keeps the tool failure the failed plan was meant to answer in the prompt.
@@ -239,17 +248,17 @@ class PlannerExecutorAgent(Agent):
                 answer=raw,
             )
         else:
-            error = None if response.abort else self._check_steps(response.steps)
+            error = self._check_steps(response.steps) if response.verdict == "execute" else None
             plan = MissionPlan(
                 steps=response.steps,
                 reasoning=response.reasoning,
                 safety_checks=response.safety_checks,
-                abort=response.abort,
+                verdict=response.verdict,
                 error=error,
                 answer=None if error is None else raw,
             )
         logger.info(
-            f"[PLAN] abort={plan.abort}, {len(plan.steps)} step(s), error={plan.error}: "
+            f"[PLAN] verdict={plan.verdict}, {len(plan.steps)} step(s), error={plan.error}: "
             f"{plan.reasoning}"
         )
         self._monitor.add_plan(plan)

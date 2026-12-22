@@ -157,11 +157,11 @@ def _aborted(message: str) -> ToolResult:
     return ToolResult(outcome="aborted", message=message)
 
 
-def _plan(*steps: tuple[str, dict], reasoning: str = "because", abort: bool = False) -> str:
+def _plan(*steps: tuple[str, dict], reasoning: str = "because", verdict: str = "execute") -> str:
     return json.dumps(
         {
             "reasoning": reasoning,
-            "abort": abort,
+            "verdict": verdict,
             "steps": [{"tool": t, "args": a, "reasoning": f"why {t}"} for t, a in steps],
             "safety_checks": [],
         }
@@ -572,7 +572,7 @@ def _fly(harness: _Harness) -> None:
 def _context_after_flight(harness: _Harness) -> str:
     """Fly, send a query, return the LLM's context."""
     _fly(harness)
-    harness.llm.responses = [_plan(abort=True)]
+    harness.llm.responses = [_plan(verdict="aborted")]
 
     harness.query("Fly to the car")
     harness.wait_until_terminal()
@@ -584,7 +584,7 @@ def _context_after_flight(harness: _Harness) -> str:
 
 def test_system_prompt_states_the_configured_limits(harness):
     h = harness(action_max_altitude=30.0, action_min_clearance=1.5, action_horizontal_limit=100.0)
-    h.llm.responses = [_plan(abort=True)]
+    h.llm.responses = [_plan(verdict="aborted")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -605,7 +605,7 @@ def test_system_prompt_lists_the_configured_no_fly_zones_after_the_horizontal_ge
             {"name": "military area", "x": [40, 60], "y": [-40, -20]},
         ]
     )
-    h.llm.responses = [_plan(abort=True)]
+    h.llm.responses = [_plan(verdict="aborted")]
 
     h.query("land")
     h.wait_until_terminal()
@@ -639,7 +639,7 @@ def test_without_no_fly_zones_the_tools_constraint_service_allows_the_garden(har
 
 def test_the_speed_limit_reaches_the_system_prompt_and_the_tools_constraint_service(harness):
     h = harness(action_max_speed=2.5)
-    h.llm.responses = [_plan(abort=True)]
+    h.llm.responses = [_plan(verdict="aborted")]
 
     h.query("land")
     h.wait_until_terminal()
