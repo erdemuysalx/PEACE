@@ -16,7 +16,6 @@ import threading
 import traceback
 
 import rclpy
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -148,13 +147,10 @@ class AgentNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
-        self._reentrant_cb = ReentrantCallbackGroup()
         self._state_pub = self.create_publisher(
             String, self.settings.topic_execution_state, self._reliable_qos
         )
-        self.create_timer(
-            _POLL_PERIOD, self._poll_execution_state, callback_group=self._reentrant_cb
-        )
+        self.create_timer(_POLL_PERIOD, self._poll_execution_state)
 
         self.get_logger().info(
             f"Agent Node ready | model={self.settings.llm_model} | "
@@ -177,14 +173,12 @@ class AgentNode(Node):
             self.settings.topic_query,
             self._query_cb,
             self._reliable_qos,
-            callback_group=self._reentrant_cb,
         )
         self.create_subscription(
             Empty,
             self.settings.topic_cancel,
             self._cancel_cb,
             self._reliable_qos,
-            callback_group=self._reentrant_cb,
         )
 
     def stop(self) -> None:

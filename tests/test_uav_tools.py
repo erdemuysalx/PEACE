@@ -193,7 +193,7 @@ class _SimDrone:
         assert topic == "/mavros/setpoint_position/local"
         return SimpleNamespace(publish=self._setpoint)
 
-    def create_client(self, srv_type, name: str, callback_group=None) -> _Client:
+    def create_client(self, srv_type, name: str) -> _Client:
         handlers = {
             "/mavros/set_mode": self._set_mode,
             "/mavros/cmd/arming": self._arming,

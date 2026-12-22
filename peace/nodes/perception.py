@@ -12,7 +12,6 @@ import numpy as np
 import rclpy
 from cv_bridge import CvBridge
 from nav_msgs.msg import Odometry
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -170,38 +169,30 @@ class PerceptionNode(Node):
             depth=1,
         )
 
-        # ── Callback groups ──────────────────────────────────────────────────
-        reentrant_cb = ReentrantCallbackGroup()
-        mutex_cb = MutuallyExclusiveCallbackGroup()
-
         # ── Subscribers ───────────────────────────────────────────────────────
         self.create_subscription(
             CameraInfo,
             self.settings.topic_camera_info,
             self._camera_info_cb,
             reliable_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Image,
             self.settings.topic_camera_color_image,
             self._color_img_cb,
             image_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Image,
             self.settings.topic_camera_depth_image,
             self._depth_img_cb,
             image_qos,
-            callback_group=reentrant_cb,
         )
         self.create_subscription(
             Odometry,
             self.settings.topic_odom,
             self._odom_cb,
             best_effort_qos,
-            callback_group=reentrant_cb,
         )
 
         # ── Publishers ────────────────────────────────────────────────────────
@@ -212,7 +203,7 @@ class PerceptionNode(Node):
 
         # Periodic inference timer
         inference_period = 1.0 / self.settings.perception_inference_rate
-        self.create_timer(inference_period, self._submit_inference, callback_group=mutex_cb)
+        self.create_timer(inference_period, self._submit_inference)
 
         self.get_logger().info(
             f"Perception Node ready | detector={self.settings.detector} | "
