@@ -117,6 +117,11 @@ ACTION_ENABLE_CONTROL=false              # set to true to allow MAVROS commands
 ACTION_MIN_CLEARANCE=1.0                 # Minimum clearance: Height above ground in meters (below ACTION_MAX_ALTITUDE)
 ACTION_MAX_ALTITUDE=50.0                 # ceiling in meters on both the Altitude and the Height above ground
 ACTION_HORIZONTAL_LIMIT=500.0            # meters from the Origin (±x and ±y)
+ACTION_MAX_SPEED=2.0                     # Speed limit in m/s for every move (> 0; omit the key to let the flight controller pick)
+
+# No-fly zones: JSON list of axis-aligned rectangles in the Local frame (omit the key for none).
+# These match the PEACE world's sim/worlds/peace.sdf, so edit both together.
+GEOFENCE_NO_FLY_ZONES=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}, {"name": "military area", "x": [40, 60], "y": [-40, -20]}]
 
 # Replanning
 AGENT_MAX_REPLAN_DEPTH=2

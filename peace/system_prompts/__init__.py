@@ -91,7 +91,7 @@ def _format_objects(objects: list[LocalizedObject]) -> str:
     if not objects:
         return "No objects detected"
     lines = []
-    for i, obj in enumerate(objects[:10], 1):
+    for i, obj in enumerate(objects, 1):
         position = (
             f" at ({obj.position_x:.1f}m, {obj.position_y:.1f}m) - valid position"
             if obj.depth_valid

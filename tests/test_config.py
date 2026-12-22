@@ -382,7 +382,9 @@ _README = Path(__file__).resolve().parents[1] / "README.md"
 def _readme_env_example() -> list[str]:
     """Return the lines of the README's `.env` example block."""
     text = _README.read_text(encoding="utf-8")
-    block = re.search(r"Edit `peace/\.env`:\n\n```bash\n(.*?)\n```", text, re.DOTALL)
+    block = re.search(
+        r"Edit `\.env` at the repository root:\n\n```bash\n(.*?)\n```", text, re.DOTALL
+    )
     assert block, "README has no .env example block"
     return block.group(1).splitlines()
 
@@ -398,7 +400,18 @@ def test_readme_env_example_uses_only_settings_keys():
     assert [k for k in keys if k.lower() not in PeaceSettings.model_fields] == []
 
 
-def test_readme_env_example_values_pass_validation(tmp_path):
+def _readme_env_settings(tmp_path) -> PeaceSettings:
+    """Load the README's `.env` example (its uncommented keys) into the settings."""
     lines = [line for line in _readme_env_example() if re.match(r"^[A-Z][A-Z0-9_]*=", line)]
+    return _settings_from(tmp_path, lines)
 
-    _settings_from(tmp_path, lines)
+
+def test_readme_env_example_values_pass_validation(tmp_path):
+    _readme_env_settings(tmp_path)
+
+
+def test_readme_env_example_sets_the_speed_limit_and_no_fly_zones(tmp_path):
+    settings = _readme_env_settings(tmp_path)
+
+    assert settings.action_max_speed is not None
+    assert settings.geofence_no_fly_zones

@@ -27,7 +27,7 @@ if [ ! -f "$WORK_DIR/pyproject.toml" ]; then
     log_error "pyproject.toml not found!"
     log_error "Please run this script from the PEACE directory"
     echo ""
-    log_info "Expected location: /root/peace or wherever the package is located"
+    log_info "Expected location: /root/PEACE or wherever the package is located"
     exit 1
 fi
 

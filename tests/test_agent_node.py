@@ -739,6 +739,19 @@ def test_context_lists_only_the_first_scene_max_objects_objects(harness):
     assert "2. car" not in plan["content"]
 
 
+def test_context_lists_all_scene_max_objects_objects(harness):
+    h = harness(scene_max_objects=12)
+    h.scene(capture_time=95.0, delivered_at=96.0, objects=[_object("car", 3.0, 4.0)] * 12)
+    h.llm.responses = [_plan(("land", {}))]
+    h.tools.results = [_succeeded("Landed")]
+
+    h.query("land")
+    h.wait_until_terminal()
+
+    ((_, plan),) = h.llm.messages
+    assert "12. car at (3.0m, 4.0m) - valid position, confidence=90%" in plan["content"]
+
+
 def test_relative_times_round_to_whole_seconds():
     old = RobotState(timestamp=10.0)
 
