@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from peace.exceptions import InferenceError
+from peace.exceptions import InferenceError, ReplyCutOffError
 from peace.memory import Memory
 from peace.schemas import RobotState, Scene, ToolResult
 
@@ -686,6 +686,42 @@ def test_failed_plans_spend_the_replan_budget_and_fail_with_the_last_error(make_
     assert state.message == state.plans[-1].error
     assert "Invalid JSON" in state.message
     assert tools.calls == []
+
+
+_CUT_OFF = "The answer was cut off at the token limit (500 tokens); write a shorter plan"
+
+
+def test_a_cut_off_answer_is_a_failed_plan_that_uses_one_replan(make_agent):
+    partial = '{"reasoning": "first take off, then'
+    llm = FakeLlm(ReplyCutOffError(500, partial), _plan(("land", {})))
+    tools = FakeTools(_succeeded("Landed"))
+    agent = make_agent(llm, tools)
+
+    agent.run("land")
+
+    state = agent.execution_state
+    assert state.state == "succeeded"
+    assert state.replan_count == 1
+    failed_plan, plan = state.plans
+    assert (failed_plan.error, failed_plan.answer) == (_CUT_OFF, partial)
+    assert (failed_plan.verdict, failed_plan.steps) == ("execute", [])
+    assert plan.error is None
+    assert f"Failed plan: {_CUT_OFF}\n\n" in llm.user_message(1)
+    assert tools.calls == [("land", {})]
+
+
+def test_a_cut_off_answer_with_no_replan_left_fails_the_mission_with_the_cut_off_message(
+    make_agent,
+):
+    llm = FakeLlm(ReplyCutOffError(500, ""))
+    agent = make_agent(llm, FakeTools(), max_replan_depth=0)
+
+    agent.run("land")
+
+    state = agent.execution_state
+    assert (state.state, state.message) == ("failed", _CUT_OFF)
+    assert state.replan_count == 0
+    assert len(llm.messages) == 1
 
 
 _INVALID_STEPS = {

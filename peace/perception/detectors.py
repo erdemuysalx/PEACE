@@ -242,6 +242,7 @@ class VlmDetector:
             vocabulary are dropped with a warning. Empty if the model is not ready.
 
         Raises:
+            ReplyCutOffError: If the reply was cut off at the VLM's token limit.
             InferenceError: If the call fails or the response is not valid JSON matching the
                 response schema.
         """

@@ -2,7 +2,7 @@
 
 from openai import OpenAI
 
-from peace.exceptions import InferenceError
+from peace.exceptions import InferenceError, ReplyCutOffError
 
 # The SDK refuses an empty key; keyless local servers ignore whatever is sent.
 _PLACEHOLDER_API_KEY = "EMPTY"
@@ -78,10 +78,11 @@ class LargeModel:
                 when None.
 
         Returns:
-            The reply text; empty when the reply has no content (e.g. the token cap was spent
-            on reasoning).
+            The reply text; empty when the reply has no content.
 
         Raises:
+            ReplyCutOffError: If the reply was cut off at the token limit (`finish_reason` is
+                `length`), e.g. because the token cap was spent on reasoning.
             InferenceError: If the call fails or the reply has no choice.
         """
         kwargs: dict = {
@@ -95,7 +96,10 @@ class LargeModel:
         if self._reasoning_effort is not None:
             kwargs["reasoning_effort"] = self._reasoning_effort
         try:
-            content = self._client.chat.completions.create(**kwargs).choices[0].message.content
+            choice = self._client.chat.completions.create(**kwargs).choices[0]
         except Exception as e:
             raise InferenceError(f"Chat completion failed: {e}") from e
-        return content or ""
+        content = choice.message.content or ""
+        if choice.finish_reason == "length":
+            raise ReplyCutOffError(self._max_tokens, content)
+        return content

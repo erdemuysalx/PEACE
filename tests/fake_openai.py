@@ -10,9 +10,11 @@ class FakeOpenAI:
         self,
         ids: list[str] | Exception | None = None,
         content: str | Exception | None = "hello",
+        finish_reason: str = "stop",
     ) -> None:
         self.ids = ["qwen3:8b"] if ids is None else ids
         self.content = content
+        self.finish_reason = finish_reason
         self.requests: list[dict] = []
         self.models = SimpleNamespace(list=self._list)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -27,5 +29,10 @@ class FakeOpenAI:
         if isinstance(self.content, Exception):
             raise self.content
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=self.content))]
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=self.content),
+                    finish_reason=self.finish_reason,
+                )
+            ]
         )

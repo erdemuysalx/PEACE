@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from peace.core.config import PeaceSettings
+from peace.exceptions import ReplyCutOffError
 from peace.schemas import Object, Scene
 from tests.synthetic_scene import (
     CAPTURE_TIME,
@@ -87,6 +88,20 @@ def test_detector_failure_publishes_nothing(ros_stubs, monkeypatch, fake_detecto
 
     node.publishers["/agent/perception/scene"].publish.assert_not_called()
     node.publishers["/agent/perception/annotated_img"].publish.assert_not_called()
+
+
+def test_a_cut_off_detector_reply_publishes_nothing_and_logs_the_cut_off(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(monkeypatch, fake_detector([], error=ReplyCutOffError(800, "")))
+    color, depth = frames()
+
+    node._run_inference(color, depth, POSE, CAPTURE_TIME)
+
+    node.publishers["/agent/perception/scene"].publish.assert_not_called()
+    node.get_logger().error.assert_called_once_with(
+        "Inference error: ReplyCutOffError: The answer was cut off at the token limit (800 tokens)"
+    )
 
 
 class _DeferredWorkerPool:

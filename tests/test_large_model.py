@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from peace.exceptions import InferenceError
+from peace.exceptions import InferenceError, ReplyCutOffError
 from peace.large_model import LargeModel, make_openai_client
 from tests.fake_openai import FakeOpenAI
 
@@ -80,6 +80,18 @@ def test_a_reply_without_content_returns_an_empty_answer():
     client = FakeOpenAI(content=None)
 
     assert _model(client).chat(_MESSAGES) == ""
+
+
+@pytest.mark.parametrize("content", ['{"steps": [{"tool": "up"', None], ids=["partial", "empty"])
+def test_a_reply_cut_off_at_the_token_limit_raises_a_distinct_error(content):
+    client = FakeOpenAI(content=content, finish_reason="length")
+
+    with pytest.raises(ReplyCutOffError) as error:
+        _model(client).chat(_MESSAGES)
+
+    assert str(error.value) == "The answer was cut off at the token limit (500 tokens)"
+    assert error.value.answer == (content or "")
+    assert isinstance(error.value, InferenceError)
 
 
 def test_is_ready_when_the_server_lists_the_exact_model_id():

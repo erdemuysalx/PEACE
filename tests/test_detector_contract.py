@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from peace.exceptions import InferenceError
+from peace.exceptions import InferenceError, ReplyCutOffError
 from peace.large_model import LargeModel
 from peace.perception.depth_projection import CameraIntrinsics, DepthProjectionService
 from peace.perception.detectors import Detector, VlmDetector, YoloDetector
@@ -344,6 +344,20 @@ def test_vlm_failed_call_raises_inference_error():
 
     with pytest.raises(InferenceError, match="Chat completion failed: connection refused"):
         detector.detect(frames()[0])
+
+
+@pytest.mark.parametrize("content", ['{"objects": [{"label": "car", "bbox": [1, 2', None])
+def test_vlm_reply_cut_off_at_the_token_limit_raises_the_cut_off_error_instead_of_a_scene(
+    content,
+):
+    client = fake_openai(content)
+    client.finish_reason = "length"
+    detector = make_vlm(client)
+
+    with pytest.raises(
+        ReplyCutOffError, match=r"^The answer was cut off at the token limit \(800 tokens\)$"
+    ):
+        _describe(detector, *frames())
 
 
 @pytest.mark.parametrize(

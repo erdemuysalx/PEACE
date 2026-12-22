@@ -7,6 +7,7 @@ import threading
 from pydantic import BaseModel, Field, ValidationError
 
 from peace.agent.agent import Agent
+from peace.exceptions import ReplyCutOffError
 from peace.large_model import LargeModel
 from peace.memory import Memory
 from peace.nodes.observation import ObservationNode
@@ -80,10 +81,11 @@ class PlannerExecutorAgent(Agent):
     done) or `aborted` (must not go on) ends the Mission in that state with the plan's
     reasoning as its message. A Link loss before the first planning call or a replan call
     ends the Mission as aborted without asking the language model, since no plan could be
-    flown. A failed plan is an empty or invalid planning answer, or a plan with a step
-    whose tool is unknown or whose arguments don't bind to it; every step is checked
-    before the first runs. Plans and Tool records accumulate in the Execution state, and
-    every plan gets a fresh plan id while the Mission keeps its mission id.
+    flown. A failed plan is an empty or invalid planning answer, one cut off at the token
+    limit, or a plan with a step whose tool is unknown or whose arguments don't bind to it;
+    every step is checked before the first runs. Plans and Tool records accumulate in the
+    Execution state, and every plan gets a fresh plan id while the Mission keeps its
+    mission id.
     """
 
     def __init__(
@@ -208,12 +210,12 @@ class PlannerExecutorAgent(Agent):
     def _request_plan(self, user_message: str) -> MissionPlan:
         """Ask the language model for a plan and record its answer with a fresh plan id.
 
-        An empty or invalid answer, or a plan with a step the tools reject (see
+        An empty, invalid or cut-off answer, or a plan with a step the tools reject (see
         `RobotTools.check_call`), is recorded as a failed plan, with its error and raw answer.
 
         Raises:
             _Cancelled: Once `cancel` was called; an abandoned call ends in the background.
-            InferenceError: If the language model call fails.
+            InferenceError: If the language model call fails other than by a cut-off reply.
         """
         self._raise_if_cancelled()
         messages = [
@@ -234,35 +236,38 @@ class PlannerExecutorAgent(Agent):
         while True:
             try:
                 raw = answer.result(timeout=0.1)
-                break
             except concurrent.futures.TimeoutError:
                 self._raise_if_cancelled()
-        try:
-            response = _PlanResponse.model_validate_json(raw)
-        except ValidationError as e:
-            plan = MissionPlan(
-                steps=[],
-                reasoning="",
-                safety_checks=[],
-                error=f"The answer is not a valid plan: {_describe_validation_error(e)}",
-                answer=raw,
-            )
-        else:
-            error = self._check_steps(response.steps) if response.verdict == "execute" else None
-            plan = MissionPlan(
-                steps=response.steps,
-                reasoning=response.reasoning,
-                safety_checks=response.safety_checks,
-                verdict=response.verdict,
-                error=error,
-                answer=None if error is None else raw,
-            )
+                continue
+            except ReplyCutOffError as e:
+                plan = _failed_plan(f"{e}; write a shorter plan", e.answer)
+            else:
+                plan = self._parse_plan(raw)
+            break
         logger.info(
             f"[PLAN] verdict={plan.verdict}, {len(plan.steps)} step(s), error={plan.error}: "
             f"{plan.reasoning}"
         )
         self._monitor.add_plan(plan)
         return plan
+
+    def _parse_plan(self, raw: str) -> MissionPlan:
+        """Parse and check the language model's answer, as a failed plan when it is invalid."""
+        try:
+            response = _PlanResponse.model_validate_json(raw)
+        except ValidationError as e:
+            return _failed_plan(
+                f"The answer is not a valid plan: {_describe_validation_error(e)}", raw
+            )
+        error = self._check_steps(response.steps) if response.verdict == "execute" else None
+        return MissionPlan(
+            steps=response.steps,
+            reasoning=response.reasoning,
+            safety_checks=response.safety_checks,
+            verdict=response.verdict,
+            error=error,
+            answer=None if error is None else raw,
+        )
 
     def _check_steps(self, steps: list[ToolCall]) -> str | None:
         """Return why a plan's steps can't be executed, or None if every step can."""
@@ -284,6 +289,11 @@ class PlannerExecutorAgent(Agent):
         """Raise _LinkLost while the tools report a Link loss."""
         if self._tools.link_lost():
             raise _LinkLost
+
+
+def _failed_plan(error: str, answer: str) -> MissionPlan:
+    """Return a failed plan with no steps, its error and the raw answer."""
+    return MissionPlan(steps=[], reasoning="", safety_checks=[], error=error, answer=answer)
 
 
 def _format_call(call: ToolCall | ToolRecord) -> str:
