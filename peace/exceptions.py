@@ -36,8 +36,3 @@ class ToolInterrupted(PeaceError):
 
 class LinkLost(PeaceError):
     """Raised inside a running tool once the link to the flight controller is lost."""
-
-
-class ConfigurationError(PeaceError):
-    """Raised when configuration is invalid or missing required values."""
-

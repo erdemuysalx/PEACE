@@ -329,7 +329,7 @@ class AgentNode(Node):
         self._state_pub.publish(msg)
 
 
-def main(args: list[str] | None = None) -> None:
+def main() -> None:
     """Spin the Agent and Observation nodes, start the Agent node, and stop it on exit.
 
     Stopping aborts a running mission and restores PX4's speed caps; it runs when the start
@@ -339,7 +339,7 @@ def main(args: list[str] | None = None) -> None:
     logging.getLogger("peace").setLevel(logging.INFO)
     # Signals must reach Python as KeyboardInterrupt: rclpy's handlers invalidate the context
     # before stop() can publish the aborted Execution state and reach MAVROS.
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     signal.signal(signal.SIGTERM, _terminate_like_ctrl_c)
     settings = get_settings()
     memory = Memory(settings.memory_window) if settings.memory_enable else None

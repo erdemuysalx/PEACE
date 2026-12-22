@@ -440,9 +440,9 @@ class PerceptionNode(Node):
         cv2.imwrite(filename, img)
 
 
-def main(args=None) -> None:
+def main() -> None:
     """Initialise ROS2, spin the PerceptionNode, and shut down on exit."""
-    rclpy.init(args=args)
+    rclpy.init()
     node = PerceptionNode()
     try:
         rclpy.spin(node)

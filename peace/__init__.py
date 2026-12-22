@@ -31,7 +31,6 @@ __all__ = [
     "SafetyViolationError",
     "InferenceError",
     "RobotError",
-    "ConfigurationError",
 ]
 
 
@@ -67,8 +66,7 @@ def __getattr__(name: str):
         from peace.core.config import PeaceSettings
         return PeaceSettings
 
-    if name in {"PeaceError", "SafetyViolationError", "InferenceError",
-                "RobotError", "ConfigurationError"}:
+    if name in {"PeaceError", "SafetyViolationError", "InferenceError", "RobotError"}:
         import peace.exceptions as _e
         return getattr(_e, name)
 

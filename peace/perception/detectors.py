@@ -93,7 +93,7 @@ class YoloDetector:
 
     def __init__(
         self,
-        model_path: str = "models/yolov8n.pt",
+        model_path: str,
         confidence_threshold: float = 0.5,
         device: str = "cpu",
     ) -> None:

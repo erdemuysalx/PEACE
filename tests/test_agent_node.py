@@ -487,7 +487,7 @@ def test_main_installs_no_rclpy_signal_handlers(ros_stubs, monkeypatch):
 
     agent_node.main()
 
-    ros_stubs["rclpy"].init.assert_called_once_with(args=None, signal_handler_options=options.NO)
+    ros_stubs["rclpy"].init.assert_called_once_with(signal_handler_options=options.NO)
 
 
 def _main_with_spinning_executor(ros_stubs, monkeypatch, stop: Callable[[], None]) -> list[str]:

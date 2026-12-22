@@ -33,7 +33,6 @@ from peace.schemas import RobotState, ToolOutcome, ToolResult
 from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
-_STREAM_RATE: float = 10.0               # Hz
 _OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode switch)
 _ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
 _LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
