@@ -1,6 +1,7 @@
 """Seam 1: the Agent contract, driven through PlannerExecutorAgent with fakes."""
 
 import json
+import math
 import re
 import threading
 
@@ -738,6 +739,20 @@ _INVALID_STEPS = {
         (
             "step 3 takeoff({'height': 5.0, 'speed': 1.0}): Bad arguments for 'takeoff': "
             "got an unexpected keyword argument 'speed'"
+        ),
+    ),
+    "non-positive-dist": (
+        ("forward", {"dist": -1.0}),
+        (
+            "step 3 forward({'dist': -1.0}): Bad arguments for 'forward': "
+            "'dist' must be above 0, got -1.0"
+        ),
+    ),
+    "non-finite-number": (
+        ("waypoint", {"x": math.nan, "y": 1.0}),
+        (
+            "step 3 waypoint({'x': nan, 'y': 1.0}): Bad arguments for 'waypoint': "
+            "'x' must be a finite number, got nan"
         ),
     ),
 }

@@ -1349,6 +1349,122 @@ def test_dispatch_errors_are_failed_results(seam, tool, args, message):
     assert result.message.startswith(message)
 
 
+_BAD_NUMBERS = {
+    "forward-zero-dist": ("forward", {"dist": 0.0}, "'dist' must be above 0, got 0.0"),
+    "backward-negative-dist": ("backward", {"dist": -1.0}, "'dist' must be above 0, got -1.0"),
+    "left-negative-dist": ("left", {"dist": -1}, "'dist' must be above 0, got -1"),
+    "right-negative-dist": ("right", {"dist": -0.5}, "'dist' must be above 0, got -0.5"),
+    "up-negative-dist": ("up", {"dist": -2.0}, "'dist' must be above 0, got -2.0"),
+    "down-zero-dist": ("down", {"dist": 0}, "'dist' must be above 0, got 0"),
+    "waypoint-zero-tolerance": (
+        "waypoint",
+        {"x": 1.0, "y": 1.0, "tolerance": 0.0},
+        "'tolerance' must be above 0, got 0.0",
+    ),
+    "navigate-negative-tolerance": (
+        "navigate_to_object",
+        {"label": "car", "tolerance": -0.5},
+        "'tolerance' must be above 0, got -0.5",
+    ),
+    "navigate-zero-stop-distance": (
+        "navigate_to_object",
+        {"label": "car", "stop_distance": 0.0},
+        "'stop_distance' must be above 0, got 0.0",
+    ),
+    "navigate-negative-stop-distance": (
+        "navigate_to_object",
+        {"label": "car", "stop_distance": -2.0},
+        "'stop_distance' must be above 0, got -2.0",
+    ),
+    "forward-nan-dist": ("forward", {"dist": math.nan}, "'dist' must be a finite number, got nan"),
+    "up-inf-dist": ("up", {"dist": math.inf}, "'dist' must be a finite number, got inf"),
+    "forward-nan-speed": (
+        "forward",
+        {"dist": 1.0, "speed": math.nan},
+        "'speed' must be a finite number, got nan",
+    ),
+    "waypoint-nan-x": (
+        "waypoint",
+        {"x": math.nan, "y": 1.0},
+        "'x' must be a finite number, got nan",
+    ),
+    "waypoint-inf-yaw": (
+        "waypoint",
+        {"x": 1.0, "y": 1.0, "yaw": math.inf},
+        "'yaw' must be a finite number, got inf",
+    ),
+    "navigate-negative-inf-z": (
+        "navigate_to_object",
+        {"label": "car", "z": -math.inf},
+        "'z' must be a finite number, got -inf",
+    ),
+    "rotate-nan-degrees": (
+        "rotate",
+        {"degrees": math.nan},
+        "'degrees' must be a finite number, got nan",
+    ),
+    "takeoff-inf-height": (
+        "takeoff",
+        {"height": math.inf},
+        "'height' must be a finite number, got inf",
+    ),
+    "land-nan-y": ("land", {"x": 1.0, "y": math.nan}, "'y' must be a finite number, got nan"),
+    "forward-int-beyond-float-dist": (
+        "forward",
+        {"dist": 10**400},
+        f"'dist' must be a finite number, got {10**400}",
+    ),
+    "backward-negative-int-beyond-float-dist": (
+        "backward",
+        {"dist": -(10**400)},
+        f"'dist' must be a finite number, got {-(10**400)}",
+    ),
+}
+
+
+@pytest.mark.parametrize(("tool", "args", "reason"), _BAD_NUMBERS.values(), ids=_BAD_NUMBERS.keys())
+def test_bad_numeric_arguments_fail_naming_the_tool_and_argument_without_commanding_anything(
+    seam, tool, args, reason
+):
+    s = seam()
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+
+    result = s.tools.execute(tool, args)
+
+    assert result == ToolResult(outcome="failed", message=f"Bad arguments for '{tool}': {reason}")
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+def test_every_bad_numeric_argument_of_a_call_is_named(seam):
+    s = seam()
+
+    error = s.tools.check_call(
+        "navigate_to_object", {"label": "car", "stop_distance": -1.0, "z": math.nan}
+    )
+
+    assert error == (
+        "Bad arguments for 'navigate_to_object': 'stop_distance' must be above 0, got -1.0; "
+        "'z' must be a finite number, got nan"
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("forward", {"dist": 0.01, "speed": 1}),
+        ("down", {"dist": 1}),
+        ("waypoint", {"x": -3.0, "y": 0, "z": 2.0, "yaw": -90.0, "tolerance": 0.01}),
+        ("navigate_to_object", {"label": "car", "stop_distance": 0.1, "tolerance": 1, "z": None}),
+        ("rotate", {"degrees": -45.0}),
+        ("land", {"x": -1.0, "y": 0.0}),
+    ],
+)
+def test_valid_numeric_arguments_pass_the_check(seam, tool, args):
+    assert seam().tools.check_call(tool, args) is None
+
+
 def test_a_scan_that_finds_nothing_fails_and_holds_at_the_measured_position_and_heading(seam):
     s = seam()
     s.tools.SCAN_SETTLE_TIME = 0.0
@@ -2179,7 +2295,25 @@ def test_the_speed_clamp_note_follows_the_altitude_clamp_note(seam):
     )
 
 
-@pytest.mark.parametrize("speed", [0.0, -1.0, math.nan])
+@pytest.mark.parametrize("speed", [math.nan, math.inf])
+@pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
+def test_a_non_finite_speed_fails_naming_it_without_commanding_anything(
+    seam, tool, args, end, speed
+):
+    s = _speed_seam(seam, max_speed=10.0)
+
+    result = s.tools.execute(tool, {**args, "speed": speed})
+
+    assert result == ToolResult(
+        outcome="failed",
+        message=f"Bad arguments for '{tool}': 'speed' must be a finite number, got {speed}",
+    )
+    assert s.drone.setpoints == []
+    assert s.drone.modes == []
+    assert s.drone.arming_calls == []
+
+
+@pytest.mark.parametrize("speed", [0.0, -1.0])
 @pytest.mark.parametrize("max_speed", [None, 10.0], ids=["no-speed-limit", "speed-limit"])
 @pytest.mark.parametrize(("tool", "args", "end"), _SPEED_MOVES, ids=_SPEED_MOVE_IDS)
 def test_a_speed_of_zero_or_less_fails_without_commanding_anything(

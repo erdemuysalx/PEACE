@@ -31,6 +31,10 @@ _ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint du
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
 _CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clock
 
+# Below or at 0 these turn a move around (dist), fly past its object (stop_distance) or
+# never arrive (tolerance).
+_POSITIVE_ARGUMENTS: frozenset[str] = frozenset({"dist", "stop_distance", "tolerance"})
+
 # Dry-run mode commands nothing; it reports success so a mission runs end to end.
 CONTROL_DISABLED = ToolResult(
     outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
@@ -59,6 +63,21 @@ def _vocabulary_error(label: str) -> ToolResult | None:
     if label in LABEL_VOCABULARY:
         return None
     return ToolResult(outcome="failed", message=f"'{label}' is not in the label vocabulary")
+
+
+def _number_reason(name: str, value: object) -> str | None:
+    """Return why a numeric argument is out of range, or None if it is fine or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an int beyond the float range, as a JSON integer literal can be
+        number = math.inf
+    if not math.isfinite(number):
+        return f"'{name}' must be a finite number, got {value}"
+    if name in _POSITIVE_ARGUMENTS and value <= 0:
+        return f"'{name}' must be above 0, got {value}"
+    return None
 
 
 def _collect_tools(cls: type) -> dict[str, Callable]:
@@ -151,8 +170,9 @@ class RobotTools(ABC):
         """Check a call against the tool set without running it.
 
         Returns:
-            None when the tool exists and the arguments bind to its signature, else why not:
-            `Unknown tool '<name>'` or `Bad arguments for '<name>': <reason>`.
+            None when the tool exists, the arguments bind to its signature, every number is
+            finite and `dist`, `stop_distance` and `tolerance` are above 0, else why not:
+            `Unknown tool '<name>'` or `Bad arguments for '<name>': <reasons>`.
         """
         fn = cls._tools.get(tool_name)
         if fn is None:
@@ -162,6 +182,11 @@ class RobotTools(ABC):
             inspect.signature(fn).bind(None, **arguments)
         except TypeError as e:
             return f"Bad arguments for '{tool_name}': {e}"
+        reasons = [
+            reason for name, value in arguments.items() if (reason := _number_reason(name, value))
+        ]
+        if reasons:
+            return f"Bad arguments for '{tool_name}': {'; '.join(reasons)}"
         return None
 
     def link_lost(self) -> bool:
