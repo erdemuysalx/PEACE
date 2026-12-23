@@ -115,6 +115,7 @@ class YoloDetector:
 
             model = YOLO(model_path)
         except Exception as e:
+            logger.exception("YOLO init failed")
             self._error = f"YOLO init failed: {e}"
             return
 

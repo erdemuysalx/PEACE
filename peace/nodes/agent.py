@@ -212,7 +212,9 @@ class AgentNode(Node):
                 )
                 return
             if not self.llm.is_ready:
-                self.get_logger().error("LLM not available — check LLM_BASE_URL and LLM_MODEL")
+                self.get_logger().error(
+                    "Language model not available — check LLM_BASE_URL and LLM_MODEL"
+                )
                 return
             self._busy = True
 
@@ -254,12 +256,12 @@ class AgentNode(Node):
         try:
             try:
                 self.agent.run(query)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 crashes.append(self._log_crash("Agent run", e))
                 self._end_crashed(query, previous_id, crashes)
             try:
                 self.tools.stop_safely()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 crashes.append(self._log_crash("Safe stop", e))
                 self._end_crashed(query, previous_id, crashes)
         finally:

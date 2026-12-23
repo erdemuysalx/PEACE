@@ -1,4 +1,4 @@
-"""Seam 2: the Agent node wired to a real Observation node, a fake LLM and fake tools."""
+"""Seam 2: the Agent node wired to a real Observation node, a fake language model and fake tools."""
 
 import json
 import math
@@ -206,7 +206,7 @@ def _wait_for(predicate) -> None:
 
 
 class _Harness:
-    """An Agent node and its Observation node, built with fakes at the LLM and tool boundaries."""
+    """An Agent node and its Observation node, with a fake language model and fake tools."""
 
     def __init__(self, ros_stubs, monkeypatch, log_dir, start: bool = True, **settings) -> None:
         ros_stubs["std_msgs.msg"].String = _String
@@ -322,7 +322,7 @@ def harness(ros_stubs, monkeypatch, tmp_path):
 # ── Wiring ────────────────────────────────────────────────────────────────────
 
 
-def test_agent_node_subscribes_only_to_the_query_and_cancel_topics_and_hands_observation_node_to_agent_and_tools(
+def test_agent_node_subscribes_only_to_query_and_cancel_and_hands_observation_to_agent_and_tools(
     ros_stubs, monkeypatch
 ):
     from peace.agent import PlannerExecutorAgent
@@ -577,7 +577,7 @@ def _fly(harness: _Harness) -> None:
 
 
 def _context_after_flight(harness: _Harness) -> str:
-    """Fly, send a query, return the LLM's context."""
+    """Fly, send a query, return the language model's context."""
     _fly(harness)
     harness.llm.responses = [_plan(verdict="aborted")]
 
@@ -624,7 +624,7 @@ def test_system_prompt_lists_the_configured_no_fly_zones_after_the_horizontal_ge
         "never plan a waypoint inside it or a straight path through it\n"
         '- No-fly zone "military area": x 40 to 60 m, y -40 to -20 m, at every altitude; '
         "never plan a waypoint inside it or a straight path through it\n"
-        "- Never plan a waypoint or takeoff height outside these limits\n"
+        "- Never plan a waypoint or takeoff altitude outside these limits\n"
     ) in system["content"]
 
 
@@ -655,7 +655,7 @@ def test_the_speed_limit_reaches_the_system_prompt_and_the_tools_constraint_serv
     assert (
         "- Geofence: ±500 m in x and y from the Origin\n"
         "- Speed limit: 2.5 m/s\n"
-        "- Never plan a waypoint or takeoff height outside these limits\n"
+        "- Never plan a waypoint or takeoff altitude outside these limits\n"
     ) in system["content"]
     assert h.tools.constraint_svc.clamp_speed(None) == (2.5, "")
 
@@ -772,7 +772,9 @@ def test_relative_times_round_to_whole_seconds():
 
 def test_mission_publishes_polled_execution_states_ending_terminal_and_logs_one_line(harness):
     h = harness(llm_model="test-model", agent_max_replan_depth=2)
-    planning = _Gate(_plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})))
+    planning = _Gate(
+        _plan(("takeoff", {"altitude": 5.0}), ("navigate_to_object", {"label": "car"}))
+    )
     replanning = _Gate(
         _plan(("localize_object", {"label": "car"}), ("land", {}), reasoning="again")
     )
@@ -994,7 +996,7 @@ def test_query_is_dropped_when_the_llm_is_unavailable(harness):
     assert h.llm.messages == []
     assert h.execution_states() == []
     h.node.get_logger().error.assert_any_call(
-        "LLM not available — check LLM_BASE_URL and LLM_MODEL"
+        "Language model not available — check LLM_BASE_URL and LLM_MODEL"
     )
 
 

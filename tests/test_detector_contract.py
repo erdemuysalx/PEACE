@@ -120,7 +120,7 @@ def vlm_content(raw: list[RawObject], width: int = WIDTH, height: int = HEIGHT) 
     objects = [
         {
             "label": r.label,
-            "bbox": [round(v * s) for v, s in zip(r.box, scale)],
+            "bbox": [round(v * s) for v, s in zip(r.box, scale, strict=True)],
             "confidence": r.confidence,
         }
         for r in raw

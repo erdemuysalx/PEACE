@@ -269,7 +269,7 @@ class _SimDrone:
             gap = math.dist(here, goal)
             fraction = min(1.0, self._top_speed * elapsed / gap) if gap > 0.0 else 1.0
             yaw = yaw_deg if self._turns else self.pose[3]
-            self.pose = (*(h + (g - h) * fraction for h, g in zip(here, goal)), yaw)
+            self.pose = (*(h + (g - h) * fraction for h, g in zip(here, goal, strict=True)), yaw)
         self._report()
 
     def _set_mode(self, request) -> SimpleNamespace:
@@ -516,7 +516,7 @@ def test_a_takeoff_that_does_not_reach_its_altitude_fails_and_holds(seam):
     s = seam(reach=1.0)
     s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
     published = s.drone.setpoint_count()
 
     assert result.outcome == "failed"
@@ -528,7 +528,7 @@ def test_a_takeoff_that_reaches_its_altitude_succeeds(seam):
     s = seam()
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
 
     assert result.outcome == "succeeded"
     assert result.message == "Takeoff complete. Altitude=5.0m"
@@ -538,7 +538,7 @@ def test_a_takeoff_whose_arming_is_rejected_fails_and_holds_on_the_ground(seam):
     s = seam(arms=False)
     s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
     published = s.drone.setpoint_count()
 
     assert result.outcome == "failed"
@@ -747,7 +747,7 @@ _LINK_LOSS_REACTION_S = 1.0
         ("waypoint", {"x": 20.0, "y": 0.0}, True),
         ("rotate", {"degrees": 180.0}, True),
         ("land", {}, True),
-        ("takeoff", {"height": 20.0}, False),
+        ("takeoff", {"altitude": 20.0}, False),
     ],
 )
 def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airborne):
@@ -908,7 +908,7 @@ def test_a_takeoff_whose_offboard_switch_fails_leaves_no_setpoint_stream(seam):
     s = seam(ignored_modes=("OFFBOARD",), real_time_factor=20.0)
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
     published = s.drone.setpoint_count()
     time.sleep(0.3)  # three stream periods of wall time; 6 s of the drone's clock
 
@@ -1271,7 +1271,7 @@ def test_a_takeoff_inside_a_no_fly_zone_is_flown(seam):
     s = seam(no_fly_zones=[_GARDEN])
     s.drone.spawn(-30.0, 10.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
 
     assert result.outcome == "succeeded", result.message
     _assert_pose(s.measured()[:3], (-30.0, 10.0, 5.0))
@@ -1336,6 +1336,11 @@ def test_a_move_that_stays_inside_a_no_fly_zone_is_refused_without_commanding_an
     [
         ("fly", {}, "Unknown tool 'fly'"),
         ("waypoint", {"x": 1.0}, "Bad arguments for 'waypoint'"),
+        (
+            "takeoff",
+            {"height": 5.0},
+            "Bad arguments for 'takeoff': got an unexpected keyword argument 'height'",
+        ),
         ("localize_object", {"label": 7}, "'localize_object' raised AttributeError"),
     ],
 )
@@ -1403,10 +1408,10 @@ _BAD_NUMBERS = {
         {"degrees": math.nan},
         "'degrees' must be a finite number, got nan",
     ),
-    "takeoff-inf-height": (
+    "takeoff-inf-altitude": (
         "takeoff",
-        {"height": math.inf},
-        "'height' must be a finite number, got inf",
+        {"altitude": math.inf},
+        "'altitude' must be a finite number, got inf",
     ),
     "land-nan-y": ("land", {"x": 1.0, "y": math.nan}, "'y' must be a finite number, got nan"),
     "forward-int-beyond-float-dist": (
@@ -1576,7 +1581,7 @@ def test_a_scan_at_a_given_position_starts_once_the_drone_has_arrived(seam):
         ("up", {"dist": 60.0}, True, 65.0),
         ("waypoint", {"x": 1.0, "y": 0.0, "z": 60.0}, True, 60.0),
         ("navigate_to_object", {"label": "person", "z": 60.0}, True, 60.0),
-        ("takeoff", {"height": 60.0}, False, 60.0),
+        ("takeoff", {"altitude": 60.0}, False, 60.0),
     ],
 )
 def test_a_clamped_altitude_succeeds_and_names_the_clamp(seam, tool, args, airborne, requested):
@@ -1666,7 +1671,7 @@ def test_a_takeoff_from_a_roof_is_raised_to_the_minimum_clearance(seam):
     s = seam(ground=lambda x, y: 4.0)
     s.drone.spawn(0.0, 0.0, 4.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 3.0})
+    result = s.tools.execute("takeoff", {"altitude": 3.0})
     published = s.drone.setpoint_count()
 
     assert result.outcome == "succeeded"
@@ -1922,11 +1927,11 @@ def test_with_a_speed_limit_a_move_paces_its_setpoint_along_the_straight_line_fr
     # 10 m/s at the 10 Hz stream rate: at most 1 m per setpoint, over the 10.8 m move.
     assert max(_gaps(start, setpoints)) <= 1.0 + 1e-9
     assert len({setpoint[:3] for setpoint in setpoints}) == 11
-    direction = [(t - a) / math.dist(start, target) for a, t in zip(start, target)]
+    direction = [(t - a) / math.dist(start, target) for a, t in zip(start, target, strict=True)]
     progress = []
     for x, y, z, yaw in setpoints:
-        offset = [p - a for p, a in zip((x, y, z), start)]
-        along = sum(o * d for o, d in zip(offset, direction))
+        offset = [p - a for p, a in zip((x, y, z), start, strict=True)]
+        along = sum(o * d for o, d in zip(offset, direction, strict=True))
         assert math.dist(offset, [along * d for d in direction]) == pytest.approx(0.0, abs=1e-9)
         assert yaw == pytest.approx(90.0)
         progress.append(along)
@@ -1947,7 +1952,7 @@ def test_without_a_speed_limit_a_move_commands_its_target_at_once(seam):
 @pytest.mark.parametrize(
     ("drone", "spawn", "tool", "args", "outcome", "end"),
     [
-        ({}, (0.0, 0.0, 0.0, False), "takeoff", {"height": 5.0}, "succeeded", (0.0, 0.0, 5.0)),
+        ({}, (0.0, 0.0, 0.0, False), "takeoff", {"altitude": 5.0}, "succeeded", (0.0, 0.0, 5.0)),
         ({}, (0.0, 0.0, 5.0, True), "land", {"x": 10.0, "y": 0.0}, "succeeded", (10.0, 0.0, 5.0)),
         (
             {},
@@ -2001,7 +2006,7 @@ def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
 
     assert result.outcome == outcome, result.message
     assert max(_gaps((x, y, z), setpoints)) <= 1.0 + 1e-9
-    for actual, expected in zip(setpoints[-1][:3], end):
+    for actual, expected in zip(setpoints[-1][:3], end, strict=True):
         if expected is not None:
             assert actual == pytest.approx(expected)
 
@@ -2010,7 +2015,7 @@ def test_with_a_speed_limit_a_takeoff_holds_the_start_position_until_offboard_an
     s = seam(max_speed=10.0)
     s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
 
     assert result.outcome == "succeeded", result.message
     assert s.drone.modes[0] == "OFFBOARD"
@@ -2024,7 +2029,7 @@ def test_with_a_speed_limit_a_takeoff_paces_from_the_position_measured_at_arming
     s = seam(max_speed=10.0, arm_shift=(3.0, 0.0, 0.0))
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
     climb = _settled_setpoints(s)[s.drone.armed_at :]
 
     assert result.outcome == "succeeded", result.message
@@ -2037,13 +2042,13 @@ def test_with_a_speed_limit_a_takeoff_keeps_its_setpoint_near_the_ground_until_l
     s = seam(max_speed=10.0, spoolup=1.0, ground=lambda x, y: 1.0)
     s.drone.spawn(2.0, 3.0, 1.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 6.0})
+    result = s.tools.execute("takeoff", {"altitude": 6.0})
     setpoints = _settled_setpoints(s)
     times = list(s.drone.setpoint_times)
 
     assert result.outcome == "succeeded", result.message
     armed = times[s.drone.armed_at]
-    grounded = [p for p, t in zip(setpoints, times) if t < armed + 1.0]
+    grounded = [p for p, t in zip(setpoints, times, strict=True) if t < armed + 1.0]
     # About ten setpoints while the drone spools up; a climb paced at 10 m/s would be 5 m up.
     assert len(grounded) - s.drone.armed_at >= 8
     assert max(z for _, _, z, _ in grounded) <= 1.0 + 1.0 + 1e-9
@@ -2054,7 +2059,7 @@ def test_at_a_realistic_speed_limit_a_takeoff_setpoint_never_steps_more_than_one
     s = seam(max_speed=2.0, top_speed=1.0, spoolup=0.5, real_time_factor=4.0)
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 2.0})
+    result = s.tools.execute("takeoff", {"altitude": 2.0})
     climb = _settled_setpoints(s)[s.drone.armed_at :]
 
     assert result.outcome == "succeeded", result.message
@@ -2067,7 +2072,7 @@ def test_without_a_speed_limit_a_takeoff_commands_its_altitude_at_arming(seam):
     s = seam()
     s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
 
     assert result.outcome == "succeeded", result.message
     _assert_pose(s.drone.setpoints[s.drone.armed_at], (2.0, 3.0, 5.0, 45.0))
@@ -2080,7 +2085,7 @@ def test_a_takeoff_that_never_lifts_off_fails_at_the_liftoff_deadline_and_holds(
     monkeypatch.setattr(uav_tools, "_LIFTOFF_TIMEOUT_S", 1.0)
     s.drone.spawn(2.0, 3.0, 0.0, 45.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 5.0})
+    result = s.tools.execute("takeoff", {"altitude": 5.0})
     published = s.drone.setpoint_count()
     stopped = s.drone.clock.seconds()
 
@@ -2100,7 +2105,7 @@ def test_a_slow_takeoff_that_px4_reports_airborne_counts_as_lifted_off(seam, mon
     monkeypatch.setattr(uav_tools, "_LIFTOFF_TIMEOUT_S", 1.0)
     s.drone.spawn(0.0, 0.0, 0.0, 0.0, airborne=False)
 
-    result = s.tools.execute("takeoff", {"height": 1.0})
+    result = s.tools.execute("takeoff", {"altitude": 1.0})
 
     assert result.outcome == "succeeded", result.message
 
@@ -2379,7 +2384,9 @@ def test_with_a_speed_limit_px4s_speed_caps_are_lowered_to_it_at_startup(seam):
 
     assert [s.drone.params[name] for name in _SPEED_CAPS] == [2.0, 2.0, 1.5]
     writes = [call for call in s.drone.param_calls if call[0] == "set"]
-    assert writes == [("set", name, value) for name, value in zip(_SPEED_CAPS, [2.0, 2.0, 1.5])]
+    assert writes == [
+        ("set", name, value) for name, value in zip(_SPEED_CAPS, [2.0, 2.0, 1.5], strict=True)
+    ]
     # Read back: every cap is read after the last write.
     last_write = s.drone.param_calls.index(writes[-1])
     read_back = {call[1] for call in s.drone.param_calls[last_write:] if call[0] == "get"}

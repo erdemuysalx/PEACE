@@ -15,7 +15,7 @@ lives here; the Agent node injects the rclpy node, the Observation node and shar
 import math
 import threading
 import time
-from typing import Literal, Optional
+from typing import Literal
 
 from geometry_msgs.msg import Point, PoseStamped, Quaternion
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
@@ -25,22 +25,22 @@ from rclpy.client import Client
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
 
-from peace.exceptions import SafetyViolationError, RobotError
+from peace.exceptions import RobotError, SafetyViolationError
 from peace.nodes.observation import ObservationNode
 from peace.platforms.robot_tools import CONTROL_DISABLED, RobotTools, tool
 from peace.schemas import RobotState, ToolOutcome, ToolResult
 from peace.services.constraint_enforcement_service import LANDING_SITE_TOLERANCE
 
 # Setpoint streaming constants (PX4-specific)
-_OFFBOARD_PRESTREAM_DELAY: float = 0.3   # seconds (PX4 requirement before mode switch)
-_ARRIVAL_MAX_SPEED: float = 0.5          # m/s; a target counts as reached only below this
-_LAND_DESCENT_RATE: float = 0.7          # m/s; PX4's default AUTO.LAND descent rate
-_LAND_SLACK_S: float = 10.0              # seconds added to the touchdown budget
-_PACED_SLACK_S: float = 10.0             # seconds added to a paced move's arrival wait
-_LIFTOFF_LEAD: float = 1.0               # m; takeoff setpoint above the drone until liftoff
-_LIFTOFF_CLIMB: float = 0.2              # m; measured climb that counts as liftoff
-_LIFTOFF_TIMEOUT_S: float = 15.0         # seconds; PX4's spool-up and takeoff ramp take 3-8 s
-_LIFTOFF_POLL_S: float = 0.05            # seconds between Altitude reads while waiting for liftoff
+_OFFBOARD_PRESTREAM_DELAY: float = 0.3  # seconds (PX4 requirement before mode switch)
+_ARRIVAL_MAX_SPEED: float = 0.5  # m/s; a target counts as reached only below this
+_LAND_DESCENT_RATE: float = 0.7  # m/s; PX4's default AUTO.LAND descent rate
+_LAND_SLACK_S: float = 10.0  # seconds added to the touchdown budget
+_PACED_SLACK_S: float = 10.0  # seconds added to a paced move's arrival wait
+_LIFTOFF_LEAD: float = 1.0  # m; takeoff setpoint above the drone until liftoff
+_LIFTOFF_CLIMB: float = 0.2  # m; measured climb that counts as liftoff
+_LIFTOFF_TIMEOUT_S: float = 15.0  # seconds; PX4's spool-up and takeoff ramp take 3-8 s
+_LIFTOFF_POLL_S: float = 0.05  # seconds between Altitude reads while waiting for liftoff
 
 # PX4's speed caps, each with the parameter that overwrites it while that one is >= 0.
 _SPEED_CAPS: dict[str, str] = {
@@ -58,10 +58,10 @@ _CAPPED_SPEEDS: tuple[str, ...] = (
     "MPC_Z_V_AUTO_DN",
 )
 # Parameter access runs before the robot clock is sure to tick, so these are wall seconds.
-_PARAM_TIMEOUT_S: float = 30.0          # MAVROS's time to serve the parameters
-_PARAM_SETTLE_S: float = 1.0            # PX4's time to overwrite a written cap before read-back
-_PARAM_POLL_S: float = 0.5              # interval between reads while MAVROS pulls the parameters
-_PARAM_TOLERANCE: float = 1e-4          # m/s; PX4 stores the caps as float32
+_PARAM_TIMEOUT_S: float = 30.0  # MAVROS's time to serve the parameters
+_PARAM_SETTLE_S: float = 1.0  # PX4's time to overwrite a written cap before read-back
+_PARAM_POLL_S: float = 0.5  # interval between reads while MAVROS pulls the parameters
+_PARAM_TOLERANCE: float = 1e-4  # m/s; PX4 stores the caps as float32
 
 
 def _paced_step(
@@ -106,9 +106,9 @@ class UAVTools(RobotTools):
         self._lock = threading.RLock()
 
         # ── Setpoint streaming ─────────────────────────────────────────────────
-        self._stream_thread: Optional[threading.Thread] = None
+        self._stream_thread: threading.Thread | None = None
         self._stream_stop = threading.Event()
-        self._stream_target: Optional[dict] = None
+        self._stream_target: dict | None = None
         # The last published position; a paced stream advances from it.
         self._stream_setpoint: tuple[float, float, float] | None = None
 
@@ -257,21 +257,22 @@ class UAVTools(RobotTools):
         return ToolResult(outcome="succeeded", message="Disarmed successfully")
 
     @tool
-    def takeoff(self, height: float = 3.0) -> ToolResult:
-        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming.
+    def takeoff(self, altitude: float = 3.0) -> ToolResult:
+        """Arm and climb to an Altitude of `altitude` m; hold and fail on timeout or failed arming.
 
         The setpoint holds the start position until PX4 reports OFFBOARD and accepts arming;
         from then on it is paced from the position measured at arming. With a Speed limit, a
         drone not known to be airborne first gets a setpoint at most _LIFTOFF_LEAD m above
         the start, and the takeoff fails if within _LIFTOFF_TIMEOUT_S PX4 neither reports it
-        off the ground nor has it climbed _LIFTOFF_CLIMB m. A failed switch to OFFBOARD stops the setpoint stream and fails.
+        off the ground nor has it climbed _LIFTOFF_CLIMB m. A failed switch to OFFBOARD stops
+        the setpoint stream and fails.
         """
         if not self._settings.action_enable_control:
             return CONTROL_DISABLED
         state = self._observation.get_robot_state()
 
         try:
-            target_z, clamp_note = self._clamp_altitude(height)
+            target_z, clamp_note = self._clamp_altitude(altitude)
         except SafetyViolationError as e:
             return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 
@@ -293,10 +294,9 @@ class UAVTools(RobotTools):
         # Re-read armed state: PX4 auto-disarms on-ground drones after ~10s,
         # so the cached state.armed sampled before the OFFBOARD switch may be stale.
         state_pre_arm = self._observation.get_robot_state()
-        if not state_pre_arm.armed:
-            if not self._set_arm(True):
-                self._hold_measured_position()
-                return ToolResult(outcome="failed", message="Arming failed before takeoff")
+        if not state_pre_arm.armed and not self._set_arm(True):
+            self._hold_measured_position()
+            return ToolResult(outcome="failed", message="Arming failed before takeoff")
 
         # PX4 ramps its climb up for seconds after arming: a paced setpoint must not run ahead.
         lifting = speed is not None and state.on_ground is not False
@@ -323,7 +323,9 @@ class UAVTools(RobotTools):
 
         # No minimum-clearance monitor: a takeoff starts on the ground, below the minimum clearance.
         arrival, _ = self._wait_for_arrival(
-            state.position_x, state.position_y, target_z,
+            state.position_x,
+            state.position_y,
+            target_z,
             tolerance=0.5,
             timeout=self._arrival_timeout(abs(target_z - state.position_z), speed),
         )
@@ -343,7 +345,7 @@ class UAVTools(RobotTools):
         )
 
     @tool
-    def land(self, x: Optional[float] = None, y: Optional[float] = None) -> ToolResult:
+    def land(self, x: float | None = None, y: float | None = None) -> ToolResult:
         """Land at the given position (current position if omitted) and wait for touchdown.
 
         Lands through PX4's AUTO.LAND, also with the height above ground unknown, and succeeds
@@ -379,7 +381,9 @@ class UAVTools(RobotTools):
         horiz_err = math.hypot(land_x - state.position_x, land_y - state.position_y)
         if horiz_err > LANDING_SITE_TOLERANCE:
             moved = self._navigate_to_waypoint(
-                land_x, land_y, state.position_z,
+                land_x,
+                land_y,
+                state.position_z,
                 math.radians(state.orientation_yaw),
                 tolerance=0.5,
                 label="Navigating to landing position",
@@ -509,9 +513,7 @@ class UAVTools(RobotTools):
             reason = "on the ground"
         else:
             return None
-        return ToolResult(
-            outcome="failed", message=f"Not airborne ({reason}) — take off first"
-        )
+        return ToolResult(outcome="failed", message=f"Not airborne ({reason}) — take off first")
 
     def _hold_position(self, x: float, y: float, z: float, yaw_rad: float) -> None:
         """Command a hold setpoint, paced at the Speed limit. Idempotently engages OFFBOARD.
@@ -539,9 +541,10 @@ class UAVTools(RobotTools):
 
     def _ensure_offboard_and_armed(self) -> None:
         """Switch to OFFBOARD mode if not already there."""
-        if self._observation.get_robot_state().flight_mode != "OFFBOARD":
-            if not self._set_mode("OFFBOARD"):
-                raise RobotError("Failed to switch to OFFBOARD mode")
+        if self._observation.get_robot_state().flight_mode != "OFFBOARD" and not self._set_mode(
+            "OFFBOARD"
+        ):
+            raise RobotError("Failed to switch to OFFBOARD mode")
 
     def _arrival_timeout(self, distance: float, speed: float | None) -> float:
         """Return the arrival wait for a move of distance metres flown at speed (None = unpaced).
@@ -684,9 +687,7 @@ class UAVTools(RobotTools):
         """
         with self._lock:
             self._stream_target = {"x": x, "y": y, "z": z, "yaw": yaw, "speed": speed}
-            already_running = (
-                self._stream_thread is not None and self._stream_thread.is_alive()
-            )
+            already_running = self._stream_thread is not None and self._stream_thread.is_alive()
             if from_measured or not already_running:
                 state = self._observation.get_robot_state()
                 self._stream_setpoint = (state.position_x, state.position_y, state.position_z)
@@ -707,7 +708,7 @@ class UAVTools(RobotTools):
             self._node.get_logger().info("Setpoint stream stopped")
 
     def _stream_worker(self) -> None:
-        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz of the robot clock."""
+        """Daemon thread: publish PoseStamped at action_setpoint_stream_rate Hz (robot clock)."""
         period = 1.0 / self._settings.action_setpoint_stream_rate
         while not self._stream_stop.is_set():
             tick = self._now()
@@ -732,7 +733,7 @@ class UAVTools(RobotTools):
         msg.header = Header()
         msg.header.stamp = self._node.get_clock().now().to_msg()
         msg.header.frame_id = "map"
-        # The LLM may emit integers; a non-float aborts the process in rclpy.
+        # The language model may emit integers; a non-float aborts the process in rclpy.
         msg.pose.position = Point(x=float(x), y=float(y), z=float(z))
         msg.pose.orientation = Quaternion(
             x=0.0,
@@ -827,7 +828,7 @@ class UAVTools(RobotTools):
             response = self._call_param_service(self._get_params_client, request)
             values = {
                 name: value.double_value
-                for name, value in zip(names, response.values)
+                for name, value in zip(names, response.values, strict=True)
                 if value.type == ParameterType.PARAMETER_DOUBLE
             }
             missing = [name for name in names if name not in values]
@@ -855,7 +856,7 @@ class UAVTools(RobotTools):
             for name, value in values.items()
         ]
         response = self._call_param_service(self._set_params_client, request)
-        for (name, value), result in zip(values.items(), response.results):
+        for (name, value), result in zip(values.items(), response.results, strict=True):
             if not result.successful:
                 raise RobotError(f"Writing PX4 parameter {name}={value:g} failed: {result.reason}")
 

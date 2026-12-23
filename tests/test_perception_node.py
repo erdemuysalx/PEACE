@@ -107,6 +107,19 @@ def test_a_cut_off_detector_reply_publishes_nothing_and_logs_the_cut_off(
     )
 
 
+def test_an_unexpected_detector_error_logs_its_traceback(ros_stubs, monkeypatch, fake_detector):
+    node = _perception_node(monkeypatch, fake_detector([], error=RuntimeError("boom")))
+    color, depth = frames()
+
+    node._run_inference(color, depth, POSE, CAPTURE_TIME)
+
+    node.publishers["/agent/perception/scene"].publish.assert_not_called()
+    (line,), _ = node.get_logger().error.call_args
+    assert line.startswith(
+        "Inference error: RuntimeError: boom\nTraceback (most recent call last):\n"
+    )
+
+
 class _DeferredWorkerPool:
     """Stand-in for the inference worker pool that holds the submitted job until run()."""
 

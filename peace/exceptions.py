@@ -10,7 +10,7 @@ class SafetyViolationError(PeaceError):
 
 
 class InferenceError(PeaceError):
-    """Raised when LLM or vision model inference fails."""
+    """Raised when Large model (language model or VLM) inference fails."""
 
 
 class ReplyCutOffError(InferenceError):

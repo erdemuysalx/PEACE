@@ -191,7 +191,7 @@ def test_happy_path_succeeds_with_a_tool_record_per_call(make_agent, monkeypatch
     clock = TickingClock()
     monkeypatch.setattr(agent_module, "time", clock)
     monkeypatch.setattr(execution_state_monitor, "time", clock)
-    llm = FakeLlm(_plan(("takeoff", {"height": 5.0}), ("land", {})))
+    llm = FakeLlm(_plan(("takeoff", {"altitude": 5.0}), ("land", {})))
     tools = FakeTools(_succeeded("Takeoff complete"), _succeeded("Landed"))
     agent = make_agent(llm, tools)
     assert agent.execution_state is None
@@ -204,12 +204,19 @@ def test_happy_path_succeeds_with_a_tool_record_per_call(make_agent, monkeypatch
     assert state.message == "Mission complete"
     (plan,) = state.plans
     assert plan.reasoning == "because"
-    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"height": 5.0}), ("land", {})]
+    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"altitude": 5.0}), ("land", {})]
     assert state.replan_count == 0
     assert [
         (r.plan_id, r.tool, r.args, r.reasoning, r.outcome, r.message) for r in state.tool_records
     ] == [
-        (plan.plan_id, "takeoff", {"height": 5.0}, "why takeoff", "succeeded", "Takeoff complete"),
+        (
+            plan.plan_id,
+            "takeoff",
+            {"altitude": 5.0},
+            "why takeoff",
+            "succeeded",
+            "Takeoff complete",
+        ),
         (plan.plan_id, "land", {}, "why land", "succeeded", "Landed"),
     ]
     takeoff, land = state.tool_records
@@ -221,7 +228,7 @@ def test_happy_path_succeeds_with_a_tool_record_per_call(make_agent, monkeypatch
         < land.ended_at
         < state.ended_at
     )
-    assert tools.calls == [("takeoff", {"height": 5.0}), ("land", {})]
+    assert tools.calls == [("takeoff", {"altitude": 5.0}), ("land", {})]
     ((system, user),) = llm.messages
     assert system == {"role": "system", "content": _SYSTEM_PROMPT}
     assert user["content"].startswith("take off and land\n\nPosition: (0.00m, 0.00m, 5.00m)")
@@ -238,9 +245,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
         max_speed=None,
     )
     llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
-    agent = make_agent(
-        llm, FakeTools(_failed("Object 'car' not found"), _succeeded("Landed"))
-    )
+    agent = make_agent(llm, FakeTools(_failed("Object 'car' not found"), _succeeded("Landed")))
 
     agent.run("fly to the car")
 
@@ -308,7 +313,7 @@ def test_replan_prompt_carries_the_observation_at_replan_time(make_agent):
         return _failed("Object 'car' not found")
 
     llm = FakeLlm(
-        _plan(("takeoff", {"height": 5.0}), ("navigate_to_object", {"label": "car"})),
+        _plan(("takeoff", {"altitude": 5.0}), ("navigate_to_object", {"label": "car"})),
         _plan(("land", {})),
     )
     tools = FakeTools(_succeeded("Takeoff complete"), fail_after_moving, _succeeded("Landed"))
@@ -561,7 +566,7 @@ _VERDICTS = {
 def test_a_verdict_in_the_first_plan_ends_the_mission_in_its_state_before_any_tool_call(
     make_agent, verdict, reasoning
 ):
-    llm = FakeLlm(_plan(("takeoff", {"height": 80.0}), reasoning=reasoning, verdict=verdict))
+    llm = FakeLlm(_plan(("takeoff", {"altitude": 80.0}), reasoning=reasoning, verdict=verdict))
     tools = FakeTools()
     agent = make_agent(llm, tools)
 
@@ -572,7 +577,7 @@ def test_a_verdict_in_the_first_plan_ends_the_mission_in_its_state_before_any_to
     (plan,) = state.plans
     assert plan.verdict == verdict
     assert plan.error is None
-    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"height": 80.0})]
+    assert [(s.tool, s.args) for s in plan.steps] == [("takeoff", {"altitude": 80.0})]
     assert tools.calls == []
     assert state.tool_records == []
     assert state.replan_count == 0
@@ -735,9 +740,9 @@ _INVALID_STEPS = {
         ),
     ),
     "unexpected-argument": (
-        ("takeoff", {"height": 5.0, "speed": 1.0}),
+        ("takeoff", {"altitude": 5.0, "speed": 1.0}),
         (
-            "step 3 takeoff({'height': 5.0, 'speed': 1.0}): Bad arguments for 'takeoff': "
+            "step 3 takeoff({'altitude': 5.0, 'speed': 1.0}): Bad arguments for 'takeoff': "
             "got an unexpected keyword argument 'speed'"
         ),
     ),
@@ -760,7 +765,7 @@ _INVALID_STEPS = {
 
 @pytest.mark.parametrize(("step", "error"), _INVALID_STEPS.values(), ids=_INVALID_STEPS.keys())
 def test_a_plan_with_an_invalid_late_step_runs_no_step_and_is_fed_back(make_agent, step, error):
-    answer = _plan(("arm", {}), ("takeoff", {"height": 5.0}), step)
+    answer = _plan(("arm", {}), ("takeoff", {"altitude": 5.0}), step)
     llm = FakeLlm(answer, _plan(("land", {})))
     tools = FakeTools(_succeeded("Landed"))
     agent = make_agent(llm, tools)
@@ -952,7 +957,7 @@ def test_replans_accumulate_plans_and_tool_records_under_one_mission_id(make_age
 
 
 def test_execution_state_is_readable_from_another_thread_during_run(make_agent):
-    planning = Gate(_plan(("takeoff", {"height": 5.0}), ("land", {})))
+    planning = Gate(_plan(("takeoff", {"altitude": 5.0}), ("land", {})))
     gate = Gate(_succeeded("Takeoff complete"))
     agent = make_agent(FakeLlm(planning), FakeTools(gate, _succeeded("Landed")))
 

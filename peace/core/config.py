@@ -2,7 +2,7 @@
 Configuration settings for PEACE using pydantic-settings.
 """
 
-from functools import lru_cache
+from functools import cache
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -29,7 +29,9 @@ class PeaceSettings(BaseSettings):
     agent_max_replan_depth: int = Field(
         default=2,
         ge=0,
-        description="Maximum number of replans per mission, after failed tool calls or failed plans",
+        description=(
+            "Maximum number of replans per mission, after failed tool calls or failed plans"
+        ),
     )
 
     # Memory Configuration
@@ -90,7 +92,10 @@ class PeaceSettings(BaseSettings):
     # YOLO detector Configuration
     yolo_model: str = Field(
         default="yolov8n.pt",
-        description="YOLO model name or path to a .pt file. Auto-downloaded if just a model name (e.g. yolov8n.pt, yolov8s.pt, yolov8m.pt).",
+        description=(
+            "YOLO model name or path to a .pt file. Auto-downloaded if just a model name "
+            "(e.g. yolov8n.pt, yolov8s.pt, yolov8m.pt)."
+        ),
     )
     yolo_device: str = Field(
         default="cpu",
@@ -282,7 +287,7 @@ class PeaceSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _ranges_are_not_empty(self) -> "PeaceSettings":
-        """Reject min_depth at or above max_depth and action_min_clearance at or above action_max_altitude."""
+        """Reject min_depth >= max_depth and action_min_clearance >= action_max_altitude."""
         if self.min_depth >= self.max_depth:
             raise ValueError(
                 f"min_depth ({self.min_depth:g}) must be below max_depth ({self.max_depth:g})"
@@ -295,7 +300,7 @@ class PeaceSettings(BaseSettings):
         return self
 
 
-@lru_cache(maxsize=None)
+@cache
 def get_settings() -> PeaceSettings:
     """Return the singleton settings instance, creating it on first call."""
     return PeaceSettings()

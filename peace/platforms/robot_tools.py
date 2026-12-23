@@ -11,22 +11,26 @@ providing _navigate_to_waypoint, _hold_position, and stop_safely.
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import threading
 from abc import ABC, abstractmethod
-from typing import Callable, ClassVar, Optional
+from collections.abc import Callable
+from typing import ClassVar
 
 from peace.exceptions import LinkLost, SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import ToolResult
 
+logger = logging.getLogger(__name__)
+
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
 # stack requires different pacing.
-_SCAN_SETTLE_TIME: float = 1.5      # seconds to settle at each yaw step
-_LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for object localisation
-_ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
+_SCAN_SETTLE_TIME: float = 1.5  # seconds to settle at each yaw step
+_LOCALIZE_STEPS: int = 36  # 360° / 10° per step — fine scan for object localisation
+_ROTATE_STEP_DEG: float = 30.0  # max yaw delta per intermediate setpoint during rotate()
 
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
 _CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clock
@@ -47,7 +51,7 @@ NO_LINK = ToolResult(
 
 
 def tool(fn: Callable) -> Callable:
-    """Mark a method as LLM-callable.
+    """Mark a method as callable by the language model.
 
     Tagged methods are merged into the owning class's ``_tools`` registry by
     ``RobotTools.__init_subclass__`` (and by the module-level collection pass for
@@ -131,7 +135,7 @@ class RobotTools(ABC):
     # ── Dispatch ──────────────────────────────────────────────────────────────
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
-        """Dispatch an LLM ToolCall by name with the given keyword arguments.
+        """Dispatch a language model ToolCall by name with the given keyword arguments.
 
         Returns:
             The tool's result; an interruption becomes an aborted result, and an unknown
@@ -155,6 +159,7 @@ class RobotTools(ABC):
             except LinkLost:
                 return NO_LINK
             except Exception as e:
+                logger.exception(f"Tool '{tool_name}' raised")
                 result = ToolResult(
                     outcome="failed",
                     message=f"'{tool_name}' raised {type(e).__name__}: {e}",
@@ -198,7 +203,7 @@ class RobotTools(ABC):
 
     @classmethod
     def tool_names(cls) -> list[str]:
-        """Names of every LLM-callable tool on this robot (including inherited)."""
+        """Names of every tool the language model can call on this robot (including inherited)."""
         return list(cls._tools.keys())
 
     # ── Interruption ──────────────────────────────────────────────────────────
@@ -420,8 +425,8 @@ class RobotTools(ABC):
         self,
         x: float,
         y: float,
-        z: Optional[float] = None,
-        yaw: Optional[float] = None,
+        z: float | None = None,
+        yaw: float | None = None,
         tolerance: float = 0.5,
         speed: float | None = None,
     ) -> ToolResult:
@@ -452,7 +457,7 @@ class RobotTools(ABC):
         self,
         label: str,
         stop_distance: float = 2.0,
-        z: Optional[float] = None,
+        z: float | None = None,
         tolerance: float = 0.5,
         speed: float | None = None,
     ) -> ToolResult:
@@ -479,8 +484,7 @@ class RobotTools(ABC):
             return ToolResult(
                 outcome="failed",
                 message=(
-                    f"Object '{label}' was last seen {age:.1f} s ago "
-                    f"(limit {_MAX_SCENE_AGE_S:g} s)"
+                    f"Object '{label}' was last seen {age:.1f} s ago (limit {_MAX_SCENE_AGE_S:g} s)"
                 ),
             )
 
@@ -527,9 +531,9 @@ class RobotTools(ABC):
     def localize_object(
         self,
         label: str,
-        x: Optional[float] = None,
-        y: Optional[float] = None,
-        z: Optional[float] = None,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
     ) -> ToolResult:
         """Rotate in fine yaw steps until an object with this label appears in the latest Scene.
 
@@ -614,9 +618,7 @@ class RobotTools(ABC):
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()
-        return ToolResult(
-            outcome="failed", message=f"'{label}' not found after full 360° scan"
-        )
+        return ToolResult(outcome="failed", message=f"'{label}' not found after full 360° scan")
 
     # ── Abstract — actuation backend; subclass implements ────────────────────
 

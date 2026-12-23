@@ -11,10 +11,10 @@ Skip every object that does not belong to one of these classes. Do not substitut
 DETECTION GUIDELINES:
 
     - Detect FOREGROUND objects only - ignore background, sky, ground, roads.
-    - Each detection must be a DISCRETE object with clear boundaries.
+    - Each object must be DISCRETE, with clear boundaries.
     - DO NOT report the entire image area as a single object.
     - Bounding boxes should tightly fit the visible boundaries of the object.
-    - Report one detection per object instance.
+    - Report each object instance once.
 
 BOUNDING BOXES:
 
@@ -25,16 +25,16 @@ Give each box as [x1, y1, x2, y2] in normalised integer coordinates from 0 to 10
 
 CONFIDENCE:
 
-Give each detection a confidence in [0, 1] reflecting how certain you are of its class and box.
+Give each object a confidence in [0, 1] reflecting how certain you are of its class and box.
 
 OUTPUT FORMAT:
 
-Return a JSON object with a single field "objects": an array with one entry per detection, each with "label", "bbox" and "confidence".
+Return a JSON object with a single field "objects": an array with one entry per object, each with "label", "bbox" and "confidence".
 
-Example with two detections:
+Example with two objects:
 {"objects": [{"label": "person", "bbox": [180, 185, 300, 555], "confidence": 0.95}, {"label": "car", "bbox": [26, 231, 156, 509], "confidence": 0.9}]}
 
-Example with no detections:
+Example with no objects:
 {"objects": []}
 
 Return ONLY valid JSON in this format. No additional text or explanations.

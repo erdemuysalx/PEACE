@@ -68,8 +68,7 @@ class ConstraintEnforcementService:
         """
         if abs(x) > self.horizontal_limit or abs(y) > self.horizontal_limit:
             raise SafetyViolationError(
-                f"Position ({x:.1f}, {y:.1f}) exceeds "
-                f"±{self.horizontal_limit}m geofence limit"
+                f"Position ({x:.1f}, {y:.1f}) exceeds ±{self.horizontal_limit}m geofence limit"
             )
         if zone := self._zone_containing(x, y):
             raise SafetyViolationError(

@@ -80,7 +80,7 @@ def _print_welcome(model: str) -> None:
 
 
 class AgentCLI(Node):
-    """CLI client: publishes queries and cancels, and follows the Execution state of each Mission."""
+    """CLI client: publishes queries and cancels, and follows each Mission's Execution state."""
 
     def __init__(self) -> None:
         """Create the query and cancel publishers and the Execution state subscriber."""
