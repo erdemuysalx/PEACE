@@ -455,7 +455,7 @@ class _ToolSeam:
 
     def measured(self) -> tuple[float, float, float, float]:
         state = self.observation.get_robot_state()
-        return state.position_x, state.position_y, state.position_z, state.orientation_yaw
+        return state.position_x, state.position_y, state.position_z, math.degrees(state.heading)
 
 
 @pytest.fixture

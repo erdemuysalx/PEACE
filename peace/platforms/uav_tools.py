@@ -194,7 +194,7 @@ class UAVTools(RobotTools):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         tz = state.position_z + dist
         return self._navigate_to_waypoint(
             state.position_x,
@@ -217,7 +217,7 @@ class UAVTools(RobotTools):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         tz = state.position_z - dist
         try:
             self._constraint_svc.require_height_above_ground(
@@ -278,7 +278,7 @@ class UAVTools(RobotTools):
 
         # PX4 sequence: stream setpoints first, then OFFBOARD, then arm; hold until armed.
         speed = self._constraint_svc.max_speed
-        yaw = math.radians(state.orientation_yaw)
+        yaw = state.heading
         self._start_position_stream(
             state.position_x, state.position_y, state.position_z, yaw, speed=None
         )
@@ -384,7 +384,7 @@ class UAVTools(RobotTools):
                 land_x,
                 land_y,
                 state.position_z,
-                math.radians(state.orientation_yaw),
+                state.heading,
                 tolerance=0.5,
                 label="Navigating to landing position",
                 speed=None,
@@ -495,7 +495,7 @@ class UAVTools(RobotTools):
         state = self._observation.get_robot_state()
         pos_str = (
             f"Position: ({state.position_x:.1f},{state.position_y:.1f},{state.position_z:.1f})m, "
-            f"yaw={state.orientation_yaw:.0f}°, alt={state.position_z:.1f}m"
+            f"yaw={math.degrees(state.heading):.0f}°, alt={state.position_z:.1f}m"
         )
         return ToolResult(
             outcome=outcome,
@@ -641,9 +641,7 @@ class UAVTools(RobotTools):
         climb_z = self._constraint_svc.recovery_altitude(
             breach.position_z, breach.height_above_ground
         )
-        self._hold_position(
-            breach.position_x, breach.position_y, climb_z, math.radians(breach.orientation_yaw)
-        )
+        self._hold_position(breach.position_x, breach.position_y, climb_z, breach.heading)
         breached = (
             f"minimum clearance breached: height above ground "
             f"{breach.height_above_ground:.1f} m, below {self._constraint_svc.min_clearance:g} m"

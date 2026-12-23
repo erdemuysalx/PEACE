@@ -119,9 +119,11 @@ class RobotState(BaseModel):
         default=None, description="Velocity Z in local ENU frame (m/s)"
     )
 
-    orientation_roll: float = Field(default=0.0, description="Roll angle in degrees")
-    orientation_pitch: float = Field(default=0.0, description="Pitch angle in degrees")
-    orientation_yaw: float = Field(default=0.0, description="Yaw angle in degrees")
+    roll: float = Field(default=0.0, description="Roll in radians")
+    pitch: float = Field(default=0.0, description="Pitch in radians")
+    heading: float = Field(
+        default=0.0, description="Yaw in radians, 0 facing east, counter-clockwise positive"
+    )
 
     flight_mode: str | None = Field(
         default=None, description="Current flight/operational mode; None when unknown"

@@ -164,9 +164,7 @@ class ObservationNode(Node):
         reading = msg.range
         in_range = math.isfinite(reading) and msg.min_range <= reading <= msg.max_range
         with self._lock:
-            cos_tilt = math.cos(math.radians(self._robot_state.orientation_roll)) * math.cos(
-                math.radians(self._robot_state.orientation_pitch)
-            )
+            cos_tilt = math.cos(self._robot_state.roll) * math.cos(self._robot_state.pitch)
             upright = cos_tilt >= math.cos(math.radians(_MAX_RANGEFINDER_TILT_DEG))
             self._robot_state.timestamp = time.time()
             self._height_read_at = self.now()
@@ -226,9 +224,9 @@ class ObservationNode(Node):
             self._robot_state.velocity_x = vx
             self._robot_state.velocity_y = vy
             self._robot_state.velocity_z = vz
-            self._robot_state.orientation_roll = math.degrees(roll)
-            self._robot_state.orientation_pitch = math.degrees(pitch)
-            self._robot_state.orientation_yaw = math.degrees(yaw)
+            self._robot_state.roll = roll
+            self._robot_state.pitch = pitch
+            self._robot_state.heading = yaw
 
     def _sample_robot_state(self) -> None:
         """Record a copy of the live robot state into Memory, once telemetry has arrived."""
