@@ -14,7 +14,8 @@ import inspect
 import math
 import threading
 from abc import ABC, abstractmethod
-from typing import Callable, ClassVar, Optional
+from collections.abc import Callable
+from typing import ClassVar
 
 from peace.exceptions import LinkLost, SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
@@ -24,9 +25,9 @@ from peace.schemas import ToolResult
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
 # stack requires different pacing.
-_SCAN_SETTLE_TIME: float = 1.5      # seconds to settle at each yaw step
-_LOCALIZE_STEPS: int = 36           # 360° / 10° per step — fine scan for object localisation
-_ROTATE_STEP_DEG: float = 30.0      # max yaw delta per intermediate setpoint during rotate()
+_SCAN_SETTLE_TIME: float = 1.5  # seconds to settle at each yaw step
+_LOCALIZE_STEPS: int = 36  # 360° / 10° per step — fine scan for object localisation
+_ROTATE_STEP_DEG: float = 30.0  # max yaw delta per intermediate setpoint during rotate()
 
 _MAX_SCENE_AGE_S: float = 5.0  # oldest Scene (s since capture) navigate_to_object uses
 _CLOCK_POLL_S: float = 0.01  # wall-time granularity of a sleep on the robot clock
@@ -154,7 +155,7 @@ class RobotTools(ABC):
                 )
             except LinkLost:
                 return NO_LINK
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 result = ToolResult(
                     outcome="failed",
                     message=f"'{tool_name}' raised {type(e).__name__}: {e}",
@@ -420,8 +421,8 @@ class RobotTools(ABC):
         self,
         x: float,
         y: float,
-        z: Optional[float] = None,
-        yaw: Optional[float] = None,
+        z: float | None = None,
+        yaw: float | None = None,
         tolerance: float = 0.5,
         speed: float | None = None,
     ) -> ToolResult:
@@ -452,7 +453,7 @@ class RobotTools(ABC):
         self,
         label: str,
         stop_distance: float = 2.0,
-        z: Optional[float] = None,
+        z: float | None = None,
         tolerance: float = 0.5,
         speed: float | None = None,
     ) -> ToolResult:
@@ -479,8 +480,7 @@ class RobotTools(ABC):
             return ToolResult(
                 outcome="failed",
                 message=(
-                    f"Object '{label}' was last seen {age:.1f} s ago "
-                    f"(limit {_MAX_SCENE_AGE_S:g} s)"
+                    f"Object '{label}' was last seen {age:.1f} s ago (limit {_MAX_SCENE_AGE_S:g} s)"
                 ),
             )
 
@@ -527,9 +527,9 @@ class RobotTools(ABC):
     def localize_object(
         self,
         label: str,
-        x: Optional[float] = None,
-        y: Optional[float] = None,
-        z: Optional[float] = None,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
     ) -> ToolResult:
         """Rotate in fine yaw steps until an object with this label appears in the latest Scene.
 
@@ -614,9 +614,7 @@ class RobotTools(ABC):
 
         self._node.get_logger().warning(f"'{label}' not found after full 360° scan")
         self._hold_measured_position()
-        return ToolResult(
-            outcome="failed", message=f"'{label}' not found after full 360° scan"
-        )
+        return ToolResult(outcome="failed", message=f"'{label}' not found after full 360° scan")
 
     # ── Abstract — actuation backend; subclass implements ────────────────────
 

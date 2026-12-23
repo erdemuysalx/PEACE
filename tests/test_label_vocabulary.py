@@ -82,9 +82,7 @@ def test_unknown_label_errors_before_any_motion(tools, tool_name):
 
     result = robot.execute(tool_name, {"label": "human"})
 
-    assert result == ToolResult(
-        outcome="failed", message="'human' is not in the label vocabulary"
-    )
+    assert result == ToolResult(outcome="failed", message="'human' is not in the label vocabulary")
     assert robot.motion == []
 
 

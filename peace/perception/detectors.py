@@ -114,7 +114,7 @@ class YoloDetector:
             from ultralytics import YOLO
 
             model = YOLO(model_path)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self._error = f"YOLO init failed: {e}"
             return
 

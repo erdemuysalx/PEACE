@@ -254,12 +254,12 @@ class AgentNode(Node):
         try:
             try:
                 self.agent.run(query)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 crashes.append(self._log_crash("Agent run", e))
                 self._end_crashed(query, previous_id, crashes)
             try:
                 self.tools.stop_safely()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 crashes.append(self._log_crash("Safe stop", e))
                 self._end_crashed(query, previous_id, crashes)
         finally:

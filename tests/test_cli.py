@@ -56,9 +56,8 @@ class _Harness:
                 harness.nodes.append(self)
                 settings = get_settings()
                 for topic in (settings.topic_query, settings.topic_cancel):
-                    self.publishers[topic].get_subscription_count.side_effect = lambda topic=topic: (
-                        int(harness._matched(topic))
-                    )
+                    count = self.publishers[topic].get_subscription_count
+                    count.side_effect = lambda topic=topic: int(harness._matched(topic))
                 self.publishers[settings.topic_query].publish.side_effect = harness._send_query
                 self.publishers[settings.topic_cancel].publish.side_effect = harness._send_cancel
 

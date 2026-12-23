@@ -56,14 +56,15 @@ _CAMERA_OFFSET = (0.132, 0.0, 0.261)
 # Pose paired with it for the frame to produce a Scene; beyond it Objects would be misplaced.
 _MAX_PAIRING_OFFSET_S = 0.5
 
-# How far back (ROS-clock seconds, from the newest entry) depth frames and Poses are kept for pairing.
+# How far back (ROS-clock seconds, from the newest entry) depth frames and Poses are kept
+# for pairing.
 _HISTORY_S = 2.0
 
 _T = TypeVar("_T")
 
 
 class _TimedHistory(Generic[_T]):
-    """Items received within _HISTORY_S of the newest, each tagged with its ROS-clock receipt time."""
+    """Items received within _HISTORY_S of the newest, each tagged with its ROS-clock receipt."""
 
     def __init__(self) -> None:
         self._entries: deque[tuple[float, _T]] = deque()
@@ -256,7 +257,7 @@ class PerceptionNode(Node):
             with self._img_lock:
                 self._color_img = img
                 self._color_captured_at = captured_at
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"Color image error: {e}")
 
     def _depth_img_cb(self, msg: Image) -> None:
@@ -279,7 +280,7 @@ class PerceptionNode(Node):
             received_at = self._now()
             with self._img_lock:
                 self._depth_imgs.add(received_at, registered)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"Depth image error: {e}")
 
     def _odom_cb(self, msg: Odometry) -> None:
@@ -394,7 +395,7 @@ class PerceptionNode(Node):
                     f"{len(valid)}/{len(objects)} objects: {summary} ({elapsed:.2f}s)"
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"Inference error: {type(e).__name__}: {e}")
         finally:
             self._busy = False

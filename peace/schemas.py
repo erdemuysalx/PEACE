@@ -6,7 +6,7 @@ All models are serialized to JSON via model_dump_json() / model_validate_json()
 
 import time
 import uuid
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
@@ -25,7 +25,7 @@ class Object(BaseModel):
 class LocalizedObject(Object):
     """An Object with its depth and position in the Local frame; both are None without depth."""
 
-    depth_meters: Optional[float] = Field(
+    depth_meters: float | None = Field(
         default=None, description="Distance to object in metres (None if invalid)"
     )
     position_x: float | None = Field(
@@ -84,7 +84,7 @@ class Scene(BaseModel):
     camera_position_z: float | None = Field(
         default=None, description="Camera position z in the Local frame (metres)"
     )
-    img_res: Optional[list[int]] = Field(
+    img_res: list[int] | None = Field(
         default=None, description="Image resolution [width, height] in pixels"
     )
 
@@ -109,15 +109,21 @@ class RobotState(BaseModel):
     position_y: float = Field(default=0.0, description="Position Y in local ENU frame (metres)")
     position_z: float = Field(default=0.0, description="Position Z in local ENU frame (metres)")
 
-    velocity_x: Optional[float] = Field(default=None, description="Velocity X in local ENU frame (m/s)")
-    velocity_y: Optional[float] = Field(default=None, description="Velocity Y in local ENU frame (m/s)")
-    velocity_z: Optional[float] = Field(default=None, description="Velocity Z in local ENU frame (m/s)")
+    velocity_x: float | None = Field(
+        default=None, description="Velocity X in local ENU frame (m/s)"
+    )
+    velocity_y: float | None = Field(
+        default=None, description="Velocity Y in local ENU frame (m/s)"
+    )
+    velocity_z: float | None = Field(
+        default=None, description="Velocity Z in local ENU frame (m/s)"
+    )
 
     orientation_roll: float = Field(default=0.0, description="Roll angle in degrees")
     orientation_pitch: float = Field(default=0.0, description="Pitch angle in degrees")
     orientation_yaw: float = Field(default=0.0, description="Yaw angle in degrees")
 
-    flight_mode: Optional[str] = Field(
+    flight_mode: str | None = Field(
         default=None, description="Current flight/operational mode; None when unknown"
     )
     armed: bool | None = Field(

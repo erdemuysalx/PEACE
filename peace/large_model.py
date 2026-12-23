@@ -56,7 +56,7 @@ class LargeModel:
         """Return the ids the server lists, or none when the probe fails."""
         try:
             return [m.id for m in self._client.models.list().data]
-        except Exception:
+        except Exception:  # noqa: BLE001
             return []
 
     @property

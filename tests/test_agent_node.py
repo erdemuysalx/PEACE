@@ -322,7 +322,7 @@ def harness(ros_stubs, monkeypatch, tmp_path):
 # ── Wiring ────────────────────────────────────────────────────────────────────
 
 
-def test_agent_node_subscribes_only_to_the_query_and_cancel_topics_and_hands_observation_node_to_agent_and_tools(
+def test_agent_node_subscribes_only_to_query_and_cancel_and_hands_observation_to_agent_and_tools(
     ros_stubs, monkeypatch
 ):
     from peace.agent import PlannerExecutorAgent

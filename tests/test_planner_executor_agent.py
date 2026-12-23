@@ -238,9 +238,7 @@ def test_plan_format_requests_the_prompt_example_keys_in_prompt_order(make_agent
         max_speed=None,
     )
     llm = FakeLlm(_plan(("navigate_to_object", {"label": "car"})), _plan(("land", {})))
-    agent = make_agent(
-        llm, FakeTools(_failed("Object 'car' not found"), _succeeded("Landed"))
-    )
+    agent = make_agent(llm, FakeTools(_failed("Object 'car' not found"), _succeeded("Landed")))
 
     agent.run("fly to the car")
 

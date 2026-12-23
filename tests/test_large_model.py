@@ -72,7 +72,7 @@ def test_a_reply_without_choices_raises_inference_error():
     client = FakeOpenAI()
     client.chat.completions.create = lambda **_: SimpleNamespace(choices=[])
 
-    with pytest.raises(InferenceError, match="^Chat completion failed: "):
+    with pytest.raises(InferenceError, match=r"^Chat completion failed: "):
         _model(client).chat(_MESSAGES)
 
 

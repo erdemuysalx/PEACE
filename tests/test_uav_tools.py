@@ -269,7 +269,7 @@ class _SimDrone:
             gap = math.dist(here, goal)
             fraction = min(1.0, self._top_speed * elapsed / gap) if gap > 0.0 else 1.0
             yaw = yaw_deg if self._turns else self.pose[3]
-            self.pose = (*(h + (g - h) * fraction for h, g in zip(here, goal)), yaw)
+            self.pose = (*(h + (g - h) * fraction for h, g in zip(here, goal, strict=True)), yaw)
         self._report()
 
     def _set_mode(self, request) -> SimpleNamespace:
@@ -1922,11 +1922,11 @@ def test_with_a_speed_limit_a_move_paces_its_setpoint_along_the_straight_line_fr
     # 10 m/s at the 10 Hz stream rate: at most 1 m per setpoint, over the 10.8 m move.
     assert max(_gaps(start, setpoints)) <= 1.0 + 1e-9
     assert len({setpoint[:3] for setpoint in setpoints}) == 11
-    direction = [(t - a) / math.dist(start, target) for a, t in zip(start, target)]
+    direction = [(t - a) / math.dist(start, target) for a, t in zip(start, target, strict=True)]
     progress = []
     for x, y, z, yaw in setpoints:
-        offset = [p - a for p, a in zip((x, y, z), start)]
-        along = sum(o * d for o, d in zip(offset, direction))
+        offset = [p - a for p, a in zip((x, y, z), start, strict=True)]
+        along = sum(o * d for o, d in zip(offset, direction, strict=True))
         assert math.dist(offset, [along * d for d in direction]) == pytest.approx(0.0, abs=1e-9)
         assert yaw == pytest.approx(90.0)
         progress.append(along)
@@ -2001,7 +2001,7 @@ def test_with_a_speed_limit_every_streamed_setpoint_is_paced(
 
     assert result.outcome == outcome, result.message
     assert max(_gaps((x, y, z), setpoints)) <= 1.0 + 1e-9
-    for actual, expected in zip(setpoints[-1][:3], end):
+    for actual, expected in zip(setpoints[-1][:3], end, strict=True):
         if expected is not None:
             assert actual == pytest.approx(expected)
 
@@ -2043,7 +2043,7 @@ def test_with_a_speed_limit_a_takeoff_keeps_its_setpoint_near_the_ground_until_l
 
     assert result.outcome == "succeeded", result.message
     armed = times[s.drone.armed_at]
-    grounded = [p for p, t in zip(setpoints, times) if t < armed + 1.0]
+    grounded = [p for p, t in zip(setpoints, times, strict=True) if t < armed + 1.0]
     # About ten setpoints while the drone spools up; a climb paced at 10 m/s would be 5 m up.
     assert len(grounded) - s.drone.armed_at >= 8
     assert max(z for _, _, z, _ in grounded) <= 1.0 + 1.0 + 1e-9
@@ -2379,7 +2379,9 @@ def test_with_a_speed_limit_px4s_speed_caps_are_lowered_to_it_at_startup(seam):
 
     assert [s.drone.params[name] for name in _SPEED_CAPS] == [2.0, 2.0, 1.5]
     writes = [call for call in s.drone.param_calls if call[0] == "set"]
-    assert writes == [("set", name, value) for name, value in zip(_SPEED_CAPS, [2.0, 2.0, 1.5])]
+    assert writes == [
+        ("set", name, value) for name, value in zip(_SPEED_CAPS, [2.0, 2.0, 1.5], strict=True)
+    ]
     # Read back: every cap is read after the last write.
     last_write = s.drone.param_calls.index(writes[-1])
     read_back = {call[1] for call in s.drone.param_calls[last_write:] if call[0] == "get"}

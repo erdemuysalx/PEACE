@@ -171,7 +171,7 @@ def test_a_target_inside_a_no_fly_zone_is_refused_at_every_altitude(x, y, z):
     ids=["east-edge", "south-edge", "north-west-corner", "south-east-corner"],
 )
 def test_a_target_on_a_no_fly_zone_boundary_is_refused(x, y):
-    with pytest.raises(SafetyViolationError, match="^No-fly zone violated: .*'private garden'"):
+    with pytest.raises(SafetyViolationError, match=r"^No-fly zone violated: .*'private garden'"):
         _service([_GARDEN]).validate_position(x, y, 5.0, current=(0.0, 0.0))
 
 
@@ -255,7 +255,7 @@ def test_a_path_crossing_a_no_fly_zone_with_both_ends_outside_is_refused(current
 )
 def test_a_path_touching_a_no_fly_zone_edge_or_corner_is_refused(current, x, y):
     with pytest.raises(
-        SafetyViolationError, match="^No-fly zone violated: path from .* crosses 'private garden'"
+        SafetyViolationError, match=r"^No-fly zone violated: path from .* crosses 'private garden'"
     ):
         _service([_GARDEN]).validate_position(x, y, 5.0, current=current)
 
@@ -346,7 +346,7 @@ def test_a_landing_within_three_metres_of_an_object_is_refused():
 def test_the_keep_out_names_the_nearest_object():
     objects = [_object("car", 2.5, 0.0), _object("person", 0.0, 1.0), _object("bench", 9.0, 9.0)]
 
-    with pytest.raises(SafetyViolationError, match="'person' at \\(0.0, 1.0\\) is 1.0 m"):
+    with pytest.raises(SafetyViolationError, match=r"'person' at \(0.0, 1.0\) is 1.0 m"):
         _service().validate_landing(requested=None, position=(0.0, 0.0), objects=objects)
 
 
@@ -369,7 +369,7 @@ def test_objects_without_a_position_are_ignored_by_the_keep_out():
 
 
 def test_the_site_check_comes_before_the_keep_out():
-    with pytest.raises(SafetyViolationError, match="^Landing site tolerance violated"):
+    with pytest.raises(SafetyViolationError, match=r"^Landing site tolerance violated"):
         _service().validate_landing(
             requested=(5.0, 0.0), position=(0.0, 0.0), objects=[_object("person", 0.0, 0.0)]
         )

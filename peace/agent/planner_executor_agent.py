@@ -113,7 +113,7 @@ class PlannerExecutorAgent(Agent):
             state, message = "aborted", _OPERATOR_ABORT
         except _LinkLost:
             state, message = "aborted", _LINK_LOST
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Mission failed: {type(e).__name__}: {e}")
             state, message = "failed", str(e)
         if self._cancel_requested.is_set():
@@ -229,7 +229,7 @@ class PlannerExecutorAgent(Agent):
                 answer.set_result(
                     self._llm.chat(messages=messages, response_format=self._plan_response_format)
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 answer.set_exception(e)
 
         threading.Thread(target=call, daemon=True).start()
