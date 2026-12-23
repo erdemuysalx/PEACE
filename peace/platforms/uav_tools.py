@@ -257,8 +257,8 @@ class UAVTools(RobotTools):
         return ToolResult(outcome="succeeded", message="Disarmed successfully")
 
     @tool
-    def takeoff(self, height: float = 3.0) -> ToolResult:
-        """Arm and climb to an Altitude of `height` m; hold and fail on timeout or failed arming.
+    def takeoff(self, altitude: float = 3.0) -> ToolResult:
+        """Arm and climb to an Altitude of `altitude` m; hold and fail on timeout or failed arming.
 
         The setpoint holds the start position until PX4 reports OFFBOARD and accepts arming;
         from then on it is paced from the position measured at arming. With a Speed limit, a
@@ -272,7 +272,7 @@ class UAVTools(RobotTools):
         state = self._observation.get_robot_state()
 
         try:
-            target_z, clamp_note = self._clamp_altitude(height)
+            target_z, clamp_note = self._clamp_altitude(altitude)
         except SafetyViolationError as e:
             return ToolResult(outcome="failed", message=f"Safety violation — {e}")
 

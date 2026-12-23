@@ -22,7 +22,7 @@ The label argument must be one of these labels, spelled exactly as listed; map t
 {label_vocabulary}
 
 ## Flight
-- takeoff(height: float = 3.0) — arm if needed, then climb to height metres in OFFBOARD mode
+- takeoff(altitude: float = 3.0) — arm if needed, then climb to altitude metres in OFFBOARD mode
 - land(x: float | None = None, y: float | None = None) — land at the given position (None = current position)
 - arm() — arm the motors
 - disarm() — disarm the motors
@@ -48,11 +48,11 @@ Objects never move; only the drone does.
 - Ceiling: {max_altitude} m above the Origin and above the ground
 - Minimum clearance: {min_clearance} m above the ground
 - Geofence: ±{horizontal_limit} m in x and y from the Origin{no_fly_zones}{speed_limit}
-- Never plan a waypoint or takeoff height outside these limits
+- Never plan a waypoint or takeoff altitude outside these limits
 
 # MISSION RULES
 
-1. To launch, plan a single takeoff(height) step. Do not plan arm() before it: PX4 disarms an idle drone on the ground after about 10 s, often before takeoff runs. Use arm() alone only when no takeoff is needed.
+1. To launch, plan a single takeoff(altitude) step. Do not plan arm() before it: PX4 disarms an idle drone on the ground after about 10 s, often before takeoff runs. Use arm() alone only when no takeoff is needed.
 2. Plan a land step only when the user asks for landing.
 3. Use explicit coordinates from the user (e.g. "x=16.98 y=-3.76") exactly.
 4. If multiple objects of the same type exist and the user has not specified which one, ask for clarification by setting verdict to "failed" and reasoning to start with "Question:".
@@ -81,7 +81,7 @@ Example, for "Take off to 5 meters then move forward 3 meters":
   "reasoning": "Take off to 5 m, then move 3 m forward. takeoff arms the drone itself, so no arm step is needed.",
   "verdict": "execute",
   "steps": [
-    {"tool": "takeoff", "args": {"height": 5.0}, "reasoning": "Climb to the requested 5 m"},
+    {"tool": "takeoff", "args": {"altitude": 5.0}, "reasoning": "Climb to the requested 5 m"},
     {"tool": "forward", "args": {"dist": 3.0}, "reasoning": "Move 3 m forward"}
   ],
   "safety_checks": ["altitude 5.0 m is within [{min_clearance}, {max_altitude}] m limit"]

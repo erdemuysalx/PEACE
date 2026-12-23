@@ -36,7 +36,7 @@ def test_default_settings_render_the_default_limits():
         "- Ceiling: 50 m above the Origin and above the ground\n"
         "- Minimum clearance: 0.5 m above the ground\n"
         "- Geofence: ±500 m in x and y from the Origin\n"
-        "- Never plan a waypoint or takeoff height outside these limits"
+        "- Never plan a waypoint or takeoff altitude outside these limits"
     )
     assert '"altitude 5.0 m is within [0.5, 50] m limit"' in prompt
 
@@ -55,7 +55,7 @@ def test_configured_limits_replace_the_defaults():
         "- Ceiling: 30 m above the Origin and above the ground\n"
         "- Minimum clearance: 1.5 m above the ground\n"
         "- Geofence: ±100 m in x and y from the Origin\n"
-        "- Never plan a waypoint or takeoff height outside these limits"
+        "- Never plan a waypoint or takeoff altitude outside these limits"
     )
     assert '"altitude 5.0 m is within [1.5, 30] m limit"' in prompt
 
@@ -73,7 +73,7 @@ def test_configured_no_fly_zones_are_listed_after_the_horizontal_geofence():
         "never plan a waypoint inside it or a straight path through it\n"
         '- No-fly zone "military area": x 40.5 to 60 m, y -40 to -20.25 m, at every altitude; '
         "never plan a waypoint inside it or a straight path through it\n"
-        "- Never plan a waypoint or takeoff height outside these limits"
+        "- Never plan a waypoint or takeoff altitude outside these limits"
     )
 
 
@@ -92,7 +92,7 @@ def test_a_configured_speed_limit_is_listed_after_the_geofences(max_speed, shown
         '- No-fly zone "private garden": x -40 to -20 m, y 0 to 20 m, at every altitude; '
         "never plan a waypoint inside it or a straight path through it\n"
         f"- Speed limit: {shown} m/s\n"
-        "- Never plan a waypoint or takeoff height outside these limits"
+        "- Never plan a waypoint or takeoff altitude outside these limits"
     )
 
 
@@ -397,7 +397,7 @@ def test_the_tools_are_listed_with_their_signatures_and_one_speed_note():
         "",
         "## Flight",
         (
-            "- takeoff(height: float = 3.0) — arm if needed, then climb to height metres in "
+            "- takeoff(altitude: float = 3.0) — arm if needed, then climb to altitude metres in "
             "OFFBOARD mode"
         ),
         (
