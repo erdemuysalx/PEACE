@@ -164,6 +164,12 @@ def test_the_intro_says_the_planner_is_asked_again_only_after_a_failure():
     )
 
 
+def test_the_prompt_ends_by_forbidding_markdown_fences():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert prompt.rstrip().endswith("```\n\nReturn only the JSON object, with no markdown fences.")
+
+
 def test_the_planner_lands_only_when_the_user_asks():
     prompt = _prompt(PeaceSettings(_env_file=None))
 

@@ -87,3 +87,5 @@ Example, for "Take off to 5 meters then move forward 3 meters":
   "safety_checks": ["altitude 5.0 m is within [{min_clearance}, {max_altitude}] m limit"]
 }
 ```
+
+Return only the JSON object, with no markdown fences.
