@@ -113,8 +113,8 @@ class PlannerExecutorAgent(Agent):
             state, message = "aborted", _OPERATOR_ABORT
         except _LinkLost:
             state, message = "aborted", _LINK_LOST
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Mission failed: {type(e).__name__}: {e}")
+        except Exception as e:
+            logger.exception(f"Mission failed: {type(e).__name__}: {e}")
             state, message = "failed", str(e)
         if self._cancel_requested.is_set():
             # Also covers a cancel during the last step, after which no step-boundary check runs.

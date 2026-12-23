@@ -1,8 +1,12 @@
 """A large model (the language model or the VLM) reached on an OpenAI-compatible server."""
 
+import logging
+
 from openai import OpenAI
 
 from peace.exceptions import InferenceError, ReplyCutOffError
+
+logger = logging.getLogger(__name__)
 
 # The SDK refuses an empty key; keyless local servers ignore whatever is sent.
 _PLACEHOLDER_API_KEY = "EMPTY"
@@ -56,7 +60,8 @@ class LargeModel:
         """Return the ids the server lists, or none when the probe fails."""
         try:
             return [m.id for m in self._client.models.list().data]
-        except Exception:  # noqa: BLE001
+        except Exception:
+            logger.exception(f"Listing models at {self.base_url} failed")
             return []
 
     @property

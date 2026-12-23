@@ -4,6 +4,7 @@ import concurrent.futures
 import math
 import threading
 import time
+import traceback
 from collections import deque
 from typing import Generic, TypeVar
 
@@ -19,6 +20,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
 from peace.core.config import get_settings
+from peace.exceptions import InferenceError
 from peace.large_model import LargeModel, make_openai_client
 from peace.perception.depth_projection import (
     CameraIntrinsics,
@@ -258,7 +260,8 @@ class PerceptionNode(Node):
                 self._color_img = img
                 self._color_captured_at = captured_at
         except Exception as e:  # noqa: BLE001
-            self.get_logger().error(f"Color image error: {e}")
+            trace = "".join(traceback.format_exception(e))
+            self.get_logger().error(f"Color image error: {e}\n{trace}")
 
     def _depth_img_cb(self, msg: Image) -> None:
         """Convert the latest depth image to metres and register it to the colour frame."""
@@ -281,7 +284,8 @@ class PerceptionNode(Node):
             with self._img_lock:
                 self._depth_imgs.add(received_at, registered)
         except Exception as e:  # noqa: BLE001
-            self.get_logger().error(f"Depth image error: {e}")
+            trace = "".join(traceback.format_exception(e))
+            self.get_logger().error(f"Depth image error: {e}\n{trace}")
 
     def _odom_cb(self, msg: Odometry) -> None:
         """Cache the current drone pose (position and ZYX orientation) for localizing objects."""
@@ -395,8 +399,11 @@ class PerceptionNode(Node):
                     f"{len(valid)}/{len(objects)} objects: {summary} ({elapsed:.2f}s)"
                 )
 
-        except Exception as e:  # noqa: BLE001
+        except InferenceError as e:
             self.get_logger().error(f"Inference error: {type(e).__name__}: {e}")
+        except Exception as e:  # noqa: BLE001
+            trace = "".join(traceback.format_exception(e))
+            self.get_logger().error(f"Inference error: {type(e).__name__}: {e}\n{trace}")
         finally:
             self._busy = False
 

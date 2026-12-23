@@ -11,6 +11,7 @@ providing _navigate_to_waypoint, _hold_position, and stop_safely.
 from __future__ import annotations
 
 import inspect
+import logging
 import math
 import threading
 from abc import ABC, abstractmethod
@@ -21,6 +22,8 @@ from peace.exceptions import LinkLost, SafetyViolationError, ToolInterrupted
 from peace.nodes.observation import ObservationNode
 from peace.perception.vocabulary import LABEL_VOCABULARY, normalize_label
 from peace.schemas import ToolResult
+
+logger = logging.getLogger(__name__)
 
 # Default timing/step constants for the generic primitives.
 # Subclasses may override these as class attributes if their actuation
@@ -155,7 +158,8 @@ class RobotTools(ABC):
                 )
             except LinkLost:
                 return NO_LINK
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
+                logger.exception(f"Tool '{tool_name}' raised")
                 result = ToolResult(
                     outcome="failed",
                     message=f"'{tool_name}' raised {type(e).__name__}: {e}",
