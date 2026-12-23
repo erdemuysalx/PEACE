@@ -1,4 +1,4 @@
-"""Seam 2: the Agent node wired to a real Observation node, a fake LLM and fake tools."""
+"""Seam 2: the Agent node wired to a real Observation node, a fake language model and fake tools."""
 
 import json
 import math
@@ -206,7 +206,7 @@ def _wait_for(predicate) -> None:
 
 
 class _Harness:
-    """An Agent node and its Observation node, built with fakes at the LLM and tool boundaries."""
+    """An Agent node and its Observation node, with a fake language model and fake tools."""
 
     def __init__(self, ros_stubs, monkeypatch, log_dir, start: bool = True, **settings) -> None:
         ros_stubs["std_msgs.msg"].String = _String
@@ -577,7 +577,7 @@ def _fly(harness: _Harness) -> None:
 
 
 def _context_after_flight(harness: _Harness) -> str:
-    """Fly, send a query, return the LLM's context."""
+    """Fly, send a query, return the language model's context."""
     _fly(harness)
     harness.llm.responses = [_plan(verdict="aborted")]
 
@@ -996,7 +996,7 @@ def test_query_is_dropped_when_the_llm_is_unavailable(harness):
     assert h.llm.messages == []
     assert h.execution_states() == []
     h.node.get_logger().error.assert_any_call(
-        "LLM not available — check LLM_BASE_URL and LLM_MODEL"
+        "Language model not available — check LLM_BASE_URL and LLM_MODEL"
     )
 
 

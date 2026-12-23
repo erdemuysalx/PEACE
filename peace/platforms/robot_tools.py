@@ -51,7 +51,7 @@ NO_LINK = ToolResult(
 
 
 def tool(fn: Callable) -> Callable:
-    """Mark a method as LLM-callable.
+    """Mark a method as callable by the language model.
 
     Tagged methods are merged into the owning class's ``_tools`` registry by
     ``RobotTools.__init_subclass__`` (and by the module-level collection pass for
@@ -135,7 +135,7 @@ class RobotTools(ABC):
     # ── Dispatch ──────────────────────────────────────────────────────────────
 
     def execute(self, tool_name: str, arguments: dict) -> ToolResult:
-        """Dispatch an LLM ToolCall by name with the given keyword arguments.
+        """Dispatch a language model ToolCall by name with the given keyword arguments.
 
         Returns:
             The tool's result; an interruption becomes an aborted result, and an unknown
@@ -203,7 +203,7 @@ class RobotTools(ABC):
 
     @classmethod
     def tool_names(cls) -> list[str]:
-        """Names of every LLM-callable tool on this robot (including inherited)."""
+        """Names of every tool the language model can call on this robot (including inherited)."""
         return list(cls._tools.keys())
 
     # ── Interruption ──────────────────────────────────────────────────────────

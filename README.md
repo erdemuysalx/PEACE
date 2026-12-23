@@ -1,16 +1,16 @@
 # PEACE: Planner-Executor Agent with Constraint Enforcement
 
-A multi-modal AI agent that integrates robotics platforms with LLM-based mission planning and visual perception for natural-language-driven robot control. It uses ROS 2 as the communication gateway between the AI layer and firmware.
+A multi-modal AI agent that integrates robotics platforms with language-model mission planning and visual perception for natural-language-driven robot control. It uses ROS 2 as the communication gateway between the AI layer and firmware.
 
 ## Features
 
 - Natural language mission planning with a language model on any OpenAI-compatible server (vLLM, Ollama local or cloud, OpenRouter, llama.cpp, Llama.app)
-- Deterministic planner-executor pattern: LLM plans once, `UAVTools` executes without re-inference
+- Deterministic planner-executor pattern: the language model plans once, `UAVTools` executes without re-inference
 - Interchangeable object detectors: YOLO (Ultralytics) or a VLM (vision-language model) on any OpenAI-compatible server, independent of the language model's server
 - 3D depth projection of detected objects from 2D bounding boxes
-- Replanning after a failed step or a failed plan, up to a configurable max depth, where the LLM can revise the plan or end the mission as failed (it cannot be done) or aborted (it must not go on)
+- Replanning after a failed step or a failed plan, up to a configurable max depth, where the language model can revise the plan or end the mission as failed (it cannot be done) or aborted (it must not go on)
 - Observation node: thread-safe live robot state and latest Scene
-- Optional Memory: timestamped past robot states and Scenes for the LLM context
+- Optional Memory: timestamped past robot states and Scenes in the language model's context
 - Safety validation: altitude limits, horizontal geofence, per-command checks
 - Mission log (`logs/missions.jsonl`): one final Execution state per mission for post-flight analysis
 - Docker-based SITL environment: ROS 2 Jazzy, Gazebo Harmonic, MAVROS, NoVNC browser UI
@@ -127,7 +127,7 @@ GEOFENCE_NO_FLY_ZONES=[{"name": "private garden", "x": [-40, -20], "y": [0, 20]}
 AGENT_MAX_REPLAN_DEPTH=2
 
 # Memory
-MEMORY_ENABLE=false                      # past robot states + Scenes in the LLM context
+MEMORY_ENABLE=false                      # past robot states + Scenes in the language model's context
 MEMORY_WINDOW=6                          # past snapshots kept per history (>= 1)
 MEMORY_INTERVAL=5.0                      # seconds between robot-state snapshots (> 0)
 

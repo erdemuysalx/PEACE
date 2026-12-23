@@ -180,7 +180,7 @@ def build_context(
     scene_now: float,
 ) -> str:
     """
-    Format the current robot state, latest Scene and their histories into the LLM context.
+    Format the current robot state, latest Scene and their histories for the language model.
 
     Args:
         robot_state: Current robot state snapshot.

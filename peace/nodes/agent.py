@@ -212,7 +212,9 @@ class AgentNode(Node):
                 )
                 return
             if not self.llm.is_ready:
-                self.get_logger().error("LLM not available — check LLM_BASE_URL and LLM_MODEL")
+                self.get_logger().error(
+                    "Language model not available — check LLM_BASE_URL and LLM_MODEL"
+                )
                 return
             self._busy = True
 
