@@ -44,10 +44,8 @@ CONTROL_DISABLED = ToolResult(
     outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
 )
 
-# Without a flight-controller link no command reaches the robot, so replanning cannot help.
-NO_LINK = ToolResult(
-    outcome="aborted", message="No link to the flight controller — cannot command the robot"
-)
+# Without a link no command reaches the robot, so replanning cannot help.
+NO_LINK = ToolResult(outcome="aborted", message="No link to the robot — cannot command it")
 
 
 def tool(fn: Callable) -> Callable:

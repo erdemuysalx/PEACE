@@ -732,7 +732,7 @@ def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anyth
 
     assert result == ToolResult(
         outcome="aborted",
-        message="No link to the flight controller — cannot command the robot",
+        message="No link to the robot — cannot command it",
     )
     assert (s.drone.arming_calls, s.drone.modes, s.drone.setpoints) == ([], [], [])
 
@@ -761,7 +761,7 @@ def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airbo
 
     assert result == ToolResult(
         outcome="aborted",
-        message="No link to the flight controller — cannot command the robot",
+        message="No link to the robot — cannot command it",
     )
     assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
 
@@ -809,7 +809,7 @@ def test_a_mode_switch_ends_at_once_when_the_link_drops_while_px4_has_not_report
 
     assert result == ToolResult(
         outcome="aborted",
-        message="No link to the flight controller — cannot command the robot",
+        message="No link to the robot — cannot command it",
     )
     assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
 
@@ -839,7 +839,7 @@ def test_a_mode_switch_ends_when_a_frozen_simulator_stops_the_flight_controller_
     assert result == [
         ToolResult(
             outcome="aborted",
-            message="No link to the flight controller — cannot command the robot",
+            message="No link to the robot — cannot command it",
         )
     ]
     assert time.monotonic() - started < 0.5 + 0.5 + _LINK_LOSS_REACTION_S
