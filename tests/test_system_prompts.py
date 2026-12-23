@@ -389,6 +389,7 @@ def test_the_tools_are_listed_with_their_signatures_and_one_speed_note():
         (
             "- waypoint(x: float, y: float, z: float | None = None, yaw: float | None = None, "
             "tolerance: float = 0.5, speed: float | None = None) — move to an absolute position; "
+            "x and y are always required (give the current x and y to change only the altitude); "
             "z = altitude (None = keep current altitude); yaw in degrees (None = keep current "
             "heading)"
         ),

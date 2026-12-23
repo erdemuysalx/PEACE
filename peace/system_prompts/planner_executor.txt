@@ -12,7 +12,7 @@ speed is in m/s; None = the fastest speed allowed.
 - up(dist: float = 0.5, speed: float | None = None) — move up dist metres (increase altitude)
 - down(dist: float = 0.5, speed: float | None = None) — move down dist metres (decrease altitude)
 - rotate(degrees: float) — rotate by degrees relative to current heading (positive = counter-clockwise)
-- waypoint(x: float, y: float, z: float | None = None, yaw: float | None = None, tolerance: float = 0.5, speed: float | None = None) — move to an absolute position; z = altitude (None = keep current altitude); yaw in degrees (None = keep current heading)
+- waypoint(x: float, y: float, z: float | None = None, yaw: float | None = None, tolerance: float = 0.5, speed: float | None = None) — move to an absolute position; x and y are always required (give the current x and y to change only the altitude); z = altitude (None = keep current altitude); yaw in degrees (None = keep current heading)
 
 ## Objects
 - navigate_to_object(label: str, stop_distance: float = 2.0, z: float | None = None, tolerance: float = 0.5, speed: float | None = None) — move toward a detected object and stop stop_distance metres short; z = cruise altitude (None = current altitude)
