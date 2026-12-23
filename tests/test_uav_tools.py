@@ -227,9 +227,13 @@ class _SimDrone:
             self._rangefinder_silent = True
 
     def lose_link(self) -> None:
-        """MAVROS's heartbeat timeout: it reports the link down, disarmed and in no mode."""
+        """A real Link loss: MAVROS reports the link down, and the drone reports nothing more."""
         with self._lock:
             self.connected = False
+        self.report_link_down()
+
+    def report_link_down(self) -> None:
+        """MAVROS's wall-clock heartbeat timeout: link down, disarmed and in no mode."""
         self._observation.subscriptions[self._settings.topic_namespace + "/state"](
             SimpleNamespace(mode="", armed=False, connected=False)
         )
@@ -718,14 +722,25 @@ def test_a_rejected_arming_fails(seam):
     assert result.message == "Arming failed"
 
 
+# Wall seconds without telemetry before the Link loss, shortened from 5 s for these tests.
+_SHORT_LINK_TIMEOUT_S = 0.5
+
+
+def _shorten_the_link_timeout(monkeypatch) -> None:
+    from peace.nodes import observation
+
+    monkeypatch.setattr(observation, "_LINK_TIMEOUT_S", _SHORT_LINK_TIMEOUT_S)
+
+
 @pytest.mark.parametrize("tool", ["arm", "takeoff", "land", "waypoint"])
-def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anything(seam, tool):
+def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anything(
+    seam, monkeypatch, tool
+):
     s = seam()
+    _shorten_the_link_timeout(monkeypatch)
     s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
-    # mavros on a heartbeat timeout: disconnected, disarmed, empty mode.
-    s.observation.subscriptions[s.settings.topic_namespace + "/state"](
-        SimpleNamespace(mode="", armed=False, connected=False)
-    )
+    s.drone.lose_link()
+    time.sleep(_SHORT_LINK_TIMEOUT_S + 0.1)
     args = {"x": 1.0, "y": 0.0} if tool == "waypoint" else {}
 
     result = s.tools.execute(tool, args)
@@ -741,6 +756,21 @@ def test_a_tool_without_a_flight_controller_link_aborts_without_commanding_anyth
 _LINK_LOSS_REACTION_S = 1.0
 
 
+def test_a_mavros_link_down_report_while_telemetry_arrives_neither_aborts_nor_skips_the_safe_stop(
+    seam,
+):
+    s = seam(max_speed=5.0)
+    s.drone.spawn(0.0, 0.0, 5.0, 0.0, airborne=True)
+    threading.Timer(0.3, s.drone.report_link_down).start()
+
+    result = s.tools.execute("waypoint", {"x": 5.0, "y": 0.0})
+    s.drone.report_link_down()
+    s.tools.stop_safely()
+
+    assert result.outcome == "succeeded"
+    assert s.drone.modes == ["OFFBOARD", "AUTO.LOITER"]
+
+
 @pytest.mark.parametrize(
     ("tool", "args", "airborne"),
     [
@@ -750,9 +780,12 @@ _LINK_LOSS_REACTION_S = 1.0
         ("takeoff", {"altitude": 20.0}, False),
     ],
 )
-def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airborne):
+def test_a_tool_whose_link_drops_mid_wait_aborts_once_the_link_times_out(
+    seam, monkeypatch, tool, args, airborne
+):
     # 1 m/s caps every move, so each wait would otherwise last well over 10 s.
     s = seam(max_speed=1.0, top_speed=1.0, touchdown_delay=30.0)
+    _shorten_the_link_timeout(monkeypatch)
     s.drone.spawn(0.0, 0.0, 5.0 if airborne else 0.0, 0.0, airborne=airborne)
     threading.Timer(0.5, s.drone.lose_link).start()
     started = time.monotonic()
@@ -763,7 +796,7 @@ def test_a_tool_whose_link_drops_mid_wait_aborts_at_once(seam, tool, args, airbo
         outcome="aborted",
         message="No link to the robot — cannot command it",
     )
-    assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
+    assert time.monotonic() - started < 0.5 + _SHORT_LINK_TIMEOUT_S + _LINK_LOSS_REACTION_S
 
 
 # ── Mode switches ─────────────────────────────────────────────────────────────
@@ -797,10 +830,11 @@ def test_a_mode_switch_px4_accepts_but_never_reports_fails_at_its_deadline(seam)
         ("waypoint", {"x": 10.0, "y": 0.0}, "OFFBOARD", True),
     ],
 )
-def test_a_mode_switch_ends_at_once_when_the_link_drops_while_px4_has_not_reported_it(
-    seam, tool, args, ignored_mode, airborne
+def test_a_mode_switch_ends_once_the_link_times_out_while_px4_has_not_reported_it(
+    seam, monkeypatch, tool, args, ignored_mode, airborne
 ):
     s = seam(ignored_modes=(ignored_mode,))
+    _shorten_the_link_timeout(monkeypatch)
     s.drone.spawn(0.0, 0.0, 5.0 if airborne else 0.0, 0.0, airborne=airborne)
     threading.Timer(0.5, s.drone.lose_link).start()
     started = time.monotonic()
@@ -811,7 +845,7 @@ def test_a_mode_switch_ends_at_once_when_the_link_drops_while_px4_has_not_report
         outcome="aborted",
         message="No link to the robot — cannot command it",
     )
-    assert time.monotonic() - started < 0.5 + _LINK_LOSS_REACTION_S
+    assert time.monotonic() - started < 0.5 + _SHORT_LINK_TIMEOUT_S + _LINK_LOSS_REACTION_S
 
 
 def test_a_mode_switch_ends_when_a_frozen_simulator_stops_the_flight_controller_status(

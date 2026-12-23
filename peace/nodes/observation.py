@@ -38,7 +38,7 @@ class ObservationNode(Node):
     Thread-safe store of the live robot state and latest Scene.
 
     Subscribes to:
-      - TOPIC_NAMESPACE/state    — flight mode, armed and connected flags
+      - TOPIC_NAMESPACE/state    — flight mode and armed flag; starts and renews the link
       - TOPIC_NAMESPACE/extended_state — whether the vehicle is on the ground
       - TOPIC_NAMESPACE/rangefinder_down — height above ground (downward rangefinder range)
       - TOPIC_ODOM               — position, velocity and orientation
@@ -125,19 +125,23 @@ class ObservationNode(Node):
     # ── Telemetry and scene callbacks ─────────────────────────────────────────
 
     def _state_cb(self, msg: State) -> None:
-        """Update flight mode, armed and connected flags; log flight-mode changes.
+        """Update flight mode and armed flag, start or renew the link; log flight-mode changes.
 
-        A status that reports or ends a Link loss forgets on-ground and height above ground,
-        which stay unknown until their own topics report again.
+        A status reporting the link down is ignored: MAVROS sends it on its own wall-clock
+        heartbeat timeout, which a slow simulator trips while telemetry keeps arriving, and it
+        carries a blank mode and armed flag. A status that ends a Link loss forgets on-ground
+        and height above ground, which stay unknown until their own topics report again.
         """
+        if not msg.connected:
+            return
         with self._lock:
-            if not msg.connected or self._link_lost():
+            if self._link_lost():
                 self._robot_state.on_ground = self._robot_state.height_above_ground = None
             self._robot_state.timestamp = time.time()
             self._link_alive_at = time.monotonic()
             self._robot_state.flight_mode = msg.mode
             self._robot_state.armed = msg.armed
-            self._robot_state.connected = msg.connected
+            self._robot_state.connected = True
         mode = msg.mode or "UNKNOWN"
         if mode != self._prev_mode:
             self.get_logger().info(f"Mode: {self._prev_mode} -> {mode}")
@@ -306,14 +310,12 @@ class ObservationNode(Node):
     def _link_lost(self) -> bool:
         """Return True on a Link loss; never before the first flight-controller status.
 
-        A Link loss is MAVROS reporting the link down, or no flight-controller message (status
-        or odometry) for _LINK_TIMEOUT_S of wall time (a frozen simulator also freezes sim
-        time). Call with the lock held.
+        A Link loss is no flight-controller message (status or odometry) for _LINK_TIMEOUT_S
+        of wall time (a frozen simulator also freezes sim time). Call with the lock held.
         """
         if self._link_alive_at is None:
             return False
-        stale = time.monotonic() - self._link_alive_at > _LINK_TIMEOUT_S
-        return stale or not self._robot_state.connected
+        return time.monotonic() - self._link_alive_at > _LINK_TIMEOUT_S
 
     def get_scene(self) -> Scene:
         """Return a deep copy of the latest Scene, so changing it never touches Memory."""
