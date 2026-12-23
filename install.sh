@@ -46,9 +46,9 @@ echo ""
 log_info "[2/5] Creating Python virtual environment..."
 cd "$WORK_DIR" || exit 1
 
-if [ ! -f ".venv/bin/activate" ]; then
-    uv venv
-fi
+# Always rebuild on the system Python: rclpy only imports there, and a host-built .venv breaks.
+rm -rf .venv
+uv venv --python /usr/bin/python3
 
 log_info "Sourcing virtual environment..."
 # shellcheck source=/dev/null
@@ -57,7 +57,7 @@ source ".venv/bin/activate"
 # Install dependencies
 echo ""
 log_info "[3/5] Installing Python dependencies..."
-uv sync
+uv sync --frozen
 
 # Install package
 echo ""

@@ -47,13 +47,13 @@ This starts the `px4_sim` container from the px4-sim image (`erdemuysalx/px4-sim
 
 #### PEACE world
 
-PEACE ships its own Gazebo world, [`sim/worlds/peace.sdf`](sim/worlds/peace.sdf). To fly in it, add this line to the `volumes:` of the `px4_sim` service in `docker-compose.yml`, which lays the file read-only over PX4's default world:
+PEACE ships its own Gazebo world, [`sim/worlds/peace.sdf`](sim/worlds/peace.sdf). `docker-compose.yml` already lays it read-only over PX4's default world with this line in the `volumes:` of the `px4_sim` service:
 
 ```yaml
       - ./sim/worlds/peace.sdf:/root/PX4-Autopilot/Tools/simulation/gz/worlds/default.sdf:ro
 ```
 
-Then recreate the container with `docker compose up -d`. This stops any running SITL and discards the container's writable layer: PX4's SITL parameters and flight logs, and anything installed or edited inside the running container but not in the image (e.g. extra drone models, apt packages, bridge config). Check `docker container diff px4_sim` first. From then on, the usual `make px4_sitl gz_<model>` (e.g. `gz_x500_depth_lidar_down`) loads the PEACE world, and PX4's empty default world isn't available until the line is removed. The world's internal name stays `default`, so the camera bridge and `/world/default/...` services work unchanged. The container doesn't see later edits to the world file through this single-file mount (observed on Docker Desktop for macOS), so run `docker restart px4_sim` after editing it; a restart keeps the writable layer.
+So the usual `make px4_sitl gz_<model>` (e.g. `gz_x500_depth_lidar_down`) loads the PEACE world. To get PX4's empty default world back, remove the line and recreate the container with `docker compose up -d`. Recreating stops any running SITL and discards the container's writable layer: PX4's SITL parameters and flight logs, and anything installed or edited inside the running container but not in the image (e.g. extra drone models, apt packages, bridge config). Check `docker container diff px4_sim` first. The world's internal name stays `default`, so the camera bridge and `/world/default/...` services work unchanged. The container doesn't see later edits to the world file through this single-file mount (observed on Docker Desktop for macOS), so run `docker restart px4_sim` after editing it; a restart keeps the writable layer.
 
 The drone spawns at the Gazebo world's (0, 0), so Gazebo world coordinates equal PEACE's Local frame. On an earth-toned ground, the world contains:
 
