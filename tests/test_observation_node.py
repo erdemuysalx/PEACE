@@ -169,7 +169,7 @@ def test_odometry_and_mavros_state_make_up_the_robot_state(ros_stubs, monkeypatc
     state = node.get_robot_state()
     assert (state.position_x, state.position_y, state.position_z) == (1.0, 2.0, 3.0)
     assert (state.velocity_x, state.velocity_y) == pytest.approx((0.0, 0.5))
-    assert state.orientation_yaw == pytest.approx(90.0)
+    assert state.heading == pytest.approx(math.pi / 2)
     assert (state.flight_mode, state.armed, state.connected) == ("OFFBOARD", True, True)
 
 
@@ -209,7 +209,7 @@ def _assert_link_lost_keeping_the_pose(state, pose_timestamp: float = 100.0) -> 
     assert (state.connected, state.armed, state.flight_mode) == (False, None, None)
     assert (state.on_ground, state.height_above_ground) == (None, None)
     assert (state.position_x, state.position_y, state.position_z) == pytest.approx((1, 2, 3))
-    assert (state.velocity_y, state.orientation_yaw) == pytest.approx((0.5, 90.0))
+    assert (state.velocity_y, state.heading) == pytest.approx((0.5, math.pi / 2))
     assert state.pose_timestamp == pose_timestamp
 
 

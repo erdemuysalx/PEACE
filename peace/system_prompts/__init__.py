@@ -6,6 +6,7 @@ import time. Helper functions format the live robot state and latest Scene into
 context strings.
 """
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -126,7 +127,7 @@ def _format_robot_state_history(history: list[RobotState], now: float) -> str:
             f"{_relative_time(snap.timestamp, now)}  "
             f"pos=({snap.position_x:.1f},{snap.position_y:.1f},{snap.position_z:.1f})m  "
             f"height_above_ground={_format_height_above_ground(snap.height_above_ground, 1)}  "
-            f"yaw={snap.orientation_yaw:.0f}°  "
+            f"yaw={math.degrees(snap.heading):.0f}°  "
             f"mode={snap.flight_mode or '?'}  "
             f"armed={_format_flag(snap.armed)}"
         )
@@ -158,7 +159,7 @@ def _format_robot_state_block(robot_state: RobotState) -> str:
         f"Position: ({robot_state.position_x:.2f}m, {robot_state.position_y:.2f}m, "
         f"{robot_state.position_z:.2f}m), "
         f"Height Above Ground: {_format_height_above_ground(robot_state.height_above_ground, 2)}, "
-        f"Yaw={robot_state.orientation_yaw:.1f}°\n"
+        f"Yaw={math.degrees(robot_state.heading):.1f}°\n"
         f"Flight Mode: {robot_state.flight_mode or 'UNKNOWN'}, "
         f"Armed: {_format_flag(robot_state.armed)}, "
         f"On Ground: {_format_flag(robot_state.on_ground)}"

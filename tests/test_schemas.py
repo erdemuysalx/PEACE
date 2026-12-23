@@ -1,10 +1,10 @@
-"""Schema contracts: LocalizedObject's depth flag and the package's schema exports."""
+"""Schema contracts: LocalizedObject's depth flag, tool call arguments and the schema exports."""
 
 import pytest
 from pydantic import ValidationError
 
 from peace import schemas
-from peace.schemas import LocalizedObject
+from peace.schemas import LocalizedObject, ToolCall
 
 _BASE = {"id": 0, "label": "person", "bbox": [10, 10, 50, 50], "confidence": 0.9}
 _POSITIONED = {
@@ -50,3 +50,12 @@ def test_invalid_depth_with_a_depth_or_position_component_is_rejected(present):
 def test_the_old_mission_schemas_are_gone():
     for name in ("Mission", "ExecutedStep", "ExecutionStatus"):
         assert not hasattr(schemas, name)
+
+
+def test_tool_call_arguments_keep_any_json_value_as_given():
+    args = {"altitude": 5, "speed": None, "label": "car", "scale": 1.5, "points": [1, {"a": True}]}
+
+    call = ToolCall.model_validate_json(ToolCall(tool="t", args=args).model_dump_json())
+
+    assert call.args == args
+    assert type(call.args["altitude"]) is int

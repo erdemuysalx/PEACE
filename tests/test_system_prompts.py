@@ -1,5 +1,6 @@
 """Prompt seam: the planner-executor system prompt states the Origin and the configured limits."""
 
+import math
 import re
 
 import pytest
@@ -253,6 +254,15 @@ def test_robot_state_block_shows_height_above_ground_after_the_position(height_a
         f"Position: (1.00m, 0.00m, 6.00m), Height Above Ground: {shown}, Yaw=0.0°\n"
         "Flight Mode: OFFBOARD, Armed: True, On Ground: False"
     )
+
+
+def test_the_heading_in_radians_is_shown_as_yaw_in_degrees():
+    robot_state = RobotState(timestamp=5.0, heading=math.radians(-123.46))
+
+    context = build_context(robot_state, _NO_SCENE, [robot_state], [], now=10.0, scene_now=10.0)
+
+    assert "Yaw=-123.5°\n" in context
+    assert "  yaw=-123°  " in context
 
 
 def test_robot_state_history_rows_show_height_above_ground_or_unknown():

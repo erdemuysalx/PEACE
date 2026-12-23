@@ -44,10 +44,8 @@ CONTROL_DISABLED = ToolResult(
     outcome="succeeded", message="Control disabled (ACTION_ENABLE_CONTROL=False)"
 )
 
-# Without a flight-controller link no command reaches the robot, so replanning cannot help.
-NO_LINK = ToolResult(
-    outcome="aborted", message="No link to the flight controller — cannot command the robot"
-)
+# Without a link no command reaches the robot, so replanning cannot help.
+NO_LINK = ToolResult(outcome="aborted", message="No link to the robot — cannot command it")
 
 
 def tool(fn: Callable) -> Callable:
@@ -312,7 +310,7 @@ class RobotTools(ABC):
             state.position_x,
             state.position_y,
             state.position_z,
-            math.radians(state.orientation_yaw),
+            state.heading,
         )
 
     # ── Generic motion primitives (concrete; expressed via abstract hooks) ────
@@ -328,7 +326,7 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         dx = math.cos(yaw_rad) * dist
         dy = math.sin(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
@@ -347,7 +345,7 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         dx = math.cos(yaw_rad) * (-dist)
         dy = math.sin(yaw_rad) * (-dist)
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
@@ -366,7 +364,7 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         dx = -math.sin(yaw_rad) * dist
         dy = math.cos(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
@@ -385,7 +383,7 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        yaw_rad = math.radians(state.orientation_yaw)
+        yaw_rad = state.heading
         dx = math.sin(yaw_rad) * dist
         dy = -math.cos(yaw_rad) * dist
         tx, ty, tz = state.position_x + dx, state.position_y + dy, state.position_z
@@ -401,23 +399,22 @@ class RobotTools(ABC):
         if refusal := self._motion_refusal():
             return refusal
         state = self._observation.get_robot_state()
-        start_yaw_deg = state.orientation_yaw
+        start_yaw = state.heading
         pos_x, pos_y, pos_z = state.position_x, state.position_y, state.position_z
 
         # Slice the rotation into intermediate setpoints no larger than ROTATE_STEP_DEG
         # so the low-level controller tracks smoothly instead of slewing in one jump.
-        self._hold_position(pos_x, pos_y, pos_z, math.radians(start_yaw_deg))
+        self._hold_position(pos_x, pos_y, pos_z, start_yaw)
         num_steps = max(1, math.ceil(abs(degrees) / self.ROTATE_STEP_DEG))
-        step_deg = degrees / num_steps
+        step = math.radians(degrees) / num_steps
         for i in range(1, num_steps + 1):
-            yaw_deg = start_yaw_deg + i * step_deg
-            self._hold_position(pos_x, pos_y, pos_z, math.radians(yaw_deg))
+            self._hold_position(pos_x, pos_y, pos_z, start_yaw + i * step)
             self._wait(self.SCAN_SETTLE_TIME)
 
         state_after = self._observation.get_robot_state()
         return ToolResult(
             outcome="succeeded",
-            message=f"Rotated {degrees:+.0f}°. Yaw={state_after.orientation_yaw:.0f}°",
+            message=f"Rotated {degrees:+.0f}°. Yaw={math.degrees(state_after.heading):.0f}°",
         )
 
     @tool
@@ -441,7 +438,7 @@ class RobotTools(ABC):
         state = self._observation.get_robot_state()
         if z is None:
             z = state.position_z
-        yaw_rad = math.radians(yaw) if yaw is not None else math.radians(state.orientation_yaw)
+        yaw_rad = math.radians(yaw) if yaw is not None else state.heading
         return self._navigate_to_waypoint(
             x,
             y,
@@ -552,7 +549,7 @@ class RobotTools(ABC):
         hold_x = x if x is not None else state.position_x
         hold_y = y if y is not None else state.position_y
         hold_z = z if z is not None else state.position_z
-        start_yaw_deg = state.orientation_yaw
+        start_yaw = state.heading
         clamp_note = ""
         if x is not None or y is not None or z is not None:
             try:
@@ -563,7 +560,7 @@ class RobotTools(ABC):
                 hold_x,
                 hold_y,
                 hold_z,
-                math.radians(start_yaw_deg),
+                start_yaw,
                 tolerance=0.5,
                 label=f"Moved to scan position ({hold_x:.1f},{hold_y:.1f},{hold_z:.1f})m",
                 speed=None,
@@ -578,12 +575,12 @@ class RobotTools(ABC):
 
         # Prime the stream at start_yaw so OFFBOARD engages before the first
         # rotation step; the loop then yaws away from start_yaw on every tick.
-        self._hold_position(hold_x, hold_y, hold_z, math.radians(start_yaw_deg))
+        self._hold_position(hold_x, hold_y, hold_z, start_yaw)
 
         for i in range(1, self.LOCALIZE_STEPS + 1):
-            yaw_deg = start_yaw_deg + i * step_deg
-            yaw_rad = math.radians(yaw_deg)
-            self._hold_position(hold_x, hold_y, hold_z, yaw_rad)
+            yaw = start_yaw + math.radians(i * step_deg)
+            yaw_deg = math.degrees(yaw)
+            self._hold_position(hold_x, hold_y, hold_z, yaw)
             self._wait(self.SCAN_SETTLE_TIME)
 
             objects = self._observation.get_scene().objects
