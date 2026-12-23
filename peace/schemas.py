@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, Field, FiniteFloat, JsonValue, model_validator
 
 
 class Object(BaseModel):
@@ -194,7 +194,10 @@ class ToolCall(BaseModel):
     """A single tool invocation in a mission plan."""
 
     tool: str
-    args: dict = Field(default_factory=dict)
+    # Plain object in the JSON schema: the planning response_format inlines it without $refs.
+    args: dict[str, JsonValue] = Field(
+        default_factory=dict, json_schema_extra={"additionalProperties": True}
+    )
     reasoning: str = ""
 
 
@@ -255,7 +258,7 @@ class ToolRecord(BaseModel):
 
     plan_id: str = Field(..., description="Id of the plan the call came from")
     tool: str
-    args: dict = Field(default_factory=dict)
+    args: dict[str, JsonValue] = Field(default_factory=dict)
     reasoning: str = Field(default="", description="The planner's reasoning for the call")
     outcome: ToolOutcome = Field(..., description="How the call ended, as the tool reported")
     message: str = Field(..., description="The tool's message saying what happened")
