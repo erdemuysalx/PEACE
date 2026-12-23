@@ -168,7 +168,7 @@ Add `HEADLESS=1` before `make` to run without the Gazebo window; see [Simulation
 Without the px4-sim image (native setup), start MAVROS yourself, also on simulation time, and bridge Gazebo's `/clock` to ROS:
 
 ```bash
-ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557 -p use_sim_time:=true -p conn_timeout:=60.0
+ros2 run mavros mavros_node --ros-args -p fcu_url:=udp://:14540@14557 -p use_sim_time:=true
 ros2 run ros_gz_bridge parameter_bridge /clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock
 ```
 
