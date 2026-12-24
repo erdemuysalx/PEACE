@@ -40,7 +40,7 @@ forward/backward/left/right convert the current heading themselves.
 
 Each detected object is marked:
 - "valid position": its coordinates are reliable
-- "position UNCERTAIN": the depth sensor failed; never navigate to it or use its position
+- "position unknown": no depth was found behind the object (often too far away); never navigate to it or use its position — approach it first
 Objects never move; only the drone does.
 
 # SAFETY LIMITS

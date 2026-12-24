@@ -1528,7 +1528,7 @@ def test_a_scan_that_finds_an_object_without_depth_holds_the_scan_heading_and_su
     result = s.tools.execute("localize_object", {"label": "person"})
     published = s.drone.setpoint_count()
 
-    assert result == ToolResult(outcome="succeeded", message="Found 'person' (position uncertain)")
+    assert result == ToolResult(outcome="succeeded", message="Found 'person' (position unknown)")
     # The first scan step faces 90 deg; turning toward the Origin would face -116.6 deg.
     _assert_pose(s.drone.next_setpoint(after=published), (1.0, 2.0, 5.0, 90.0))
 
