@@ -96,7 +96,7 @@ def _format_objects(objects: list[LocalizedObject]) -> str:
         position = (
             f" at ({obj.position_x:.1f}m, {obj.position_y:.1f}m) - valid position"
             if obj.depth_valid
-            else " - position UNCERTAIN (depth sensor failure)"
+            else " - position unknown (no depth behind it, e.g. beyond depth range)"
         )
         lines.append(f"{i}. {obj.label}{position}, confidence={obj.confidence:.0%}")
     return "\n".join(lines)
@@ -143,7 +143,7 @@ def _format_scene_history(history: list[Scene], now: float) -> str:
             ", ".join(
                 f"{obj.label} at ({obj.position_x:.1f}m, {obj.position_y:.1f}m)"
                 if obj.depth_valid
-                else f"{obj.label} (position UNCERTAIN)"
+                else f"{obj.label} (position unknown)"
                 for obj in snap.objects
             )
             or "No objects detected"

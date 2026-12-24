@@ -171,6 +171,18 @@ def test_the_prompt_ends_by_forbidding_markdown_fences():
     assert prompt.rstrip().endswith("```\n\nReturn only the JSON object, with no markdown fences.")
 
 
+def test_objects_without_depth_are_explained_as_out_of_depth_range_not_a_sensor_failure():
+    prompt = _prompt(PeaceSettings(_env_file=None))
+
+    assert _section(prompt, "DETECTED OBJECTS") == (
+        "Each detected object is marked:\n"
+        '- "valid position": its coordinates are reliable\n'
+        '- "position unknown": no depth was found behind the object (often too far away); '
+        "never navigate to it or use its position \u2014 approach it first\n"
+        "Objects never move; only the drone does."
+    )
+
+
 def test_the_planner_lands_only_when_the_user_asks():
     prompt = _prompt(PeaceSettings(_env_file=None))
 
@@ -315,7 +327,7 @@ _PERSON = LocalizedObject(
 _DEPTHLESS_CAR = LocalizedObject(id=1, label="car", bbox=[60, 10, 90, 50], confidence=0.8)
 
 
-def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
+def test_live_objects_without_depth_have_an_unknown_position_and_no_coordinates():
     scene = Scene(timestamp=1.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
     context = build_context(RobotState(), scene, [], [], now=1.0, scene_now=1.0)
@@ -323,7 +335,7 @@ def test_live_objects_without_depth_are_uncertain_and_have_no_coordinates():
     assert context.split("\n\n")[1] == (
         "Detected Objects:\n"
         "1. person at (3.0m, 4.0m) - valid position, confidence=90%\n"
-        "2. car - position UNCERTAIN (depth sensor failure), confidence=80%"
+        "2. car - position unknown (no depth behind it, e.g. beyond depth range), confidence=80%"
     )
 
 
@@ -339,14 +351,14 @@ def test_scene_history_rows_are_relative_to_the_ros_clock_and_robot_rows_to_the_
     assert "t-3s  person at (3.0m, 4.0m)" in context
 
 
-def test_history_objects_without_depth_are_uncertain_and_have_no_coordinates():
+def test_history_objects_without_depth_have_an_unknown_position_and_no_coordinates():
     past = Scene(timestamp=5.0, summary="", objects=[_PERSON, _DEPTHLESS_CAR])
 
     context = build_context(RobotState(), _NO_SCENE, [], [past], now=10.0, scene_now=10.0)
 
     assert context.split("\n\n")[-1] == (
         "--- Scene History (oldest → newest) ---\n"
-        "t-5s  person at (3.0m, 4.0m), car (position UNCERTAIN)\n"
+        "t-5s  person at (3.0m, 4.0m), car (position unknown)\n"
         "--- End of History ---"
     )
 

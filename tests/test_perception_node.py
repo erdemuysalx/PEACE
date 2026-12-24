@@ -1,6 +1,7 @@
 """PerceptionNode delegates inference to PerceptionPipeline and publishes its result."""
 
 import math
+import re
 import sys
 from types import SimpleNamespace
 from typing import NoReturn
@@ -118,6 +119,62 @@ def test_an_unexpected_detector_error_logs_its_traceback(ros_stubs, monkeypatch,
     assert line.startswith(
         "Inference error: RuntimeError: boom\nTraceback (most recent call last):\n"
     )
+
+
+def _inference_log_lines(node) -> list[str]:
+    """Run one inference tick on the synthetic frames and return the info lines it logged."""
+    node.get_logger().info.reset_mock()
+    color, depth = frames()
+    node._run_inference(color, depth, POSE, CAPTURE_TIME)
+    return [c.args[0] for c in node.get_logger().info.call_args_list]
+
+
+# Person 10 m ahead (north) of the x500_depth optical centre, 0.132 m ahead of the drone at
+# (1, 2): (1.0, 12.1); car 45 deg right: (11.0, 12.1); the bench has no depth behind it.
+def test_a_tick_with_mixed_objects_logs_every_object_and_marks_those_without_depth(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(monkeypatch, fake_detector(OBJECTS))
+
+    (line,) = _inference_log_lines(node)
+
+    assert re.fullmatch(
+        r"3 objects \(2 with depth\): person@\(1\.0,12\.1\), car@\(11\.0,12\.1\), "
+        r"bench\(no depth\) \(\d+\.\d\ds\)",
+        line,
+    )
+
+
+def test_a_tick_whose_only_object_has_no_depth_logs_it_and_publishes_the_annotated_image(
+    ros_stubs, monkeypatch, fake_detector
+):
+    bench = [o for o in OBJECTS if o.label == "bench"]
+    node = _perception_node(monkeypatch, fake_detector(bench))
+
+    (line,) = _inference_log_lines(node)
+
+    assert re.fullmatch(r"bench \(no depth\) conf=75% \(\d+\.\d\ds\)", line)
+    node.publishers["/agent/perception/scene"].publish.assert_called_once()
+    node.publishers["/agent/perception/annotated_img"].publish.assert_called_once()
+
+
+def test_a_tick_with_one_placed_object_logs_its_position(ros_stubs, monkeypatch, fake_detector):
+    person = [o for o in OBJECTS if o.label == "person"]
+    node = _perception_node(monkeypatch, fake_detector(person))
+
+    (line,) = _inference_log_lines(node)
+
+    assert re.fullmatch(r"person @ \(1\.0, 12\.1\)m conf=90% \(\d+\.\d\ds\)", line)
+
+
+def test_a_tick_with_no_objects_publishes_the_scene_but_logs_and_annotates_nothing(
+    ros_stubs, monkeypatch, fake_detector
+):
+    node = _perception_node(monkeypatch, fake_detector([]))
+
+    assert _inference_log_lines(node) == []
+    node.publishers["/agent/perception/scene"].publish.assert_called_once()
+    node.publishers["/agent/perception/annotated_img"].publish.assert_not_called()
 
 
 class _DeferredWorkerPool:

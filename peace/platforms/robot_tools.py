@@ -597,7 +597,7 @@ class RobotTools(ABC):
                 self._node.get_logger().info(
                     f"Found '{label}' without a position at scan yaw={yaw_deg:.1f}°"
                 )
-                message = f"Found '{label}' (position uncertain)"
+                message = f"Found '{label}' (position unknown)"
             else:
                 bearing_rad = math.atan2(found.position_y - hold_y, found.position_x - hold_x)
                 bearing_deg = math.degrees(bearing_rad)

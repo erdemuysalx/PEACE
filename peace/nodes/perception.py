@@ -363,19 +363,18 @@ class PerceptionNode(Node):
     def _run_inference(
         self, color_img: np.ndarray, depth_img: np.ndarray, pose: Pose, captured_at: float
     ) -> None:
-        """Run the perception pipeline and publish the scene and annotated image."""
+        """Run the perception pipeline, publish the Scene, then annotate and log any objects."""
         try:
             start = time.time()
             scene = self._pipeline.describe_scene(color_img, depth_img, pose, captured_at)
             objects = scene.objects
-            valid = [o for o in objects if o.depth_valid]
 
             scene_msg = String()
             scene_msg.data = scene.model_dump_json()
             self._scene_pub.publish(scene_msg)
 
-            if not valid:
-                self.get_logger().debug(f"No objects with valid depth ({time.time() - start:.2f}s)")
+            if not objects:
+                self.get_logger().debug(f"No objects ({time.time() - start:.2f}s)")
                 return
 
             annotated = self._annotate(color_img, objects)
@@ -385,18 +384,26 @@ class PerceptionNode(Node):
                 self._save_debug_image(annotated)
 
             elapsed = time.time() - start
-            if len(valid) == 1:
-                obj = valid[0]
+            if len(objects) == 1:
+                obj = objects[0]
+                where = (
+                    f" @ ({obj.position_x:.1f}, {obj.position_y:.1f})m"
+                    if obj.depth_valid
+                    else " (no depth)"
+                )
                 self.get_logger().info(
-                    f"{obj.label} @ ({obj.position_x:.1f}, {obj.position_y:.1f})m "
-                    f"conf={obj.confidence:.0%} ({elapsed:.2f}s)"
+                    f"{obj.label}{where} conf={obj.confidence:.0%} ({elapsed:.2f}s)"
                 )
             else:
                 summary = ", ".join(
-                    f"{o.label}@({o.position_x:.1f},{o.position_y:.1f})" for o in valid
+                    f"{o.label}@({o.position_x:.1f},{o.position_y:.1f})"
+                    if o.depth_valid
+                    else f"{o.label}(no depth)"
+                    for o in objects
                 )
+                with_depth = sum(o.depth_valid for o in objects)
                 self.get_logger().info(
-                    f"{len(valid)}/{len(objects)} objects: {summary} ({elapsed:.2f}s)"
+                    f"{len(objects)} objects ({with_depth} with depth): {summary} ({elapsed:.2f}s)"
                 )
 
         except InferenceError as e:
